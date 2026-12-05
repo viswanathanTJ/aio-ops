@@ -13,14 +13,21 @@ async fn not_found() -> ApiError {
     ApiError::not_found()
 }
 
-/// All API routes under `/api`, with a JSON 404 for unknown `/api/*` paths
-/// and the security headers on every response.
-pub fn api_router(state: AppState) -> Router {
-    let hsts = state.config.public_url.scheme() == "https";
+/// All API routes under `/api` (including `/api` and `/api/` themselves) with
+/// a JSON 404 for anything unknown, and no security headers. Used by
+/// [`crate::app_router`], which layers the headers once over API and SPA.
+pub fn api_routes(state: AppState) -> Router {
     Router::new()
         .route("/api/health", get(health::health))
         .route("/api/host", get(host::host))
+        .route("/api", any(not_found))
+        .route("/api/", any(not_found))
         .route("/api/{*rest}", any(not_found))
-        .layer(security_headers(&[], hsts))
         .with_state(state)
+}
+
+/// [`api_routes`] with the security headers (no inline-script hashes).
+pub fn api_router(state: AppState) -> Router {
+    let hsts = state.config.public_url.scheme() == "https";
+    api_routes(state).layer(security_headers(&[], hsts))
 }

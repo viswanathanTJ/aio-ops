@@ -8,7 +8,7 @@ use aio_ops_audit::{Audit, LocalKey};
 use aio_ops_core::{Config, SystemClock};
 use aio_ops_proto::{AgentError, Op, OpResult, Outcome, Response, encode_frame};
 use aio_ops_server::{
-    AgentCallError, AgentClient, AgentStatus, AppState, api_router, openapi_json,
+    AgentCallError, AgentClient, AgentStatus, AppState, api_router, app_router, openapi_json,
 };
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -213,4 +213,52 @@ fn openapi_lists_routes() {
     assert!(v["components"]["schemas"]["HealthResponse"].is_object());
     assert!(v["components"]["schemas"]["HostInfoResponse"].is_object());
     assert!(v["components"]["schemas"]["ErrorBody"].is_object());
+}
+
+#[tokio::test]
+async fn full_router_api_paths_are_json_404_never_spa() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_router(state(dir.path(), HTTP).await);
+    for uri in ["/api", "/api/", "/api/nope", "/api/nope/deeper"] {
+        let (status, headers, body) = get(&app, uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(headers[header::CONTENT_TYPE], "application/json", "{uri}");
+        assert_eq!(body["error"], "not_found", "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn full_router_serves_spa_and_api_with_headers_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_router(state(dir.path(), "https://ops.example.com").await);
+    let (status, h, _) = get(&app, "/audit").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        h[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
+    let (_, api, _) = get(&app, "/api/health").await;
+    for headers in [&h, &api] {
+        assert_eq!(
+            headers
+                .get_all(header::CONTENT_SECURITY_POLICY)
+                .iter()
+                .count(),
+            1
+        );
+        assert_eq!(
+            headers[header::STRICT_TRANSPORT_SECURITY],
+            "max-age=31536000"
+        );
+    }
+    for hash in aio_ops_web_embed::inline_script_hashes() {
+        assert!(
+            h[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap()
+                .contains(&hash)
+        );
+    }
 }

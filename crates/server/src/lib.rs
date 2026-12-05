@@ -5,13 +5,15 @@ mod error;
 mod headers;
 mod openapi;
 mod routes;
+mod run;
 mod state;
 
 pub use agent_client::{AgentCallError, AgentClient, AgentStatus};
 pub use error::{ApiError, ErrorBody};
 pub use headers::{csp, security_headers};
 pub use openapi::openapi_json;
-pub use routes::api_router;
+pub use routes::{api_router, api_routes};
+pub use run::{app_router, run};
 pub use state::AppState;
 
 /// Server version, shared by the whole workspace.
