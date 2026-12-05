@@ -91,6 +91,20 @@ a {
   white-space: nowrap;
 }
 
+/* SvelteKit's route announcer is created from an HTML string with an inline style, which the
+   CSP blocks; this rule reproduces those declarations. scripts/check-csp.mjs asserts it exists. */
+#svelte-announcer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
+  width: 1px;
+  height: 1px;
+}
+
 /* Icons (Material Symbols Rounded, subset to the icons used) */
 .ms {
   font-family: 'Material Symbols Rounded';

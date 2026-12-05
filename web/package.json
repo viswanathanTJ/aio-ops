@@ -15,7 +15,10 @@
     "check:api": "node scripts/gen-api.mjs --check",
     "fonts": "node scripts/copy-fonts.mjs",
     "icons": "node scripts/subset-icons.mjs",
-    "budget": "node scripts/budget.mjs"
+    "budget": "node scripts/budget.mjs",
+    "check:icons": "node scripts/subset-icons.mjs --check",
+    "check:csp": "node scripts/check-csp.mjs",
+    "build:check": "npm run build && node scripts/check-csp.mjs && node scripts/budget.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
