@@ -37,3 +37,14 @@ export CARGO_TARGET_DIR=$HOME/.cache/v2k-ops/target
 ```
 
 Scripts honour this variable when locating the built binary.
+
+## Tip: running `make agent-test` with podman
+
+The root-agent tests build a container image. If `docker` is podman on your
+machine, disable BuildKit so the build works:
+
+```sh
+DOCKER_BUILDKIT=0 make agent-test
+```
+
+Root-agent tests must only run in the container, never directly on a host.
