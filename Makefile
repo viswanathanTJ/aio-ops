@@ -20,8 +20,11 @@ web:
 build: web
 	cargo build --release --locked
 
-e2e:
-	cd e2e && npm ci && npx playwright test
+e2e: web
+	AIO_OPS_REQUIRE_UI=1 cargo build -p aio-ops
+	npm --prefix e2e ci
+	npx --prefix e2e playwright install chromium
+	npm --prefix e2e test
 
 agent-test:
 	$(MAKE) web

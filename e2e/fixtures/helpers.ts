@@ -1,0 +1,53 @@
+import { expect, type Page } from '@playwright/test';
+
+/**
+ * Call before navigating. Returns a function that fails the test if any request left localhost.
+ * Only http(s) requests count; `data:` and `blob:` URLs never leave the browser.
+ */
+export function expectNoThirdPartyRequests(page: Page): () => void {
+  const external: string[] = [];
+  page.on('request', (req) => {
+    const url = new URL(req.url());
+    if ((url.protocol === 'http:' || url.protocol === 'https:') && url.hostname !== 'localhost') {
+      external.push(req.url());
+    }
+  });
+  return () => expect(external, 'requests to hosts other than localhost').toEqual([]);
+}
+
+export interface CspViolation {
+  source: 'event' | 'console';
+  /** `violatedDirective` for events; empty for console messages. */
+  violatedDirective: string;
+  blockedURI: string;
+  /** The `sample` of the event, or the console message text. */
+  sample: string;
+  sourceFile: string;
+}
+
+/**
+ * Await before navigating. Records `securitypolicyviolation` events (they survive navigations) and
+ * console errors that mention the Content Security Policy.
+ */
+export async function collectCspViolations(page: Page): Promise<{ all: () => CspViolation[] }> {
+  const found: CspViolation[] = [];
+  await page.exposeFunction('__aioCspViolation', (v: Omit<CspViolation, 'source'>) => {
+    found.push({ source: 'event', ...v });
+  });
+  await page.addInitScript(() => {
+    document.addEventListener('securitypolicyviolation', (e) => {
+      (window as unknown as Record<string, (v: unknown) => void>).__aioCspViolation({
+        violatedDirective: e.violatedDirective,
+        blockedURI: e.blockedURI,
+        sample: e.sample,
+        sourceFile: e.sourceFile
+      });
+    });
+  });
+  page.on('console', (msg) => {
+    if (msg.type() === 'error' && /content security policy/i.test(msg.text())) {
+      found.push({ source: 'console', violatedDirective: '', blockedURI: '', sample: msg.text(), sourceFile: '' });
+    }
+  });
+  return { all: () => [...found] };
+}
