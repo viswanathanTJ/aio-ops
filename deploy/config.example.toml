@@ -1,0 +1,20 @@
+# AIO Ops configuration. Every key is optional; AIO_OPS_* environment
+# variables override this file.
+
+# Address the web server listens on. Put a TLS reverse proxy in front of it.
+listen = "127.0.0.1:8484"
+
+# The public HTTPS URL users open in the browser (used for passkeys and links).
+public_url = "https://ops.example.com"
+
+# Where the database and keys live.
+data_dir = "/var/lib/aio-ops"
+
+# Unix socket of the root agent.
+agent_socket = "/run/aio-ops/agent.sock"
+
+# The unprivileged user the web server runs as; the agent only accepts it (and root).
+server_user = "aio-ops"
+
+# Addresses of reverse proxies whose X-Forwarded-For header is trusted.
+trusted_proxies = ["127.0.0.1/32"]

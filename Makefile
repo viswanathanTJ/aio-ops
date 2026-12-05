@@ -26,10 +26,18 @@ e2e: web
 	npm --prefix e2e run install:browser
 	npm --prefix e2e test
 
+# Builds the musl binary, then runs the root-agent and install tests in a
+# disposable container (never on this host).
+AGENT_CTX := deploy/test/.ctx
 agent-test:
 	$(MAKE) web
 	AIO_OPS_REQUIRE_UI=1 cargo zigbuild --release --target x86_64-unknown-linux-musl -p aio-ops
-	docker build -f deploy/test/Dockerfile -t aio-ops-agent-test .
+	rm -rf $(AGENT_CTX) && mkdir -p $(AGENT_CTX)/deploy
+	cp $(CARGO_TARGET_DIR)/x86_64-unknown-linux-musl/release/aio-ops $(AGENT_CTX)/aio-ops
+	mkdir -p $(AGENT_CTX)/deploy/test
+	cp -r deploy/systemd deploy/config.example.toml deploy/install.sh $(AGENT_CTX)/deploy/
+	cp deploy/test/*.sh $(AGENT_CTX)/deploy/test/
+	docker build -f deploy/test/Dockerfile -t aio-ops-agent-test $(AGENT_CTX)
 	docker run --rm aio-ops-agent-test
 
 budgets:

@@ -6,3 +6,4 @@ web/.svelte-kit/
 e2e/test-results/
 docs/book/book/
 e2e/playwright-report/
+deploy/test/.ctx/

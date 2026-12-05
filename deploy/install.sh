@@ -1,0 +1,207 @@
+#!/bin/sh
+# AIO Ops installer. Run as root:
+#   sudo sh install.sh [--version vX.Y.Z] [--from-file TARBALL] [--no-start]
+# Safe to re-run: it never overwrites an existing config or data directory.
+set -eu
+
+REPO="viswanathanTJ/v2k-ops"
+BIN=/usr/local/bin/aio-ops
+CONF_DIR=/etc/aio-ops
+DATA_DIR=/var/lib/aio-ops
+UNIT_DIR=/etc/systemd/system
+SVC_USER=aio-ops
+
+usage() {
+	cat <<USAGE
+Usage: install.sh [--version vX.Y.Z] [--from-file TARBALL] [--no-start]
+
+  --version vX.Y.Z   Release tag to install (default: the latest release).
+  --from-file FILE   Install a local aio-ops-<ver>-<arch>-linux-musl.tar.gz;
+                     a SHA256SUMS file must sit next to it. Nothing is downloaded.
+  --no-start         Install files, user and units but do not enable or start them.
+
+Downloads come from https://github.com/$REPO/releases. While the repository is
+private, set GITHUB_TOKEN to a token that can read it.
+USAGE
+}
+
+die() {
+	echo "install.sh: $*" >&2
+	exit 1
+}
+
+VERSION=""
+FROM_FILE=""
+START=1
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--version) [ $# -ge 2 ] || die "--version needs a value"; VERSION=$2; shift 2 ;;
+	--from-file) [ $# -ge 2 ] || die "--from-file needs a value"; FROM_FILE=$2; shift 2 ;;
+	--no-start) START=0; shift ;;
+	-h | --help) usage; exit 0 ;;
+	*) usage >&2; die "unknown argument: $1" ;;
+	esac
+done
+
+[ "$(id -u)" -eq 0 ] || die "must run as root (try: sudo sh install.sh)"
+
+case "$(uname -m)" in
+x86_64 | amd64) ARCH=x86_64 ;;
+aarch64 | arm64) ARCH=aarch64 ;;
+*) die "unsupported architecture: $(uname -m)" ;;
+esac
+
+for tool in sha256sum tar install; do
+	command -v "$tool" >/dev/null 2>&1 || die "missing required tool: $tool"
+done
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT INT TERM
+
+fetch() { # fetch URL DEST
+	command -v curl >/dev/null 2>&1 || die "missing required tool: curl"
+	if [ -n "${GITHUB_TOKEN:-}" ]; then
+		curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" -o "$2" "$1"
+	else
+		curl -fsSL -o "$2" "$1"
+	fi
+}
+
+if [ -n "$FROM_FILE" ]; then
+	[ -f "$FROM_FILE" ] || die "no such file: $FROM_FILE"
+	SRC_DIR=$(cd "$(dirname "$FROM_FILE")" && pwd)
+	TARBALL=$(basename "$FROM_FILE")
+	[ -f "$SRC_DIR/SHA256SUMS" ] || die "SHA256SUMS not found next to $FROM_FILE"
+	cp "$SRC_DIR/$TARBALL" "$TMP/$TARBALL"
+	cp "$SRC_DIR/SHA256SUMS" "$TMP/SHA256SUMS"
+else
+	if [ -z "$VERSION" ]; then
+		api="$TMP/latest.json"
+		fetch "https://api.github.com/repos/$REPO/releases/latest" "$api" ||
+			die "could not look up the latest release (private repo? set GITHUB_TOKEN)"
+		VERSION=$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$api" | head -n 1)
+		[ -n "$VERSION" ] || die "could not read the latest release tag"
+	fi
+	case "$VERSION" in
+	v[0-9]*) ;;
+	*) die "version must look like v1.2.3, got: $VERSION" ;;
+	esac
+	TARBALL="aio-ops-$VERSION-$ARCH-linux-musl.tar.gz"
+	base="https://github.com/$REPO/releases/download/$VERSION"
+	echo "Downloading $TARBALL"
+	fetch "$base/$TARBALL" "$TMP/$TARBALL" || die "download failed: $base/$TARBALL"
+	fetch "$base/SHA256SUMS" "$TMP/SHA256SUMS" || die "download failed: $base/SHA256SUMS"
+fi
+
+# Verify before touching the system.
+(
+	cd "$TMP"
+	grep -F -- " $TARBALL" SHA256SUMS | grep -E -- "[[:space:]]\*?$TARBALL\$" >SHA256SUMS.one ||
+		{ echo "install.sh: $TARBALL is not listed in SHA256SUMS" >&2; exit 1; }
+	sha256sum -c SHA256SUMS.one >/dev/null 2>&1 ||
+		{ echo "install.sh: checksum mismatch for $TARBALL; nothing was installed" >&2; exit 1; }
+) || exit 1
+echo "Checksum OK"
+
+mkdir "$TMP/x"
+tar -xzf "$TMP/$TARBALL" -C "$TMP/x"
+[ -f "$TMP/x/aio-ops" ] || die "tarball does not contain aio-ops"
+
+# Binary.
+install -m 0755 -o root -g root "$TMP/x/aio-ops" "$BIN"
+
+# User and group.
+getent group "$SVC_USER" >/dev/null 2>&1 || groupadd --system "$SVC_USER"
+if ! getent passwd "$SVC_USER" >/dev/null 2>&1; then
+	nologin=/usr/sbin/nologin
+	[ -x "$nologin" ] || nologin=/sbin/nologin
+	[ -x "$nologin" ] || nologin=/bin/false
+	useradd --system --gid "$SVC_USER" --no-create-home --home-dir /nonexistent --shell "$nologin" "$SVC_USER"
+fi
+
+# Config (never overwritten) and data directory.
+install -d -m 0755 -o root -g root "$CONF_DIR"
+if [ ! -e "$CONF_DIR/config.toml" ]; then
+	cat >"$CONF_DIR/config.toml" <<'CONFIG_EOF'
+# AIO Ops configuration. Every key is optional; AIO_OPS_* environment
+# variables override this file.
+
+# Address the web server listens on. Put a TLS reverse proxy in front of it.
+listen = "127.0.0.1:8484"
+
+# The public HTTPS URL users open in the browser (used for passkeys and links).
+public_url = "https://ops.example.com"
+
+# Where the database and keys live.
+data_dir = "/var/lib/aio-ops"
+
+# Unix socket of the root agent.
+agent_socket = "/run/aio-ops/agent.sock"
+
+# The unprivileged user the web server runs as; the agent only accepts it (and root).
+server_user = "aio-ops"
+
+# Addresses of reverse proxies whose X-Forwarded-For header is trusted.
+trusted_proxies = ["127.0.0.1/32"]
+CONFIG_EOF
+	chmod 0644 "$CONF_DIR/config.toml"
+fi
+install -d -m 0700 -o "$SVC_USER" -g "$SVC_USER" "$DATA_DIR"
+
+# Units (kept identical to deploy/systemd/ by deploy/test/install-test.sh).
+cat >"$UNIT_DIR/aio-ops-agent.service" <<'UNIT_EOF'
+[Unit]
+Description=AIO Ops root agent
+Documentation=https://github.com/viswanathanTJ/v2k-ops
+After=network.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/local/bin/aio-ops agent --config /etc/aio-ops/config.toml
+RuntimeDirectory=aio-ops
+RuntimeDirectoryMode=0755
+ProtectSystem=strict
+ReadWritePaths=/var/lib/aio-ops
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+UNIT_EOF
+cat >"$UNIT_DIR/aio-ops-server.service" <<'UNIT_EOF'
+[Unit]
+Description=AIO Ops web server
+Documentation=https://github.com/viswanathanTJ/v2k-ops
+After=network.target aio-ops-agent.service
+Wants=aio-ops-agent.service
+
+[Service]
+Type=simple
+User=aio-ops
+Group=aio-ops
+ExecStart=/usr/local/bin/aio-ops server --config /etc/aio-ops/config.toml
+StateDirectory=aio-ops
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+UNIT_EOF
+chmod 0644 "$UNIT_DIR/aio-ops-agent.service" "$UNIT_DIR/aio-ops-server.service"
+
+if [ "$START" -eq 1 ]; then
+	systemctl daemon-reload
+	systemctl enable --now aio-ops-agent.service aio-ops-server.service
+else
+	echo "Skipping service start (--no-start)."
+fi
+
+echo "Installed $BIN"
+echo "Find your setup link with: journalctl -u aio-ops-server -n 50"
