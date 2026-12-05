@@ -8,4 +8,5 @@ RUN apt-get update \
 COPY aio-ops /opt/aio-ops-test/bin/aio-ops
 COPY deploy/ /opt/aio-ops-test/deploy/
 WORKDIR /opt/aio-ops-test
-CMD ["sh", "-c", "sh deploy/test/agent-root.sh && sh deploy/test/install-test.sh"]
+# Default runs the agent test; install-test.sh runs in its own fresh container.
+CMD ["bash", "deploy/test/agent-root.sh"]

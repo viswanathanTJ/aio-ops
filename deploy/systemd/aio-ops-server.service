@@ -10,6 +10,7 @@ User=aio-ops
 Group=aio-ops
 ExecStart=/usr/local/bin/aio-ops server --config /etc/aio-ops/config.toml
 StateDirectory=aio-ops
+StateDirectoryMode=0700
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes

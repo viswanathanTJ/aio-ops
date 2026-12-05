@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Runs as root inside the disposable test container. Never run this on a real host.
 set -eu
 
@@ -39,7 +39,9 @@ case "$out" in *'"hostname"'*) ok "aio-ops user gets host-info with hostname" ;;
 if su -s /bin/sh intruder -c "$AIO agent-call ping" >/dev/null 2>&1; then
 	fail "intruder (group member, wrong uid) is rejected"
 fi
-ok "intruder is rejected despite group membership"
+sleep 0.3
+grep -q "dropping connection from disallowed uid" /tmp/agent.log || { cat /tmp/agent.log >&2; fail "agent logged the disallowed-uid drop"; }
+ok "intruder is rejected despite group membership (agent logged the drop)"
 
 "$AIO" agent-call ping >/dev/null || fail "root can ping"
 ok "root can ping"

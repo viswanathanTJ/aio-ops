@@ -38,7 +38,8 @@ agent-test:
 	cp -r deploy/systemd deploy/config.example.toml deploy/install.sh $(AGENT_CTX)/deploy/
 	cp deploy/test/*.sh $(AGENT_CTX)/deploy/test/
 	docker build -f deploy/test/Dockerfile -t aio-ops-agent-test $(AGENT_CTX)
-	docker run --rm aio-ops-agent-test
+	docker run --rm aio-ops-agent-test bash deploy/test/agent-root.sh
+	docker run --rm aio-ops-agent-test bash deploy/test/install-test.sh
 
 budgets:
 	scripts/budgets.sh
