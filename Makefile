@@ -18,7 +18,7 @@ web:
 	cd web && npm ci && npm run build
 
 build: web
-	cargo build --release --locked
+	AIO_OPS_REQUIRE_UI=1 cargo build --release --locked
 
 e2e: web
 	AIO_OPS_REQUIRE_UI=1 cargo build -p aio-ops
@@ -41,7 +41,7 @@ agent-test:
 	docker run --rm aio-ops-agent-test bash deploy/test/agent-root.sh
 	docker run --rm aio-ops-agent-test bash deploy/test/install-test.sh
 
-budgets:
+budgets: web
 	scripts/budgets.sh
 
 docs:
