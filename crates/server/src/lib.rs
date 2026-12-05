@@ -1,0 +1,18 @@
+//! HTTP API, agent client and shared state for the AIO Ops web server.
+
+mod agent_client;
+mod error;
+mod headers;
+mod openapi;
+mod routes;
+mod state;
+
+pub use agent_client::{AgentCallError, AgentClient, AgentStatus};
+pub use error::{ApiError, ErrorBody};
+pub use headers::{csp, security_headers};
+pub use openapi::openapi_json;
+pub use routes::api_router;
+pub use state::AppState;
+
+/// Server version, shared by the whole workspace.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

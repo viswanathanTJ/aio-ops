@@ -60,7 +60,11 @@ pub fn run(cli: Cli) -> ExitCode {
         }
         Command::Agent { config } => agent_cmd::run_agent(config),
         Command::AgentCall { op, socket } => agent_cmd::run_agent_call(&op, socket),
-        Command::Server { .. } | Command::Openapi => {
+        Command::Openapi => {
+            println!("{}", aio_ops_server::openapi_json());
+            ExitCode::SUCCESS
+        }
+        Command::Server { .. } => {
             eprintln!("not implemented yet");
             ExitCode::from(1)
         }

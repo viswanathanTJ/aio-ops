@@ -27,3 +27,13 @@ fn unimplemented_subcommand_exits_1() {
         .code(1)
         .stderr(predicates::str::contains("not implemented yet"));
 }
+
+#[test]
+fn openapi_prints_the_document() {
+    aio_ops()
+        .arg("openapi")
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("\"/api/health\""))
+        .stdout(predicates::str::contains("\"/api/host\""));
+}
