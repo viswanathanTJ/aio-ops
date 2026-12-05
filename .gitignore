@@ -1,0 +1,7 @@
+.superpowers/
+target/
+node_modules/
+web/build/
+web/.svelte-kit/
+e2e/test-results/
+docs/book/book/

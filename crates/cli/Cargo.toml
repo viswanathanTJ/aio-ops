@@ -1,0 +1,13 @@
+[package]
+name = "aio-ops-cli"
+description = "Command-line interface for AIO Ops"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
