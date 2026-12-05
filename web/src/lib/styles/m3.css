@@ -1,0 +1,250 @@
+/* Material 3 tokens and base components. Dark is the default palette; light follows
+   the system, and `html[data-theme]` (set by the theme toggle) overrides it. */
+:root {
+  color-scheme: light dark;
+  --primary: light-dark(#2c5ea8, #a8c7ff);
+  --on-primary: light-dark(#ffffff, #002f66);
+  --primary-container: light-dark(#d6e3ff, #1e4a8c);
+  --on-primary-container: light-dark(#001b3e, #d6e3ff);
+  --secondary: light-dark(#565e71, #bec6dc);
+  --secondary-container: light-dark(#dae2f9, #3e4759);
+  --on-secondary-container: light-dark(#131c2b, #dae2f9);
+  --tertiary: light-dark(#705574, #ddbce0);
+  --tertiary-container: light-dark(#fad8fd, #573e5c);
+  --surface: light-dark(#f9f9ff, #111318);
+  --surface-c-lowest: light-dark(#ffffff, #0c0e13);
+  --surface-c-low: light-dark(#f3f3fa, #191c20);
+  --surface-c: light-dark(#ededf4, #1d2024);
+  --surface-c-high: light-dark(#e7e8ee, #282a2f);
+  --surface-c-highest: light-dark(#e2e2e9, #33353a);
+  --on-surface: light-dark(#1a1b20, #e2e2e9);
+  --on-surface-variant: light-dark(#44474f, #c4c6d0);
+  --outline: light-dark(#74777f, #8e9099);
+  --outline-variant: light-dark(#c4c6d0, #44474e);
+  --success: light-dark(#1e8e5a, #4cc38a);
+  --warning: light-dark(#b7791f, #f5b84a);
+  --error: light-dark(#ba1a1a, #ff8a80);
+  --error-container: light-dark(#ffdad6, #93000a);
+  --on-error-container: light-dark(#410002, #ffdad6);
+  --shadow: 0 1px 3px light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.4)),
+    0 4px 8px light-dark(rgb(0 0 0 / 0.08), rgb(0 0 0 / 0.25));
+
+  --r-s: 8px;
+  --r-m: 12px;
+  --r-l: 16px;
+  --r-xl: 28px;
+
+  --font: 'Roboto Flex', Roboto, system-ui, sans-serif;
+  --mono: 'Roboto Mono', ui-monospace, monospace;
+
+  /* Type scale (size / line-height / weight) */
+  --fs-display: 32px;
+  --fs-headline: 22px;
+  --fs-title: 16px;
+  --fs-body: 14px;
+  --fs-label: 12px;
+}
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  font-family: var(--font);
+  font-size: var(--fs-body);
+  line-height: 1.45;
+  background: var(--surface);
+  color: var(--on-surface);
+  -webkit-font-smoothing: antialiased;
+}
+a {
+  color: var(--primary);
+  text-decoration: none;
+}
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.mono {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+.muted {
+  color: var(--on-surface-variant);
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Icons (Material Symbols Rounded, subset to the icons used) */
+.ms {
+  font-family: 'Material Symbols Rounded';
+  font-weight: normal;
+  font-style: normal;
+  font-size: 22px;
+  line-height: 1;
+  display: inline-block;
+  vertical-align: middle;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: nowrap;
+  font-feature-settings: 'liga';
+  font-variation-settings:
+    'FILL' 0,
+    'wght' 400;
+  user-select: none;
+}
+.ms.fill {
+  font-variation-settings:
+    'FILL' 1,
+    'wght' 400;
+}
+
+/* Cards */
+.card {
+  background: var(--surface-c-low);
+  border-radius: var(--r-m);
+  padding: 20px;
+}
+.card.elev {
+  background: var(--surface-c);
+  box-shadow: var(--shadow);
+}
+.card.outlined {
+  background: transparent;
+  border: 1px solid var(--outline-variant);
+}
+.card h2 {
+  font-size: var(--fs-title);
+  font-weight: 500;
+  margin: 0;
+}
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+/* Buttons */
+.btn {
+  height: 40px;
+  border-radius: 20px;
+  padding: 0 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: 500 14px/1 var(--font);
+  border: 0;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn .ms {
+  font-size: 18px;
+}
+.btn.filled {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+.btn.tonal {
+  background: var(--secondary-container);
+  color: var(--on-secondary-container);
+}
+.btn.outlined {
+  background: none;
+  border: 1px solid var(--outline);
+  color: var(--primary);
+}
+.btn.text {
+  background: none;
+  color: var(--primary);
+  padding: 0 12px;
+}
+.btn:hover {
+  filter: brightness(1.08);
+}
+.icon-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 20px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--on-surface-variant);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.icon-btn:hover {
+  background: var(--surface-c-highest);
+}
+
+/* Status tags and dots */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 4px 10px;
+  line-height: 16px;
+  border-radius: 12px;
+  font-size: var(--fs-label);
+  font-weight: 500;
+  background: var(--surface-c-highest);
+  color: var(--on-surface-variant);
+}
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--success);
+  display: inline-block;
+}
+.dot.warn {
+  background: var(--warning);
+}
+.dot.err {
+  background: var(--error);
+}
+
+/* Description list used by info cards */
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 10px 24px;
+  margin: 0;
+}
+.facts dt {
+  color: var(--on-surface-variant);
+  font-size: var(--fs-label);
+  align-self: center;
+}
+.facts dd {
+  margin: 0;
+  font-weight: 500;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
