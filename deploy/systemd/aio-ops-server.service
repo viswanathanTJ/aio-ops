@@ -1,6 +1,6 @@
 [Unit]
 Description=AIO Ops web server
-Documentation=https://github.com/viswanathanTJ/v2k-ops
+Documentation=https://github.com/viswanathanTJ/aio-ops
 After=network.target aio-ops-agent.service
 Wants=aio-ops-agent.service
 

@@ -23,7 +23,6 @@ release-please builds the changelog from these messages.
 | `make e2e` | Playwright end-to-end tests |
 | `make agent-test` | root-agent tests inside Docker |
 | `make budgets` | binary size, memory, startup and UI size budgets |
-| `make docs` | build the documentation book |
 
 Run `make fmt lint test` before opening a pull request.
 
@@ -33,7 +32,7 @@ If the checkout lives on a slow or non-native filesystem (for example NTFS),
 point cargo at a native directory:
 
 ```sh
-export CARGO_TARGET_DIR=$HOME/.cache/v2k-ops/target
+export CARGO_TARGET_DIR=$HOME/.cache/aio-ops/target
 ```
 
 Scripts honour this variable when locating the built binary.

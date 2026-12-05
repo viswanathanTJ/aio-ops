@@ -4,7 +4,7 @@
 # Safe to re-run: it never overwrites an existing config or data directory.
 set -euo pipefail
 
-REPO="viswanathanTJ/v2k-ops"
+REPO="viswanathanTJ/aio-ops"
 BIN=/usr/local/bin/aio-ops
 CONF_DIR=/etc/aio-ops
 DATA_DIR=/var/lib/aio-ops
@@ -184,7 +184,7 @@ CONFIG_EOF
 	cat >"$UNIT_DIR/aio-ops-agent.service" <<'UNIT_EOF'
 [Unit]
 Description=AIO Ops root agent
-Documentation=https://github.com/viswanathanTJ/v2k-ops
+Documentation=https://github.com/viswanathanTJ/aio-ops
 After=network.target
 
 [Service]
@@ -205,7 +205,7 @@ UNIT_EOF
 	cat >"$UNIT_DIR/aio-ops-server.service" <<'UNIT_EOF'
 [Unit]
 Description=AIO Ops web server
-Documentation=https://github.com/viswanathanTJ/v2k-ops
+Documentation=https://github.com/viswanathanTJ/aio-ops
 After=network.target aio-ops-agent.service
 Wants=aio-ops-agent.service
 

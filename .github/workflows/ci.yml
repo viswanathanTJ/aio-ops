@@ -16,8 +16,7 @@ env:
   CARGO_TERM_COLOR: always
   NODE_VERSION: "22"
 
-# The docs build runs in docs.yml (already on pull_request); title and DCO
-# checks live in pr-hygiene.yml so title edits do not re-run this pipeline.
+# Title and DCO checks live in pr-hygiene.yml so title edits do not re-run this pipeline.
 jobs:
   rust:
     runs-on: ubuntu-latest

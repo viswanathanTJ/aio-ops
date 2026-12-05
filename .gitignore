@@ -4,6 +4,7 @@ node_modules/
 web/build/
 web/.svelte-kit/
 e2e/test-results/
-docs/book/book/
+# docs/ is kept local and not published
+docs/
 e2e/playwright-report/
 deploy/test/.ctx/

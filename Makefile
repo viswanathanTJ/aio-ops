@@ -1,9 +1,9 @@
 # Each target runs the same command CI runs.
-# Tip: on slow or non-native filesystems, export CARGO_TARGET_DIR=$HOME/.cache/v2k-ops/target
+# Tip: on slow or non-native filesystems, export CARGO_TARGET_DIR=$HOME/.cache/aio-ops/target
 CARGO_TARGET_DIR ?= target
 export CARGO_TARGET_DIR
 
-.PHONY: fmt lint test web build e2e agent-test budgets docs sqlx-prepare
+.PHONY: fmt lint test web build e2e agent-test budgets sqlx-prepare
 
 fmt:
 	cargo fmt --check
@@ -43,9 +43,6 @@ agent-test:
 
 budgets: web
 	scripts/budgets.sh
-
-docs:
-	mdbook build docs/book
 
 # Regenerates the committed .sqlx/ offline query data from the migrations.
 sqlx-prepare:

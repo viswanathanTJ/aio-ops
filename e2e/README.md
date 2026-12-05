@@ -5,7 +5,7 @@ Playwright (Chromium only) drives the real `aio-ops` binary with the real embedd
 ## Run
 
 ```sh
-export CARGO_TARGET_DIR=$HOME/.cache/v2k-ops/target   # optional; default is ./target
+export CARGO_TARGET_DIR=$HOME/.cache/aio-ops/target   # optional; default is ./target
 make e2e
 ```
 
