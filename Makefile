@@ -3,7 +3,7 @@
 CARGO_TARGET_DIR ?= target
 export CARGO_TARGET_DIR
 
-.PHONY: fmt lint test web build e2e agent-test budgets docs
+.PHONY: fmt lint test web build e2e agent-test budgets docs sqlx-prepare
 
 fmt:
 	cargo fmt --check
@@ -34,3 +34,11 @@ budgets:
 
 docs:
 	mdbook build docs/book
+
+# Regenerates the committed .sqlx/ offline query data from the migrations.
+sqlx-prepare:
+	@db=$$(mktemp --suffix=.db) && \
+	export DATABASE_URL="sqlite://$$db" && \
+	sqlx migrate run --source crates/db/migrations && \
+	cargo sqlx prepare --workspace; \
+	status=$$?; rm -f "$$db" "$$db-wal" "$$db-shm"; exit $$status
