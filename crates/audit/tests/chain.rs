@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
-use aio_ops_audit::{ActorKind, Audit, AuditEntry, AuditResult, LocalKey, VerifyReport};
+use aio_ops_audit::{
+    ActorKind, Audit, AuditEntry, AuditResult, LocalKey, VerifyReport, canonical_json,
+};
 use aio_ops_core::SystemClock;
-use aio_ops_db::sqlx::{self, SqlitePool};
+use aio_ops_db::sqlx::{self, Row, SqlitePool};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -79,24 +81,81 @@ async fn tamper_detected_at_seq() {
     assert_eq!(r.first_bad_seq, Some(2));
 }
 
+async fn restore_update_trigger(pool: &SqlitePool) {
+    sqlx::query(
+        "CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit_log \
+         BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn recomputed_plain_sha_forgery_detected() {
     let (_d, pool, audit) = setup().await;
     append3(&audit).await;
-    // Attacker rewrites row 2 and recomputes its hash without the key.
     sqlx::query("DROP TRIGGER audit_no_update")
         .execute(&pool)
         .await
         .unwrap();
-    let forged = Sha256::digest(b"forged").to_vec();
-    sqlx::query("UPDATE audit_log SET action = 'evil', hash = ? WHERE seq = 2")
-        .bind(forged)
+    sqlx::query("UPDATE audit_log SET action = 'evil' WHERE seq = 2")
         .execute(&pool)
         .await
         .unwrap();
+    // Attacker recomputes row 2's hash exactly as the real scheme does, but
+    // with plain SHA-256 instead of HMAC under the local key.
+    let row = sqlx::query(
+        "SELECT seq, ts, actor_kind, actor_id, ip, user_agent, action, target, summary, \
+         result, prev_hash FROM audit_log WHERE seq = 2",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let prev_hash: Vec<u8> = row.get("prev_hash");
+    let summary: serde_json::Value =
+        serde_json::from_str(&row.get::<String, _>("summary")).unwrap();
+    let canonical = canonical_json(&json!({
+        "seq": row.get::<i64, _>("seq"),
+        "ts": row.get::<String, _>("ts"),
+        "actor_kind": row.get::<String, _>("actor_kind"),
+        "actor_id": row.get::<Option<String>, _>("actor_id"),
+        "ip": row.get::<Option<String>, _>("ip"),
+        "user_agent": row.get::<Option<String>, _>("user_agent"),
+        "action": row.get::<String, _>("action"),
+        "target": row.get::<Option<String>, _>("target"),
+        "summary": summary,
+        "result": row.get::<String, _>("result"),
+        "prev_hash": hex::encode(&prev_hash),
+    }));
+    let mut sha = Sha256::new();
+    sha.update(&prev_hash);
+    sha.update(canonical.as_bytes());
+    sqlx::query("UPDATE audit_log SET hash = ? WHERE seq = 2")
+        .bind(sha.finalize().to_vec())
+        .execute(&pool)
+        .await
+        .unwrap();
+    restore_update_trigger(&pool).await;
     let r = audit.verify().await.unwrap();
     assert!(!r.ok);
     assert_eq!(r.first_bad_seq, Some(2));
+}
+
+#[tokio::test]
+async fn wrong_key_fails_at_seq_1() {
+    let (dir, pool, audit) = setup().await;
+    append3(&audit).await;
+    let other = Arc::new(LocalKey::load_or_create(&dir.path().join("other.key")).unwrap());
+    let audit_b = Audit::new(pool, other, Arc::new(SystemClock));
+    assert_eq!(
+        audit_b.verify().await.unwrap(),
+        VerifyReport {
+            ok: false,
+            checked: 1,
+            first_bad_seq: Some(1)
+        }
+    );
 }
 
 #[tokio::test]
