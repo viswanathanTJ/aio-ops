@@ -24,11 +24,13 @@ e2e:
 	cd e2e && npm ci && npx playwright test
 
 agent-test:
-	docker build -f docker/agent-test.Dockerfile -t aio-ops-agent-test .
+	$(MAKE) web
+	AIO_OPS_REQUIRE_UI=1 cargo zigbuild --release --target x86_64-unknown-linux-musl -p aio-ops
+	docker build -f deploy/test/Dockerfile -t aio-ops-agent-test .
 	docker run --rm aio-ops-agent-test
 
 budgets:
-	scripts/check-budgets.sh
+	scripts/budgets.sh
 
 docs:
 	mdbook build docs/book
