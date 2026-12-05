@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { runArmedChecks } from './helpers.ts';
 import { startAgent, type AgentHandle } from './agent.ts';
 import { spawnManaged, type Managed } from './process.ts';
 
@@ -75,9 +76,15 @@ async function startFileEnv(): Promise<FileEnv> {
   const proc = spawnManaged(['server'], env);
   let agent: AgentHandle | null = null;
   const teardown = async () => {
-    await agent?.stop();
-    await proc.stop();
-    await fs.rm(root, { recursive: true, force: true });
+    try {
+      await agent?.stop();
+    } finally {
+      try {
+        await proc.stop();
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }
   };
   try {
     await waitForHealth(url, proc);
@@ -111,7 +118,7 @@ interface Registry {
 }
 
 export const test = base.extend<
-  { server: Server; agent: Agent; baseURL: string },
+  { server: Server; agent: Agent; baseURL: string; thirdPartyGuard: void },
   { registry: Registry }
 >({
   registry: [
@@ -130,7 +137,7 @@ export const test = base.extend<
           return created;
         }
       });
-      for (const env of envs.values()) await env.teardown();
+      await Promise.allSettled([...envs.values()].map((env) => env.teardown()));
     },
     { scope: 'worker' }
   ],
@@ -142,7 +149,15 @@ export const test = base.extend<
   },
   baseURL: async ({ server }, use) => {
     await use(server.url);
-  }
+  },
+  // Auto: fails the test at the end if `expectNoThirdPartyRequests(page)` was armed and tripped.
+  thirdPartyGuard: [
+    async ({}, use, info) => {
+      await use();
+      runArmedChecks(info.testId);
+    },
+    { auto: true }
+  ]
 });
 
 export { expect } from '@playwright/test';

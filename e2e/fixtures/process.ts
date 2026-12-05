@@ -31,8 +31,10 @@ export interface Managed {
 export function spawnManaged(args: string[], env: Record<string, string>): Managed {
   let out = '';
   let err = '';
+  // Never inherit AIO_OPS_* from the developer's shell: the test environment must be exactly `env`.
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('AIO_OPS_')));
   const child = spawn(binaryPath(), args, {
-    env: { ...process.env, ...env },
+    env: { ...inherited, ...env },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   child.stdout!.on('data', (d: Buffer) => (out += d.toString()));

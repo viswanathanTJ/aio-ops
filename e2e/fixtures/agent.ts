@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { spawnManaged, type Managed } from './process.ts';
 
 export interface AgentHandle {
@@ -7,15 +8,26 @@ export interface AgentHandle {
 
 /**
  * Runs `aio-ops agent` as the current (non-root) user on the server's socket. `env` is the same
- * environment the server got. Resolves once the process is up; the server notices it within about
- * 5 s, on its next keepalive ping.
+ * environment the server got. Resolves once the agent's socket exists; the server notices the
+ * agent within about 5 s, on its next keepalive ping.
  */
 export async function startAgent(env: Record<string, string>): Promise<AgentHandle> {
+  const socket = env.AIO_OPS_AGENT_SOCKET!;
   const proc = spawnManaged(['agent'], env);
-  // Fail fast if the agent dies on startup (bad socket path, missing permissions, ...).
-  const early = await Promise.race([proc.exited, new Promise<'ok'>((r) => setTimeout(() => r('ok'), 500))]);
-  if (early !== 'ok') {
-    throw new Error(`aio-ops agent exited early (${early}):\n${proc.stdout()}\n${proc.stderr()}`);
+  const deadline = Date.now() + 10_000;
+  try {
+    while (!fs.existsSync(socket)) {
+      if (proc.child.exitCode !== null || proc.child.signalCode !== null) {
+        throw new Error(`aio-ops agent exited early (${proc.child.exitCode}):\n${proc.stdout()}\n${proc.stderr()}`);
+      }
+      if (Date.now() > deadline) {
+        throw new Error(`aio-ops agent did not create ${socket} within 10 s:\n${proc.stdout()}\n${proc.stderr()}`);
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  } catch (e) {
+    await proc.stop();
+    throw e;
   }
   return { proc, stop: proc.stop };
 }

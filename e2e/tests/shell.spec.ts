@@ -1,74 +1,98 @@
 import AxeBuilder from '@axe-core/playwright';
+import type { Page } from '@playwright/test';
+import { en } from '../../web/src/lib/i18n/en.ts';
 import type { CspViolation } from '../fixtures/helpers.ts';
 import { collectCspViolations, expect, expectNoThirdPartyRequests, test } from '../fixtures/server.ts';
 
-// Text of `dashboard.agentDown` in web/src/lib/i18n/en.ts.
-const AGENT_DOWN = "The agent isn't running. Host details are unavailable.";
+// Tests must not depend on state left by earlier tests in the file: after a failure Playwright
+// restarts the worker and the next test gets a fresh server. Each test sets up what it needs.
+
+const AGENT_DOWN = en['dashboard.agentDown'];
+const nav = (page: Page) => page.getByRole('navigation', { name: en['nav.label'] });
+const hostHeading = (page: Page) => page.getByRole('heading', { name: en['dashboard.host.title'], exact: true });
+
+/** The server pings the agent every 5 s, so health lags an agent start/stop by up to that long. */
+async function openDashboard(page: Page, state: 'agent-down' | 'agent-up') {
+  await expect(async () => {
+    await page.goto('/');
+    if (state === 'agent-up') await expect(hostHeading(page)).toBeVisible({ timeout: 1000 });
+    else await expect(page.getByText(AGENT_DOWN)).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 12_000, intervals: [500] });
+}
 
 test('dashboard shows agent down banner, then host after agent starts', async ({ page, agent }) => {
+  await agent.stop();
   await page.goto('/');
   // Exact title: the stub UI used when the web build is missing is "AIO Ops (UI not built)".
   await expect(page).toHaveTitle('AIO Ops');
   await expect(page.getByText(AGENT_DOWN)).toBeVisible();
 
   await agent.start();
-  // The server pings the agent every 5 s, so health flips to "up" shortly after.
-  await expect(async () => {
-    await page.reload();
-    await expect(page.getByRole('heading', { name: 'Host', exact: true })).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 10_000, intervals: [500] });
-  await expect(page.getByText('Hostname')).toBeVisible();
+  await openDashboard(page, 'agent-up');
+  await expect(page.getByText(en['dashboard.host.hostname'])).toBeVisible();
   await expect(page.getByText(AGENT_DOWN)).toHaveCount(0);
 });
 
 test('deep link reload serves the app', async ({ page }) => {
   const res = await page.goto('/some/deep/link');
   expect(res?.status()).toBe(200);
-  await expect(page.getByRole('navigation', { name: 'Main navigation' })).toBeVisible();
+  await expect(nav(page)).toBeVisible();
 });
 
-test('no third-party requests and no CSP violations', async ({ page }) => {
-  const assertNoThirdParty = expectNoThirdPartyRequests(page);
+test('no third-party requests and no CSP violations', async ({ page, agent }) => {
+  await agent.stop();
+  expectNoThirdPartyRequests(page);
   const csp = await collectCspViolations(page);
   await page.goto('/');
-  await expect(page.getByRole('navigation', { name: 'Main navigation' })).toBeVisible();
+  await expect(nav(page)).toBeVisible();
+  // The announcer is created on hydration; sampling before that would test nothing.
+  await page.locator('#svelte-announcer').waitFor({ state: 'attached' });
   await page.waitForLoadState('networkidle');
-  assertNoThirdParty();
 
   // Known, accepted exception: SvelteKit builds its route announcer from an HTML string with an
   // inline `style` attribute, which `style-src 'self'` blocks (Chromium reports it as a
   // `style-src-attr` violation plus a console error). `m3.css` reproduces those declarations in
   // an external `#svelte-announcer` rule, so nothing visible changes. The exception is accepted
   // only if the announcer is demonstrably the sole element carrying an inline style and is
-  // visually hidden; any other violation fails the test.
+  // visually hidden. The violation must be present exactly once: if it disappears (SvelteKit
+  // fixed it upstream) this test fails so the exception gets removed. Any other violation fails.
   const isAnnouncerStyleBlock = (v: CspViolation) =>
     v.source === 'event'
       ? v.violatedDirective.startsWith('style-src') && v.blockedURI === 'inline'
       : /^Applying inline style violates/.test(v.sample);
-  const styleBlocks = csp.all().filter(isAnnouncerStyleBlock);
-  const unexpected = csp.all().filter((v) => !isAnnouncerStyleBlock(v));
-  if (styleBlocks.length > 0) {
-    const inlineStyled = await page.$$eval('[style]', (els) => els.map((e) => e.id));
-    expect(inlineStyled, 'only the announcer may carry a (blocked) inline style').toEqual(['svelte-announcer']);
-    const box = await page.locator('#svelte-announcer').boundingBox();
-    expect(box, 'announcer is rendered').not.toBeNull();
-    expect(box!.width).toBeLessThanOrEqual(1);
-    expect(box!.height).toBeLessThanOrEqual(1);
-    await expect(page.locator('#svelte-announcer')).toHaveCSS('clip-path', 'inset(50%)');
-    // One blocked attribute, reported once as an event and once as a console error.
-    expect(styleBlocks.filter((v) => v.source === 'event')).toHaveLength(1);
-  }
-  expect(unexpected).toEqual([]);
+  const announcerEvents = () => csp.all().filter((v) => v.source === 'event' && isAnnouncerStyleBlock(v));
+  await expect
+    .poll(announcerEvents, {
+      message:
+        'expected exactly one style-src violation for the SvelteKit announcer; if it is gone, ' +
+        'remove the announcer exception from this test (and the #svelte-announcer rule if unneeded)',
+      timeout: 3000
+    })
+    .toHaveLength(1);
+
+  const inlineStyled = await page.$$eval('[style]', (els) => els.map((e) => e.id));
+  expect(inlineStyled, 'only the announcer may carry a (blocked) inline style').toEqual(['svelte-announcer']);
+  const box = await page.locator('#svelte-announcer').boundingBox();
+  expect(box, 'announcer is rendered').not.toBeNull();
+  expect(box!.width).toBeLessThanOrEqual(1);
+  expect(box!.height).toBeLessThanOrEqual(1);
+  await expect(page.locator('#svelte-announcer')).toHaveCSS('clip-path', 'inset(50%)');
+
+  expect(csp.all().filter((v) => !isAnnouncerStyleBlock(v))).toEqual([]);
 });
 
 for (const scheme of ['light', 'dark'] as const) {
-  test(`accessibility (${scheme})`, async ({ page }) => {
-    await page.emulateMedia({ colorScheme: scheme });
-    await page.goto('/');
-    await expect(page.getByRole('navigation', { name: 'Main navigation' })).toBeVisible();
-    await page.waitForLoadState('networkidle');
-    const { violations } = await new AxeBuilder({ page }).analyze();
-    const blocking = violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
-    expect(blocking.map((v) => `${v.id}: ${v.help} (${v.nodes.length} nodes)`)).toEqual([]);
-  });
+  for (const state of ['agent-down', 'agent-up'] as const) {
+    test(`accessibility (${scheme}, ${state})`, async ({ page, agent }) => {
+      if (state === 'agent-up') await agent.start();
+      else await agent.stop();
+      await page.emulateMedia({ colorScheme: scheme });
+      await openDashboard(page, state);
+      await expect(nav(page)).toBeVisible();
+      await page.waitForLoadState('networkidle');
+      const { violations } = await new AxeBuilder({ page }).analyze();
+      const blocking = violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
+      expect(blocking.map((v) => `${v.id}: ${v.help} (${v.nodes.length} nodes)`)).toEqual([]);
+    });
+  }
 }

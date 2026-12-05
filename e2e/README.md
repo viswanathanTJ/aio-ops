@@ -21,13 +21,15 @@ Import `test` and `expect` from `../fixtures/server.ts`, not from `@playwright/t
 
 - `server`: `{ url, dataDir, stdout(), stop() }`. Each spec **file** gets its own server on a free
   port with a fresh temp data dir, started on first use and killed (temp dir removed) when the
-  next file starts or the worker ends. Tests in a file share it and run in order, so state
-  carries over within a file. `baseURL` is set to `server.url`, so `page.goto('/')` works.
+  next file starts or the worker ends. Tests in a file normally share it, but **do not rely on that**: after a
+  failed test Playwright restarts the worker and the next test gets a fresh server. Each test
+  must set up what it needs (`agent.start()` and `agent.stop()` are idempotent). `baseURL` is set to `server.url`, so `page.goto('/')` works.
 - `agent`: `{ start(), stop() }` runs `aio-ops agent` on the server's socket as the current,
   non-root user (read-only operations only). The server notices it within about 5 s (keepalive).
   `AIO_OPS_SERVER_USER` is set to a user that does not exist, so the agent allows the current uid
   and skips the root chown of the socket.
-- `expectNoThirdPartyRequests(page)`: call before `goto`; call the returned function at the end.
+- `expectNoThirdPartyRequests(page)`: call before `goto`; the test fails at its end if any non-localhost
+  request happened (an auto fixture runs the check).
 - `await collectCspViolations(page)`: call before `goto`; `.all()` lists `securitypolicyviolation`
   events and CSP console errors.
 

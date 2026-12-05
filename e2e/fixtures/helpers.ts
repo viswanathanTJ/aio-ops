@@ -1,10 +1,20 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+
+const armedChecks = new Map<string, Array<() => void>>();
+
+/** Runs (and clears) the checks armed by the current test; called by the auto fixture in server.ts. */
+export function runArmedChecks(testId: string): void {
+  const checks = armedChecks.get(testId) ?? [];
+  armedChecks.delete(testId);
+  for (const check of checks) check();
+}
 
 /**
- * Call before navigating. Returns a function that fails the test if any request left localhost.
- * Only http(s) requests count; `data:` and `blob:` URLs never leave the browser.
+ * Arms the check for the current test: call before navigating. When the test ends, it fails if
+ * any http(s) request went to a host other than `localhost` (`data:` and `blob:` URLs never leave
+ * the browser). Nothing to call afterwards.
  */
-export function expectNoThirdPartyRequests(page: Page): () => void {
+export function expectNoThirdPartyRequests(page: Page): void {
   const external: string[] = [];
   page.on('request', (req) => {
     const url = new URL(req.url());
@@ -12,7 +22,11 @@ export function expectNoThirdPartyRequests(page: Page): () => void {
       external.push(req.url());
     }
   });
-  return () => expect(external, 'requests to hosts other than localhost').toEqual([]);
+  const id = test.info().testId;
+  armedChecks.set(id, [
+    ...(armedChecks.get(id) ?? []),
+    () => expect(external, 'requests to hosts other than localhost').toEqual([])
+  ]);
 }
 
 export interface CspViolation {
