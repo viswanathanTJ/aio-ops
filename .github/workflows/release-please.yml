@@ -1,0 +1,131 @@
+name: release-please
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and package everything but publish nothing
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+env:
+  CARGO_TERM_COLOR: always
+  NODE_VERSION: "22"
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.rp.outputs.release_created }}
+      tag_name: ${{ steps.rp.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@v4
+        id: rp
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  build:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true' || inputs.dry_run
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            arch: x86_64
+          - target: aarch64-unknown-linux-musl
+            arch: aarch64
+    env:
+      TAG: ${{ needs.release-please.outputs.tag_name || 'dryrun' }}
+      AIO_OPS_REQUIRE_UI: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - name: Cache cargo-zigbuild
+        id: zigbuild
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-zigbuild
+          key: cargo-zigbuild-${{ runner.os }}-v1
+      - name: Install cargo-zigbuild
+        if: steps.zigbuild.outputs.cache-hit != 'true'
+        run: cargo install cargo-zigbuild --locked
+      - name: Build the web UI
+        run: |
+          npm ci
+          npm run build
+        working-directory: web
+      - name: Build the static binary
+        run: cargo zigbuild --locked --release --target ${{ matrix.target }} -p aio-ops
+      - name: Package
+        run: |
+          set -euo pipefail
+          name="aio-ops-${TAG}-${{ matrix.arch }}-linux-musl"
+          mkdir -p dist
+          install -m 0755 "target/${{ matrix.target }}/release/aio-ops" aio-ops
+          tar -czf "dist/${name}.tar.gz" aio-ops LICENSE NOTICE README.md
+          rm aio-ops
+          tar -tzf "dist/${name}.tar.gz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: aio-ops-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [release-please, build]
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.release-please.outputs.tag_name || 'dryrun' }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: aio-ops-*
+          path: dist
+          merge-multiple: true
+      - name: Install cargo-cyclonedx
+        run: cargo install cargo-cyclonedx --locked
+      - name: Checksums and SBOM
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum aio-ops-*.tar.gz > SHA256SUMS && cat SHA256SUMS)
+          cargo cyclonedx --format json
+          cp crates/aio-ops/aio-ops.cdx.json "dist/aio-ops-${TAG}.cdx.json"
+          ls -l dist
+      - name: Upload to the GitHub release
+        if: needs.release-please.outputs.release_created == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$TAG" dist/aio-ops-*.tar.gz dist/SHA256SUMS "dist/aio-ops-${TAG}.cdx.json" --clobber
+      - name: Keep the files as workflow artifacts (dry run)
+        if: needs.release-please.outputs.release_created != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-dryrun
+          path: dist/*
+          if-no-files-found: error

@@ -11,6 +11,18 @@ Use [Conventional Commits](https://www.conventionalcommits.org/), for example
 `feat(server): add health endpoint` or `fix(cli): exit 2 on bad URL`.
 release-please builds the changelog from these messages.
 
+## Releases
+
+Releases are cut by release-please from the Conventional Commit history.
+Merging its release pull request tags the release and the
+`release-please` workflow attaches static musl tarballs (x86_64 and aarch64),
+`SHA256SUMS` and a CycloneDX SBOM. Run the workflow manually with `dry_run`
+checked to build and package without publishing.
+
+`release-please-config.json` pins `release-as` to `0.0.1` for the first
+release. Remove that key right after v0.0.1 ships, or every later release
+would be forced to the same version.
+
 ## Make targets
 
 | Target | What it does |
