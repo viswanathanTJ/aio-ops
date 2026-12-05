@@ -3,6 +3,7 @@ name = "aio-ops-agent"
 description = "Privileged root agent for AIO Ops: socket listener and allowlisted operations"
 version.workspace = true
 edition.workspace = true
+publish.workspace = true
 license.workspace = true
 repository.workspace = true
 

@@ -61,32 +61,34 @@ async fn chain_of_three_verifies() {
 async fn tamper_detected_at_seq() {
     let (_d, pool, audit) = setup().await;
     append3(&audit).await;
+    let mut c = pool.acquire().await.unwrap();
     sqlx::query("DROP TRIGGER audit_no_update")
-        .execute(&pool)
+        .execute(&mut *c)
         .await
         .unwrap();
     sqlx::query("UPDATE audit_log SET action = 'evil' WHERE seq = 2")
-        .execute(&pool)
+        .execute(&mut *c)
         .await
         .unwrap();
     sqlx::query(
         "CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit_log \
          BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END",
     )
-    .execute(&pool)
+    .execute(&mut *c)
     .await
     .unwrap();
+    drop(c);
     let r = audit.verify().await.unwrap();
     assert!(!r.ok);
     assert_eq!(r.first_bad_seq, Some(2));
 }
 
-async fn restore_update_trigger(pool: &SqlitePool) {
+async fn restore_update_trigger(conn: &mut sqlx::SqliteConnection) {
     sqlx::query(
         "CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit_log \
          BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END",
     )
-    .execute(pool)
+    .execute(conn)
     .await
     .unwrap();
 }
@@ -95,12 +97,13 @@ async fn restore_update_trigger(pool: &SqlitePool) {
 async fn recomputed_plain_sha_forgery_detected() {
     let (_d, pool, audit) = setup().await;
     append3(&audit).await;
+    let mut c = pool.acquire().await.unwrap();
     sqlx::query("DROP TRIGGER audit_no_update")
-        .execute(&pool)
+        .execute(&mut *c)
         .await
         .unwrap();
     sqlx::query("UPDATE audit_log SET action = 'evil' WHERE seq = 2")
-        .execute(&pool)
+        .execute(&mut *c)
         .await
         .unwrap();
     // Attacker recomputes row 2's hash exactly as the real scheme does, but
@@ -109,7 +112,7 @@ async fn recomputed_plain_sha_forgery_detected() {
         "SELECT seq, ts, actor_kind, actor_id, ip, user_agent, action, target, summary, \
          result, prev_hash FROM audit_log WHERE seq = 2",
     )
-    .fetch_one(&pool)
+    .fetch_one(&mut *c)
     .await
     .unwrap();
     let prev_hash: Vec<u8> = row.get("prev_hash");
@@ -133,10 +136,11 @@ async fn recomputed_plain_sha_forgery_detected() {
     sha.update(canonical.as_bytes());
     sqlx::query("UPDATE audit_log SET hash = ? WHERE seq = 2")
         .bind(sha.finalize().to_vec())
-        .execute(&pool)
+        .execute(&mut *c)
         .await
         .unwrap();
-    restore_update_trigger(&pool).await;
+    restore_update_trigger(&mut c).await;
+    drop(c);
     let r = audit.verify().await.unwrap();
     assert!(!r.ok);
     assert_eq!(r.first_bad_seq, Some(2));
@@ -162,14 +166,16 @@ async fn wrong_key_fails_at_seq_1() {
 async fn deleted_row_detected() {
     let (_d, pool, audit) = setup().await;
     append3(&audit).await;
+    let mut c = pool.acquire().await.unwrap();
     sqlx::query("DROP TRIGGER audit_no_delete")
-        .execute(&pool)
+        .execute(&mut *c)
         .await
         .unwrap();
     sqlx::query("DELETE FROM audit_log WHERE seq = 2")
-        .execute(&pool)
+        .execute(&mut *c)
         .await
         .unwrap();
+    drop(c);
     let r = audit.verify().await.unwrap();
     assert!(!r.ok);
     assert_eq!(r.first_bad_seq, Some(3));
