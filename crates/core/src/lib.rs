@@ -1,0 +1,9 @@
+//! Shared building blocks for AIO Ops: configuration, client IP resolution and clock.
+
+pub mod client_ip;
+pub mod clock;
+pub mod config;
+
+pub use client_ip::client_ip;
+pub use clock::{Clock, SystemClock};
+pub use config::{Config, ConfigError, validate_public_url};
