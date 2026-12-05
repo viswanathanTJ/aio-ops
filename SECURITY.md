@@ -4,7 +4,7 @@
 
 Please report security issues privately through GitHub Security Advisories:
 open the repository's **Security** tab and choose **Report a vulnerability**
-(https://github.com/viswanathanTJ/v2k-ops/security/advisories/new).
+(https://github.com/viswanathanTJ/aio-ops/security/advisories/new).
 
 Do not open a public issue or pull request for a vulnerability.
 

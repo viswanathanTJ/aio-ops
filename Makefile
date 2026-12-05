@@ -1,5 +1,5 @@
 # Each target runs the same command CI runs.
-# Tip: on slow or non-native filesystems, export CARGO_TARGET_DIR=$HOME/.cache/v2k-ops/target
+# Tip: on slow or non-native filesystems, export CARGO_TARGET_DIR=$HOME/.cache/aio-ops/target
 CARGO_TARGET_DIR ?= target
 export CARGO_TARGET_DIR
 

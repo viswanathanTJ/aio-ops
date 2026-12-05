@@ -33,7 +33,7 @@ If the checkout lives on a slow or non-native filesystem (for example NTFS),
 point cargo at a native directory:
 
 ```sh
-export CARGO_TARGET_DIR=$HOME/.cache/v2k-ops/target
+export CARGO_TARGET_DIR=$HOME/.cache/aio-ops/target
 ```
 
 Scripts honour this variable when locating the built binary.

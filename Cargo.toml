@@ -6,7 +6,7 @@ resolver = "3"
 version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/viswanathanTJ/v2k-ops"
+repository = "https://github.com/viswanathanTJ/aio-ops"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
