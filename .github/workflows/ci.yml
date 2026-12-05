@@ -16,7 +16,8 @@ env:
   CARGO_TERM_COLOR: always
   NODE_VERSION: "22"
 
-# The docs build runs in docs.yml, which already triggers on pull_request.
+# The docs build runs in docs.yml (already on pull_request); title and DCO
+# checks live in pr-hygiene.yml so title edits do not re-run this pipeline.
 jobs:
   rust:
     runs-on: ubuntu-latest
@@ -28,8 +29,8 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
       - run: scripts/check-agent-deps.sh
       - name: Cache sqlx-cli
         id: sqlx-cli
@@ -49,7 +50,7 @@ jobs:
           export DATABASE_URL="sqlite://$RUNNER_TEMP/ci.db"
           sqlx database create
           sqlx migrate run --source crates/db/migrations
-          cargo sqlx prepare --check --workspace
+          cargo sqlx prepare --check --workspace -- --locked
 
   supply-chain:
     runs-on: ubuntu-latest
@@ -101,7 +102,7 @@ jobs:
         working-directory: web
       - name: Check the generated API types are not stale
         run: |
-          cargo build -p aio-ops
+          cargo build --locked -p aio-ops
           AIO_OPS_BIN="$GITHUB_WORKSPACE/target/debug/aio-ops" npm --prefix web run check:api
 
   e2e:
@@ -166,20 +167,3 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: make budgets
-
-  commits:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read
-    steps:
-      - uses: amannn/action-semantic-pull-request@v6
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha }}
-      - name: Check the DCO sign-off on every commit
-        run: scripts/check-dco.sh ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}

@@ -9,10 +9,10 @@ fmt:
 	cargo fmt --check
 
 lint:
-	cargo clippy --workspace --all-targets -- -D warnings
+	cargo clippy --locked --workspace --all-targets -- -D warnings
 
 test:
-	cargo test --workspace
+	cargo test --locked --workspace
 
 web:
 	cd web && npm ci && npm run build
@@ -21,7 +21,7 @@ build: web
 	AIO_OPS_REQUIRE_UI=1 cargo build --release --locked
 
 e2e: web
-	AIO_OPS_REQUIRE_UI=1 cargo build -p aio-ops
+	AIO_OPS_REQUIRE_UI=1 cargo build --locked -p aio-ops
 	npm --prefix e2e ci
 	npm --prefix e2e run install:browser
 	npm --prefix e2e test
@@ -31,7 +31,7 @@ e2e: web
 AGENT_CTX := deploy/test/.ctx
 agent-test:
 	$(MAKE) web
-	AIO_OPS_REQUIRE_UI=1 cargo zigbuild --release --target x86_64-unknown-linux-musl -p aio-ops
+	AIO_OPS_REQUIRE_UI=1 cargo zigbuild --locked --release --target x86_64-unknown-linux-musl -p aio-ops
 	rm -rf $(AGENT_CTX) && mkdir -p $(AGENT_CTX)/deploy
 	cp $(CARGO_TARGET_DIR)/x86_64-unknown-linux-musl/release/aio-ops $(AGENT_CTX)/aio-ops
 	mkdir -p $(AGENT_CTX)/deploy/test

@@ -26,10 +26,8 @@ confidence-threshold = 0.9
 
 [bans]
 multiple-versions = "warn"
-# Workspace crates depend on each other by path only (not published to
-# crates.io), which cargo-deny reports as wildcard requirements. Cargo.lock is
-# committed and builds use --locked, so external versions are pinned anyway.
-wildcards = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true  # workspace crates are publish = false
 
 [sources]
 unknown-registry = "deny"

@@ -3,6 +3,7 @@ name = "aio-ops-db"
 description = "SQLite pool, embedded migrations and the append-only audit table for AIO Ops"
 version.workspace = true
 edition.workspace = true
+publish.workspace = true
 license.workspace = true
 repository.workspace = true
 

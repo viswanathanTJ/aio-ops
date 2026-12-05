@@ -3,6 +3,7 @@ name = "aio-ops-server"
 description = "HTTP API, agent client and shared state for the AIO Ops web server"
 version.workspace = true
 edition.workspace = true
+publish.workspace = true
 license.workspace = true
 repository.workspace = true
 

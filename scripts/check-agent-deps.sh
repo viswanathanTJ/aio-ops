@@ -5,9 +5,12 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+OUT=$(mktemp)
+trap 'rm -f "$OUT"' EXIT
+
 FORBIDDEN='["axum","sqlx","aio-ops-server","aio-ops-db","aio-ops-audit","aio-ops-web-embed"]'
 
-cargo metadata --format-version 1 | jq -r --argjson forbidden "$FORBIDDEN" '
+cargo metadata --format-version 1 --locked | jq -r --argjson forbidden "$FORBIDDEN" '
   (.packages | map({key: .id, value: .name}) | from_entries) as $name
   | (.resolve.nodes | map({key: .id, value: .}) | from_entries) as $node
   | (.packages | map(select(.name == "aio-ops-agent")) | first | .id) as $root
@@ -19,13 +22,11 @@ cargo metadata --format-version 1 | jq -r --argjson forbidden "$FORBIDDEN" '
           | select(any(.dep_kinds[]; .kind != "dev")) | .pkg] | unique - $seen) as $new
       | {seen: ($seen + $new), frontier: $new})
   | .seen | map($name[.]) | map(select(. as $n | $forbidden | index($n))) | unique | .[]
-' > "${TMPDIR:-/tmp}/agent-forbidden.$$"
+' > "$OUT"
 
-if [[ -s "${TMPDIR:-/tmp}/agent-forbidden.$$" ]]; then
+if [[ -s "$OUT" ]]; then
   echo "check-agent-deps: aio-ops-agent must not depend on:" >&2
-  sed 's/^/  - /' "${TMPDIR:-/tmp}/agent-forbidden.$$" >&2
-  rm -f "${TMPDIR:-/tmp}/agent-forbidden.$$"
+  sed 's/^/  - /' "$OUT" >&2
   exit 1
 fi
-rm -f "${TMPDIR:-/tmp}/agent-forbidden.$$"
 echo "check-agent-deps: ok"

@@ -3,6 +3,7 @@ name = "aio-ops-audit"
 description = "Tamper-evident, keyed hash-chained audit log for AIO Ops"
 version.workspace = true
 edition.workspace = true
+publish.workspace = true
 license.workspace = true
 repository.workspace = true
 

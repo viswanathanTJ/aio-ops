@@ -13,6 +13,10 @@ fail=0
 while read -r sha; do
   [[ -n "$sha" ]] || continue
   author=$(git log -1 --format='%ae' "$sha")
+  # Dependabot commits cannot carry a human sign-off; skip them.
+  if [[ "$author" == "49699333+dependabot[bot]@users.noreply.github.com" ]]; then
+    continue
+  fi
   if ! git log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "$sha" \
       | grep -Fqi -- "<$author>"; then
     echo "DCO: $(git log -1 --format='%h %s' "$sha") lacks 'Signed-off-by: ... <$author>'" >&2

@@ -3,6 +3,7 @@ name = "aio-ops"
 description = "AIO Ops single-binary control panel"
 version.workspace = true
 edition.workspace = true
+publish.workspace = true
 license.workspace = true
 repository.workspace = true
 

@@ -3,6 +3,7 @@ name = "aio-ops-cli"
 description = "Command-line interface for AIO Ops"
 version.workspace = true
 edition.workspace = true
+publish.workspace = true
 license.workspace = true
 repository.workspace = true
 

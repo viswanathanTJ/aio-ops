@@ -3,6 +3,7 @@ name = "aio-ops-proto"
 description = "Typed root-agent socket protocol for AIO Ops"
 version.workspace = true
 edition.workspace = true
+publish.workspace = true
 license.workspace = true
 repository.workspace = true
 
