@@ -16,9 +16,16 @@ IDLE_SECS=10
 
 BIN="${AIO_OPS_BIN:-${CARGO_TARGET_DIR:-target}/release/aio-ops}"
 
+if [[ "$BIN" == */debug/* ]]; then
+  echo "budgets: refusing to measure a debug binary: $BIN" >&2; exit 2
+fi
 if [[ -z "${AIO_OPS_SKIP_BUILD:-}" && -z "${AIO_OPS_BIN:-}" ]]; then
   AIO_OPS_REQUIRE_UI=1 cargo build --release --locked -p aio-ops
+  BUILD_NOTE=built
+else
+  BUILD_NOTE="build skipped"
 fi
+echo "budget binary: $BIN ($BUILD_NOTE)"
 [[ -x "$BIN" ]] || { echo "budgets: binary not found: $BIN" >&2; exit 2; }
 
 TMP="$(mktemp -d)"
@@ -92,14 +99,19 @@ report "idle-rss-kb" "$RSS" "<$RSS_LIMIT_KB" "$((RSS < RSS_LIMIT_KB ? 0 : 1))"
 
 # 4. The real UI is embedded (not the stub), and unknown routes, including
 # /__test/*, fall back to the SPA index.html rather than a test endpoint.
-curl -s --max-time 5 -o "$TMP/index.html" "$URL/"
-TEST_CODE="$(curl -s --max-time 5 -o "$TMP/test.html" -w '%{http_code}' "$URL/__test/anything")"
+# M0b: extend this probe with every /__test/* route and method it adds; in
+# release none may exist, so each must still hit the SPA fallback (GET) or the
+# router's current answer (405 for POST).
 UI_OK=1; LEAK_OK=1
-grep -q '<title>AIO Ops</title>' "$TMP/index.html" && UI_OK=0
-[[ "$TEST_CODE" == "200" ]] && cmp -s "$TMP/index.html" "$TMP/test.html" && LEAK_OK=0
+INDEX_CODE="$(curl -s --max-time 5 -o "$TMP/index.html" -w '%{http_code}' "$URL/" || true)"
+TEST_CODE="$(curl -s --max-time 5 -o "$TMP/test.html" -w '%{http_code}' "$URL/__test/anything" || true)"
+POST_CODE="$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' -X POST "$URL/__test/anything" || true)"
+if [[ "$INDEX_CODE" == "200" ]] && grep -q '<title>AIO Ops</title>' "$TMP/index.html"; then UI_OK=0; fi
+if [[ "$INDEX_CODE" == "200" && "$TEST_CODE" == "200" && "$POST_CODE" == "405" ]] \
+  && cmp -s "$TMP/index.html" "$TMP/test.html"; then LEAK_OK=0; fi
 report "ui-embedded (title 'AIO Ops')" "$([[ $UI_OK -eq 0 ]] && echo yes || echo no)" "yes" "$UI_OK"
 report "test-route-leak (/__test/anything serves index.html)" \
-  "$([[ $LEAK_OK -eq 0 ]] && echo index.html || echo "http $TEST_CODE, differs from index")" "index.html" "$LEAK_OK"
+  "$([[ $LEAK_OK -eq 0 ]] && echo "index.html, POST 405" || echo "GET $TEST_CODE, POST $POST_CODE, or body differs")" "index.html, POST 405" "$LEAK_OK"
 
 if ((FAILED)); then echo "budgets: FAILED" >&2; exit 1; fi
 echo "budgets: all passed"
