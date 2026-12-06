@@ -767,3 +767,54 @@ async fn signin_routes_are_not_get() {
         assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{p}");
     }
 }
+
+#[tokio::test]
+async fn recovery_audit_failure_keeps_the_code() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, false, true).await;
+    common::block_audit(&e.st.db).await;
+    let t = ticket(&e, &a).await;
+    let (status, headers, body) = recovery_step(&e.app, Some(&t), None, &a.codes[0]).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert!(!headers.contains_key(header::SET_COOKIE));
+    common::unblock_audit(&e.st.db).await;
+
+    // Nothing committed: the ticket is still good and the same code signs in.
+    let (status, headers, body) = recovery_step(&e.app, Some(&t), None, &a.codes[0]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["recovery_codes_left"], 9);
+    assert_eq!(whoami(&e.app, &cookie_of(&headers)).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn recovery_signin_failing_after_the_spend_keeps_the_code_and_makes_no_session() {
+    let e = env().await;
+    let a = add(&e, "alice", false, false, true, true).await;
+    // Only the sign-in row fails, so the code is spent and the session exists
+    // when the failure hits: the whole transaction must still roll back.
+    common::block_signin_audit(&e.st.db).await;
+    let (status, ..) = recovery_step(&e.app, None, Some("alice"), &a.codes[0]).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    common::unblock_audit(&e.st.db).await;
+    let live: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+        .fetch_one(&e.st.db)
+        .await
+        .unwrap();
+    assert_eq!(live, 0, "no session survives the rollback");
+
+    let (status, _, body) = recovery_step(&e.app, None, Some("alice"), &a.codes[0]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["recovery_codes_left"], 9);
+}
+
+#[tokio::test]
+async fn wrong_recovery_code_is_counted_after_the_rollback() {
+    let e = env().await;
+    let a = add(&e, "alice", false, false, true, true).await;
+    for _ in 0..lockout::MAX_FAILURES {
+        let (status, ..) = recovery_step(&e.app, None, Some("alice"), "AAAAA-AAAAA").await;
+        assert!(status == StatusCode::UNAUTHORIZED || status == StatusCode::TOO_MANY_REQUESTS);
+    }
+    let (status, ..) = recovery_step(&e.app, None, Some("alice"), &a.codes[0]).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+}

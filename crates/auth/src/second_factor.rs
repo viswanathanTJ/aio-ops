@@ -131,6 +131,35 @@ pub async fn verify_recovery(
     fail(pool, &keys, now).await.map(|never| match never {})
 }
 
+/// The spend half of [`verify_recovery`], for a caller that signs the user in
+/// in the same transaction: spends `code` on `db` and returns the user, or
+/// `None` for no user, a disabled user, a wrong or a used code. It neither
+/// checks nor counts lockouts: run `lockout::check` first, and on `None` roll
+/// back and call [`recovery_failed`].
+pub async fn spend_recovery_in(
+    db: &mut aio_ops_db::sqlx::SqliteConnection,
+    key: &LocalKey,
+    candidate: Option<User>,
+    code: &str,
+    now: i64,
+) -> Result<Option<User>, AuthError> {
+    if let Some(user) = candidate.filter(|u| u.disabled_at.is_none())
+        && recovery::consume(db, key, &user.id, code, now).await?
+    {
+        return Ok(Some(user));
+    }
+    Ok(None)
+}
+
+/// Counts a failed recovery attempt from `ip` and returns the error it earns:
+/// `Locked` if this failure tripped the lock, else `Mismatch`.
+pub async fn recovery_failed(pool: &SqlitePool, ip: IpAddr, now: i64) -> AuthError {
+    match fail(pool, &lockout::recovery_keys(ip), now).await {
+        Err(e) => e,
+        Ok(never) => match never {},
+    }
+}
+
 /// Forgets the username's failures after a full sign-in.
 pub async fn clear_user_lock(
     db: &mut aio_ops_db::sqlx::SqliteConnection,

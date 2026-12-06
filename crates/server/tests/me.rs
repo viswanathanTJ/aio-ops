@@ -6,8 +6,8 @@ mod common;
 use aio_ops_auth::{recovery, users};
 use axum::http::{Method, StatusCode, header};
 use common::acct::{
-    Env, Login, PASSWORD, add, add_passkey_via_api, call, delete, env, get_as, login, login_as,
-    login_sudo, post,
+    Acct, Env, Login, PASSWORD, add, add_passkey_via_api, call, delete, env, get_as, login,
+    login_as, login_sudo, post,
 };
 use common::post_json;
 use serde_json::{Value, json};
@@ -600,6 +600,9 @@ async fn credential_routes_need_sudo() {
     ];
     let sudo = login_sudo(&e, &a).await;
     for (method, uri, body) in gated {
+        // A credential change signs out the other sessions, so each route gets
+        // a fresh one without sudo.
+        let plain = login(&e, &a).await;
         let (status, _, reply) = call(&e.app, method.clone(), &uri, &plain, body.clone()).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {reply}");
         assert_eq!(reply["error"], "sudo_required", "{method} {uri}");
@@ -707,4 +710,110 @@ async fn me_changes_roll_back_when_the_audit_entry_fails() {
     assert_eq!(m["totp_enabled"], true);
     assert_eq!(m["has_password"], true);
     assert_eq!(m["recovery_codes_left"], codes_before);
+}
+
+async fn last_summary(e: &Env, action: &str) -> Value {
+    let text: String = aio_ops_db::sqlx::query_scalar(
+        "SELECT summary FROM audit_log WHERE action = ? ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(action)
+    .fetch_one(&e.st.db)
+    .await
+    .unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+async fn two_logins(e: &Env, a: &Acct) -> (Login, Login) {
+    let here = login_sudo(e, a).await;
+    let there = login_as(e, &a.id, "192.0.2.9", "other-browser").await;
+    assert_eq!(
+        get_as(&e.app, "/api/session", &there).await.0,
+        StatusCode::OK
+    );
+    (here, there)
+}
+
+async fn assert_only_here_survives(e: &Env, here: &Login, there: &Login, action: &str) {
+    assert_eq!(
+        get_as(&e.app, "/api/session", there).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(get_as(&e.app, "/api/session", here).await.0, StatusCode::OK);
+    assert_eq!(last_summary(e, action).await["other_sessions_revoked"], 1);
+}
+
+#[tokio::test]
+async fn password_change_revokes_other_sessions() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, true, false).await;
+    let (here, there) = two_logins(&e, &a).await;
+    let (status, _, body) = post(
+        &e.app,
+        "/api/me/password",
+        &here,
+        json!({"current_password": PASSWORD, "new_password": LONG_ENOUGH}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_only_here_survives(&e, &here, &there, "password.set").await;
+}
+
+#[tokio::test]
+async fn totp_off_revokes_other_sessions() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, true, false).await;
+    let (here, there) = two_logins(&e, &a).await;
+    let (status, _, body) = delete(&e.app, "/api/me/totp", &here).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_only_here_survives(&e, &here, &there, "totp.disabled").await;
+}
+
+#[tokio::test]
+async fn passkey_removal_revokes_other_sessions() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, true, false).await;
+    let (here, there) = two_logins(&e, &a).await;
+    let (_, _, list) = get_as(&e.app, "/api/me/passkeys", &here).await;
+    let id = list[0]["id"].as_str().unwrap();
+    let (status, _, body) = delete(&e.app, &format!("/api/me/passkeys/{id}"), &here).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_only_here_survives(&e, &here, &there, "passkey.removed").await;
+}
+
+#[tokio::test]
+async fn a_refused_credential_change_keeps_other_sessions() {
+    let e = env().await;
+    let a = add(&e, "alice", false, false, true, false).await;
+    let (here, there) = two_logins(&e, &a).await;
+    let (_, _, list) = get_as(&e.app, "/api/me/passkeys", &here).await;
+    let id = list[0]["id"].as_str().unwrap();
+    // The last passkey cannot go: the guard fails after the delete, and the
+    // rollback must take any revocation with it.
+    let (status, ..) = delete(&e.app, &format!("/api/me/passkeys/{id}"), &here).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        get_as(&e.app, "/api/session", &there).await.0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn a_failed_audit_keeps_other_sessions() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, true, false).await;
+    let (here, there) = two_logins(&e, &a).await;
+    common::block_audit(&e.st.db).await;
+    let (status, ..) = post(
+        &e.app,
+        "/api/me/password",
+        &here,
+        json!({"current_password": PASSWORD, "new_password": LONG_ENOUGH}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    common::unblock_audit(&e.st.db).await;
+    assert_eq!(
+        get_as(&e.app, "/api/session", &there).await.0,
+        StatusCode::OK
+    );
 }

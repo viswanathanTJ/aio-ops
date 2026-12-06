@@ -19,9 +19,10 @@ use utoipa::ToSchema;
 use webauthn_rs_proto::{PublicKeyCredential, RequestChallengeResponse};
 
 use crate::audit_ctx;
+use crate::cookies;
 use crate::extract::{ApiJson, ReqMeta};
-use crate::routes::session::{SignedIn, sign_in};
-use crate::util::internal;
+use crate::routes::session::{SignedIn, sign_in, sign_in_in};
+use crate::util::{audit_in, commit, immediate, internal};
 use crate::{ApiError, AppState, ErrorBody};
 
 /// How long a password-step ticket stays valid.
@@ -388,42 +389,52 @@ pub(crate) async fn signin_recovery(
 ) -> Result<(CookieJar, Json<SignedIn>), ApiError> {
     let now = now_unix(&*state.clock);
     let keys = lockout::recovery_keys(meta.ip);
-    let user = guarded(&state, &meta, &keys, "recovery", async {
-        let candidate = match (&body.ticket, &body.username) {
+    // The lockout check and the lookup run before the write transaction; the
+    // code's spend, the ticket, the session and both audit rows commit as one,
+    // so any failure leaves the code unused.
+    let candidate = guarded(&state, &meta, &keys, "recovery", async {
+        match (&body.ticket, &body.username) {
             (Some(ticket), _) => ticket_user(&state, ticket, now)
                 .await
-                .map_err(|_| AuthError::Mismatch)?,
+                .map_err(|_| AuthError::Mismatch),
             (None, Some(name)) => {
                 let mut c = state.db.acquire().await?;
-                users::by_username(&mut c, name).await?
+                Ok(users::by_username(&mut c, name).await?)
             }
-            (None, None) => None,
-        };
-        second_factor::verify_recovery(&state.db, &state.key, candidate, &body.code, meta.ip, now)
-            .await
+            (None, None) => Ok(None),
+        }
     })
     .await?;
+    let mut tx = immediate(&state).await?;
+    let Some(user) =
+        second_factor::spend_recovery_in(&mut tx, &state.key, candidate, &body.code, now).await?
+    else {
+        drop(tx);
+        return guarded(&state, &meta, &keys, "recovery", async {
+            Err::<std::convert::Infallible, _>(
+                second_factor::recovery_failed(&state.db, meta.ip, now).await,
+            )
+        })
+        .await
+        .map(|never| match never {});
+    };
     if let Some(ticket) = &body.ticket {
-        // Best effort: the code is already spent.
-        let mut c = state
-            .db
-            .acquire()
-            .await
-            .map_err(|e| internal(e, "cannot get a database connection"))?;
-        challenges::delete_secret(&mut c, ticket).await?;
+        challenges::delete_secret(&mut tx, ticket).await?;
     }
-    let (jar, signed_in) = sign_in(&state, &user, &meta, jar, "recovery").await?;
-    state
-        .audit
-        .append(audit_ctx::entry(
+    let (token, signed_in) = sign_in_in(&state, &mut tx, &user, &meta, &jar, "recovery").await?;
+    audit_in(
+        &state,
+        &mut tx,
+        audit_ctx::entry(
             "auth.recovery_used",
             Some(&user),
             &meta,
             None,
             serde_json::json!({ "left": signed_in.recovery_codes_left }),
             AuditResult::Ok,
-        ))
-        .await
-        .map_err(|e| internal(e, "cannot write the recovery audit entry"))?;
-    Ok((jar, Json(signed_in)))
+        ),
+    )
+    .await?;
+    commit(tx).await?;
+    Ok((jar.add(cookies::session_cookie(&token)), Json(signed_in)))
 }

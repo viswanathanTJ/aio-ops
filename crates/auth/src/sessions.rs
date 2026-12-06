@@ -187,19 +187,39 @@ pub async fn revoke(db: &mut SqliteConnection, id: &str, now: i64) -> Result<(),
     Ok(())
 }
 
+/// Revokes every live session of the user and returns how many it ended.
 pub async fn revoke_all_for_user(
     db: &mut SqliteConnection,
     user_id: &str,
     now: i64,
-) -> Result<(), AuthError> {
-    sqlx::query!(
+) -> Result<u64, AuthError> {
+    Ok(sqlx::query!(
         "UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
         now,
         user_id
     )
     .execute(db)
-    .await?;
-    Ok(())
+    .await?
+    .rows_affected())
+}
+
+/// Revokes the user's live sessions except `keep_id` and returns how many it
+/// ended. A credential change calls it in the same transaction as the change.
+pub async fn revoke_others(
+    db: &mut SqliteConnection,
+    user_id: &str,
+    keep_id: &str,
+    now: i64,
+) -> Result<u64, AuthError> {
+    Ok(sqlx::query!(
+        "UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND id != ? AND revoked_at IS NULL",
+        now,
+        user_id,
+        keep_id
+    )
+    .execute(db)
+    .await?
+    .rows_affected())
 }
 
 /// The user's live (not revoked, not idle, not expired) sessions, newest first.

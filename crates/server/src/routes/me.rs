@@ -74,6 +74,18 @@ async fn record(
     meta: &ReqMeta,
     target: Option<String>,
 ) -> Result<(), ApiError> {
+    record_with(state, tx, action, auth, meta, target, serde_json::json!({})).await
+}
+
+async fn record_with(
+    state: &AppState,
+    tx: &mut Tx,
+    action: &str,
+    auth: &AuthSession,
+    meta: &ReqMeta,
+    target: Option<String>,
+    summary: serde_json::Value,
+) -> Result<(), ApiError> {
     audit_in(
         state,
         tx,
@@ -82,9 +94,33 @@ async fn record(
             Some(&auth.user),
             meta,
             target,
-            serde_json::json!({}),
+            summary,
             AuditResult::Ok,
         ),
+    )
+    .await
+}
+
+/// Signs out the user's other sessions and audits the credential change that
+/// caused it (C16). Runs in the change's own transaction.
+async fn record_credential_change(
+    state: &AppState,
+    tx: &mut Tx,
+    action: &str,
+    auth: &AuthSession,
+    meta: &ReqMeta,
+    target: Option<String>,
+) -> Result<(), ApiError> {
+    let now = now_unix(&*state.clock);
+    let revoked = sessions::revoke_others(tx, &auth.user.id, &auth.session.id, now).await?;
+    record_with(
+        state,
+        tx,
+        action,
+        auth,
+        meta,
+        target,
+        serde_json::json!({ "other_sessions_revoked": revoked }),
     )
     .await
 }
@@ -369,7 +405,7 @@ pub(crate) async fn passkey_delete(
             "Add another passkey before removing this one.",
         ));
     }
-    record(&state, &mut tx, "passkey.removed", &auth, &meta, Some(id)).await?;
+    record_credential_change(&state, &mut tx, "passkey.removed", &auth, &meta, Some(id)).await?;
     commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -421,7 +457,7 @@ pub(crate) async fn me_set_password(
     let phc = state.passwords.hash(&body.new_password).await?;
     let mut tx = immediate(&state).await?;
     users::set_password_hash(&mut tx, &auth.user.id, Some(&phc)).await?;
-    record(&state, &mut tx, "password.set", &auth, &meta, None).await?;
+    record_credential_change(&state, &mut tx, "password.set", &auth, &meta, None).await?;
     commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -508,7 +544,7 @@ pub(crate) async fn totp_delete(
         }));
     }
     users::clear_totp_and_password(&mut tx, &auth.user.id).await?;
-    record(&state, &mut tx, "totp.disabled", &auth, &meta, None).await?;
+    record_credential_change(&state, &mut tx, "totp.disabled", &auth, &meta, None).await?;
     commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }

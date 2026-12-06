@@ -803,3 +803,27 @@ async fn setup_passkey_audit_failure_stores_nothing_and_burns_the_challenge() {
     let (status, ..) = post(&e, "/api/setup/passkey/finish", body).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn finish_failing_at_the_sign_in_keeps_setup_open() {
+    let mut e = env().await;
+    ready(&mut e).await;
+    // `setup.completed` is written first; the failing sign-in row must take
+    // the closed setup and the session back with it.
+    common::block_signin_audit(&e.st.db).await;
+    let (status, headers, _) = finish(&e).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!headers.contains_key(header::SET_COOKIE));
+    common::unblock_audit(&e.st.db).await;
+    assert!(
+        !setup::is_complete(&mut e.st.db.acquire().await.unwrap())
+            .await
+            .unwrap()
+    );
+    let live: i64 = aio_ops_db::sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+        .fetch_one(&e.st.db)
+        .await
+        .unwrap();
+    assert_eq!(live, 0);
+    assert_eq!(finish(&e).await.0, StatusCode::OK);
+}

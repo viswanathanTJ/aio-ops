@@ -804,3 +804,85 @@ async fn foreign_confirm_leaves_enrolment_intact() {
             .is_some()
     );
 }
+
+#[tokio::test]
+async fn revoke_others_keeps_current() {
+    let (_d, pool, _k, uid) = setup().await;
+    let mut c = pool.acquire().await.unwrap();
+    let other_user = users::create(&mut c, "other", "Other", None, Role::Viewer, 1)
+        .await
+        .unwrap();
+    let (keep_token, keep) = sessions::create(&mut c, &uid, None, None, NOW)
+        .await
+        .unwrap();
+    let (a_token, _) = sessions::create(&mut c, &uid, None, None, NOW)
+        .await
+        .unwrap();
+    let (b_token, b) = sessions::create(&mut c, &uid, None, None, NOW)
+        .await
+        .unwrap();
+    sessions::revoke(&mut c, &b.id, NOW).await.unwrap();
+    let (stranger, _) = sessions::create(&mut c, &other_user.id, None, None, NOW)
+        .await
+        .unwrap();
+
+    let n = sessions::revoke_others(&mut c, &uid, &keep.id, NOW + 1)
+        .await
+        .unwrap();
+
+    assert_eq!(n, 1, "only the one live other session counts");
+    assert!(
+        sessions::lookup(&mut c, &keep_token, NOW + 2)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        sessions::lookup(&mut c, &a_token, NOW + 2)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        sessions::lookup(&mut c, &b_token, NOW + 2)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        sessions::lookup(&mut c, &stranger, NOW + 2)
+            .await
+            .unwrap()
+            .is_some(),
+        "another user's session is untouched"
+    );
+    assert_eq!(
+        sessions::revoke_others(&mut c, &uid, &keep.id, NOW + 3)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn revoke_all_for_user_returns_the_count() {
+    let (_d, pool, _k, uid) = setup().await;
+    let mut c = pool.acquire().await.unwrap();
+    for _ in 0..2 {
+        sessions::create(&mut c, &uid, None, None, NOW)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        sessions::revoke_all_for_user(&mut c, &uid, NOW + 1)
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        sessions::revoke_all_for_user(&mut c, &uid, NOW + 2)
+            .await
+            .unwrap(),
+        0
+    );
+}

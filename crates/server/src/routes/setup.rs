@@ -21,7 +21,7 @@ use crate::flows::{
     self, EntryView, PasskeyChallenge, PasskeyFinishBody, PasskeyView, RecoveryCodes,
     TotpConfirmBody, TotpEnrolment,
 };
-use crate::routes::session::{SignedIn, sign_in};
+use crate::routes::session::{SignedIn, sign_in_in};
 use crate::util::{Tx, audit_in, commit, immediate, internal, looks_like_proxy};
 use crate::{ApiError, AppState, ErrorBody};
 
@@ -656,9 +656,8 @@ pub(crate) async fn finish(
     let now = now_unix(&*state.clock);
     // `complete_in` re-checks every step inside this transaction; the check
     // above only picks the message. A step undone in between loses here, as a
-    // 404 (dropping `tx` rolls back). Closing setup and its audit row commit
-    // together; the sign-in follows, and the owner can still sign in with the
-    // passkey they just enrolled if it fails.
+    // 404 (dropping `tx` rolls back). Closing setup, its audit row and the
+    // owner's session commit together, so a failed sign-in leaves setup open.
     let mut tx = immediate(&state).await?;
     if !setup::complete_in(&mut tx, &token.0, now).await? {
         return Err(ApiError::not_found());
@@ -672,7 +671,11 @@ pub(crate) async fn finish(
         serde_json::json!({ "allowlist": st.allowlist_decision.map(AllowlistDecision::as_str) }),
     )
     .await?;
+    let (session_token, signed_in) =
+        sign_in_in(&state, &mut tx, &owner, &meta, &jar, "setup").await?;
     commit(tx).await?;
-    let (jar, signed_in) = sign_in(&state, &owner, &meta, jar, "setup").await?;
-    Ok((jar, Json(signed_in)))
+    Ok((
+        jar.add(crate::cookies::session_cookie(&session_token)),
+        Json(signed_in),
+    ))
 }
