@@ -85,13 +85,14 @@ async fn add(db: CliDb, input: String, note: Option<String>) -> anyhow::Result<O
         Err(AuthError::Conflict(m)) => return Ok(Outcome::Failed(m)),
         Err(e) => return Err(e.into()),
     };
-    tx.commit().await.context("cannot commit the change")?;
-    db.record(
+    db.record_in(
+        &mut tx,
         "allowlist.added",
         Some(entry.id.clone()),
         serde_json::json!({ "cidr": entry.cidr }),
     )
     .await?;
+    tx.commit().await.context("cannot commit the change")?;
     Ok(Outcome::Done(format!("Added {}", entry.cidr)))
 }
 
@@ -134,12 +135,40 @@ async fn remove(db: CliDb, input: String) -> anyhow::Result<Outcome> {
             "No allowlist entry matches {input}."
         )));
     }
-    tx.commit().await.context("cannot commit the change")?;
-    db.record(
+    db.record_in(
+        &mut tx,
         "allowlist.removed",
         Some(entry.id.clone()),
         serde_json::json!({ "cidr": entry.cidr }),
     )
     .await?;
+    tx.commit().await.context("cannot commit the change")?;
     Ok(Outcome::Done(format!("Removed {}", entry.cidr)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aio_ops_db::sqlx;
+
+    #[tokio::test]
+    async fn add_rolls_back_when_the_audit_entry_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = aio_ops_core::Config {
+            data_dir: dir.path().join("data"),
+            ..aio_ops_core::Config::default()
+        };
+        let db = crate::db_cmd::open(config).await.unwrap();
+        sqlx::query(
+            "CREATE TRIGGER block_audit BEFORE INSERT ON audit_log \
+             BEGIN SELECT RAISE(ABORT, 'blocked'); END",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let pool = db.pool.clone();
+        assert!(add(db, "203.0.113.7".to_owned(), None).await.is_err());
+        let mut c = pool.acquire().await.unwrap();
+        assert!(allowlist::list(&mut c).await.unwrap().is_empty());
+    }
 }

@@ -3,7 +3,6 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use aio_ops_audit::{ActorKind, AuditEntry, AuditResult};
 use aio_ops_auth::{AuthError, setup, token::now_unix};
 use aio_ops_core::Config;
 use anyhow::Context;
@@ -55,25 +54,17 @@ async fn issue(config: Config, actor: String) -> anyhow::Result<Outcome> {
     let db = db_cmd::open_as(config, actor).await?;
     let now = now_unix(&*db.clock);
     // One IMMEDIATE transaction: it checks that setup is open, retires every
-    // earlier link and stores the new one.
-    let token = match setup::issue_token(&db.pool, now).await {
+    // earlier link, stores the new one and writes the audit entry. If the entry
+    // cannot be written, no link is issued.
+    let mut tx = db.tx().await?;
+    let token = match setup::issue_token_in(&mut tx, now).await {
         Ok(t) => t,
         Err(AuthError::Conflict(_)) => return Ok(Outcome::AlreadyComplete),
         Err(e) => return Err(anyhow::Error::new(e).context("cannot issue the setup link")),
     };
-    db.audit
-        .append(AuditEntry {
-            actor_kind: ActorKind::Cli,
-            actor_id: Some(db.actor.clone()),
-            ip: None,
-            user_agent: None,
-            action: "setup.token_issued".to_owned(),
-            target: None,
-            summary: serde_json::json!({}),
-            result: AuditResult::Ok,
-        })
-        .await
-        .context("cannot write the audit entry")?;
+    db.record_in(&mut tx, "setup.token_issued", None, serde_json::json!({}))
+        .await?;
+    tx.commit().await.context("cannot commit the setup link")?;
     let url = setup::link(&db.config.public_url, &token);
     Ok(Outcome::Issued(format!(
         "Setup link (valid 30 minutes): {url}"
