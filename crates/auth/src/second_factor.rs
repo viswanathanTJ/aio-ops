@@ -9,7 +9,7 @@ use aio_ops_db::sqlx::SqlitePool;
 use crate::{
     AuthError, User, lockout,
     password::Passwords,
-    totp,
+    recovery, totp,
     users::{self, fold_username},
 };
 
@@ -24,6 +24,16 @@ async fn fail(
         Some(until) => AuthError::Locked { until },
         None => AuthError::Mismatch,
     })
+}
+
+/// The lockout keys a password attempt for `raw_username` counts against: the
+/// user and IP keys, or the IP key alone when the name cannot be a username.
+#[must_use]
+pub fn attempt_keys(raw_username: &str, ip: IpAddr) -> Vec<String> {
+    match fold_username(raw_username) {
+        Ok(name) => lockout::password_keys(&name, ip),
+        Err(_) => lockout::password_keys("", ip).split_off(1),
+    }
 }
 
 /// Checks a username and password.
@@ -41,10 +51,7 @@ pub async fn verify_password(
     now: i64,
 ) -> Result<User, AuthError> {
     let folded = fold_username(raw_username).ok();
-    let keys = match &folded {
-        Some(name) => lockout::password_keys(name, ip),
-        None => lockout::password_keys("", ip).split_off(1),
-    };
+    let keys = attempt_keys(raw_username, ip);
     let mut c = pool.acquire().await?;
     lockout::check(&mut c, &keys, now).await?;
     let user = match &folded {
@@ -93,6 +100,32 @@ pub async fn verify_totp(
         && users::record_totp_step(&mut c, user_id, step).await?
     {
         return Ok(());
+    }
+    drop(c);
+    fail(pool, &keys, now).await.map(|never| match never {})
+}
+
+/// Checks a recovery code for `candidate`, the user the caller resolved from a
+/// ticket or a username (`None` if there was none), and spends it.
+///
+/// Failures count against the IP's recovery key only: a locked-out account must
+/// stay recoverable from another address. No user, a disabled user, a wrong or
+/// used code are all `Mismatch` (or `Locked` on the failure that trips the lock).
+pub async fn verify_recovery(
+    pool: &SqlitePool,
+    key: &LocalKey,
+    candidate: Option<User>,
+    code: &str,
+    ip: IpAddr,
+    now: i64,
+) -> Result<User, AuthError> {
+    let keys = lockout::recovery_keys(ip);
+    let mut c = pool.acquire().await?;
+    lockout::check(&mut c, &keys, now).await?;
+    if let Some(user) = candidate.filter(|u| u.disabled_at.is_none())
+        && recovery::consume(&mut c, key, &user.id, code, now).await?
+    {
+        return Ok(user);
     }
     drop(c);
     fail(pool, &keys, now).await.map(|never| match never {})

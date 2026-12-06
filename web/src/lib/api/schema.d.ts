@@ -17,6 +17,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/passkey/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Finishes a passkey sign-in and starts a session. */
+        post: operations["signin_passkey_finish"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/passkey/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Starts a passkey sign-in. */
+        post: operations["signin_passkey_start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Checks the username and password; the second step follows. */
+        post: operations["signin_password"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/recovery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Signs in with a one-time recovery code. */
+        post: operations["signin_recovery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/totp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Finishes a password sign-in with an authenticator-app code. */
+        post: operations["signin_totp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -356,6 +441,25 @@ export interface components {
         PasskeyList: {
             passkeys: components["schemas"]["PasskeyView"][];
         };
+        PasskeySigninBody: {
+            challenge_id: string;
+            /** @description The browser's `PublicKeyCredential` from `navigator.credentials.get`. */
+            credential: Record<string, never>;
+        };
+        /** @description A started passkey sign-in: hand `options` to the browser. */
+        PasskeySigninChallenge: {
+            challenge_id: string;
+            /** @description WebAuthn `PublicKeyCredentialRequestOptions`, as the browser expects them. */
+            options: Record<string, never>;
+        };
+        PasskeyStartBody: {
+            /**
+             * @description Honoured only by test builds. Production builds ignore it and always
+             *     start a discoverable sign-in, so this endpoint reveals nothing about
+             *     which accounts or passkeys exist.
+             */
+            username?: string | null;
+        };
         PasskeyView: {
             /** @description RFC 3339. */
             created_at: string;
@@ -367,10 +471,28 @@ export interface components {
         PasswordBody: {
             password: string;
         };
+        PasswordSigninBody: {
+            password: string;
+            username: string;
+        };
+        /** @description The first step of a password sign-in passed: pick a second factor. */
+        PasswordStep: {
+            /** @description What the user can finish with, in order: `totp`, `passkey`, `recovery`. */
+            methods: string[];
+            /** @description Single-use bearer ticket for the second step; valid for five minutes. */
+            ticket: string;
+        };
         /** @description A fresh set of recovery codes. Shown once. */
         RecoveryCodes: {
             /** @description Ten codes, `XXXXX-XXXXX`. */
             codes: string[];
+        };
+        RecoverySigninBody: {
+            /** @description A recovery code, `XXXXX-XXXXX` or without the dash. */
+            code: string;
+            /** @description From the password step. Without it, `username` names the account. */
+            ticket?: string | null;
+            username?: string | null;
         };
         SessionInfo: {
             csrf_token: string;
@@ -418,6 +540,10 @@ export interface components {
             /** @description Base32 seed for manual entry. */
             secret: string;
         };
+        TotpSigninBody: {
+            code: string;
+            ticket: string;
+        };
         UserSummary: {
             display_name: string;
             id: string;
@@ -461,6 +587,225 @@ export interface operations {
             };
             /** @description CSRF token missing or wrong */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    signin_passkey_finish: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasskeySigninBody"];
+            };
+        };
+        responses: {
+            /** @description Signed in; the session cookie is set */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignedIn"];
+                };
+            };
+            /** @description The browser's answer did not verify */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Passkey sign-in is turned off */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    signin_passkey_start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasskeyStartBody"];
+            };
+        };
+        responses: {
+            /** @description WebAuthn request options */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeySigninChallenge"];
+                };
+            };
+            /** @description Passkey sign-in is turned off */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    signin_password: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordSigninBody"];
+            };
+        };
+        responses: {
+            /** @description Password accepted; finish with a second factor */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasswordStep"];
+                };
+            };
+            /** @description Unknown user or wrong password (indistinguishable) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Password sign-in is off, or the account has no second factor */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Locked out */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    signin_recovery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecoverySigninBody"];
+            };
+        };
+        responses: {
+            /** @description Signed in; the session cookie is set */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignedIn"];
+                };
+            };
+            /** @description Unknown account, ticket or code (indistinguishable) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Locked out for this address */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    signin_totp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TotpSigninBody"];
+            };
+        };
+        responses: {
+            /** @description Signed in; the session cookie is set */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignedIn"];
+                };
+            };
+            /** @description Unknown or expired ticket, or a wrong or used code */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Password sign-in is turned off */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Locked out */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

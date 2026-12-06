@@ -262,8 +262,14 @@ impl PasskeyService {
         })
     }
 
-    /// Starts a sign-in. A known, enabled user with passkeys gets a challenge
-    /// listing them; anything else gets a discoverable (usernameless) challenge.
+    /// Starts a sign-in. With a `username` that names a known, enabled user with
+    /// passkeys, the challenge lists their credential ids; anything else gets a
+    /// discoverable (usernameless) challenge.
+    ///
+    /// The username path is NOT enumeration-safe: its answer differs for an
+    /// account that exists and has passkeys, and it reveals real credential
+    /// ids. Discoverable is the primary flow (spec section 9.2), and the server
+    /// only passes a username here in test builds (`e2e-test-hooks`).
     pub async fn start_authentication(
         &self,
         pool: &SqlitePool,

@@ -1,3 +1,4 @@
+pub(crate) mod auth;
 pub(crate) mod health;
 pub(crate) mod host;
 pub(crate) mod pages;
@@ -27,6 +28,14 @@ pub fn api_routes(state: AppState) -> Router {
         .route("/api/host", get(host::host))
         .route("/api/session", get(session::session))
         .route("/api/auth/logout", post(session::logout))
+        .route("/api/auth/passkey/start", post(auth::signin_passkey_start))
+        .route(
+            "/api/auth/passkey/finish",
+            post(auth::signin_passkey_finish),
+        )
+        .route("/api/auth/password", post(auth::signin_password))
+        .route("/api/auth/totp", post(auth::signin_totp))
+        .route("/api/auth/recovery", post(auth::signin_recovery))
         .route("/api/setup/state", get(setup::get_state))
         .route("/api/setup/owner", post(setup::owner))
         .route("/api/setup/passkey/start", post(setup::passkey_start))
