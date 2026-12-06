@@ -1,0 +1,242 @@
+//! First-run setup: the one-time token and the progress of the wizard.
+
+use std::str::FromStr;
+
+use aio_ops_db::sqlx::{self, SqliteConnection, SqlitePool};
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use crate::{
+    AuthError,
+    token::{hash_token, new_token},
+};
+
+/// How long a setup link works.
+pub const SETUP_TOKEN_TTL_S: i64 = 1800;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AllowlistDecision {
+    AllowCurrent,
+    Ranges,
+    Skipped,
+}
+
+impl AllowlistDecision {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AllowCurrent => "allow_current",
+            Self::Ranges => "ranges",
+            Self::Skipped => "skipped",
+        }
+    }
+}
+
+impl FromStr for AllowlistDecision {
+    type Err = AuthError;
+
+    fn from_str(s: &str) -> Result<Self, AuthError> {
+        match s {
+            "allow_current" => Ok(Self::AllowCurrent),
+            "ranges" => Ok(Self::Ranges),
+            "skipped" => Ok(Self::Skipped),
+            _ => Err(AuthError::Db(sqlx::Error::Decode(
+                format!("setup_state.allowlist_decision holds {s:?}").into(),
+            ))),
+        }
+    }
+}
+
+/// The wizard's progress, as stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetupState {
+    pub completed_at: Option<i64>,
+    pub owner_user_id: Option<String>,
+    pub allowlist_decision: Option<AllowlistDecision>,
+    pub recovery_generated_at: Option<i64>,
+    pub recovery_ack_at: Option<i64>,
+    pub kit_downloaded_at: Option<i64>,
+}
+
+/// The link a person opens: `public_url` + `/setup?token=…`.
+#[must_use]
+pub fn link(public_url: &Url, token: &str) -> Url {
+    let mut url = public_url.clone();
+    url.set_path("/setup");
+    url.set_query(Some(&format!("token={token}")));
+    url.set_fragment(None);
+    url
+}
+
+pub async fn is_complete(db: &mut SqliteConnection) -> Result<bool, AuthError> {
+    let done = sqlx::query_scalar!(
+        r#"SELECT completed_at IS NOT NULL AS "done!: bool" FROM setup_state WHERE id = 1"#
+    )
+    .fetch_one(db)
+    .await?;
+    Ok(done)
+}
+
+/// Mints a setup token (shown once) and retires every earlier one. Runs in one
+/// IMMEDIATE transaction. After setup is complete it is a `Conflict`.
+pub async fn issue_token(pool: &SqlitePool, now: i64) -> Result<String, AuthError> {
+    let (token, hash) = new_token();
+    let hash = hash.as_slice();
+    let expires_at = now + SETUP_TOKEN_TTL_S;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if is_complete(&mut tx).await? {
+        return Err(AuthError::Conflict("Setup is already complete.".to_owned()));
+    }
+    sqlx::query!(
+        "UPDATE setup_tokens SET used_at = ? WHERE used_at IS NULL",
+        now
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!(
+        "INSERT INTO setup_tokens (token_hash, created_at, expires_at) VALUES (?, ?, ?)",
+        hash,
+        now,
+        expires_at
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(token)
+}
+
+/// Whether `token` is unused and unexpired while setup is still open.
+pub async fn check_token(
+    db: &mut SqliteConnection,
+    token: &str,
+    now: i64,
+) -> Result<bool, AuthError> {
+    let hash = hash_token(token);
+    let hash = hash.as_slice();
+    let open = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "n!: i64" FROM setup_tokens t, setup_state s
+           WHERE t.token_hash = ? AND t.used_at IS NULL AND t.expires_at > ?
+             AND s.id = 1 AND s.completed_at IS NULL"#,
+        hash,
+        now
+    )
+    .fetch_one(db)
+    .await?;
+    Ok(open == 1)
+}
+
+pub async fn state(db: &mut SqliteConnection) -> Result<SetupState, AuthError> {
+    let r = sqlx::query!(
+        "SELECT completed_at, owner_user_id, allowlist_decision, recovery_generated_at, \
+                recovery_ack_at, kit_downloaded_at FROM setup_state WHERE id = 1"
+    )
+    .fetch_one(db)
+    .await?;
+    Ok(SetupState {
+        completed_at: r.completed_at,
+        owner_user_id: r.owner_user_id,
+        allowlist_decision: r
+            .allowlist_decision
+            .as_deref()
+            .map(str::parse)
+            .transpose()?,
+        recovery_generated_at: r.recovery_generated_at,
+        recovery_ack_at: r.recovery_ack_at,
+        kit_downloaded_at: r.kit_downloaded_at,
+    })
+}
+
+pub async fn set_owner(db: &mut SqliteConnection, user_id: &str) -> Result<(), AuthError> {
+    sqlx::query!(
+        "UPDATE setup_state SET owner_user_id = ? WHERE id = 1 AND completed_at IS NULL",
+        user_id
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Records a fresh set of recovery codes. The earlier acknowledgement and kit
+/// download belonged to the old set, so both are cleared (P21).
+pub async fn mark_recovery_generated(db: &mut SqliteConnection, now: i64) -> Result<(), AuthError> {
+    sqlx::query!(
+        "UPDATE setup_state SET recovery_generated_at = ?, recovery_ack_at = NULL, \
+                kit_downloaded_at = NULL WHERE id = 1 AND completed_at IS NULL",
+        now
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// `false` unless codes were generated first.
+pub async fn ack_recovery(db: &mut SqliteConnection, now: i64) -> Result<bool, AuthError> {
+    let done = sqlx::query!(
+        "UPDATE setup_state SET recovery_ack_at = ? \
+         WHERE id = 1 AND completed_at IS NULL AND recovery_generated_at IS NOT NULL",
+        now
+    )
+    .execute(db)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// `false` unless the codes were acknowledged first.
+pub async fn mark_kit_downloaded(db: &mut SqliteConnection, now: i64) -> Result<bool, AuthError> {
+    let done = sqlx::query!(
+        "UPDATE setup_state SET kit_downloaded_at = ? \
+         WHERE id = 1 AND completed_at IS NULL AND recovery_ack_at IS NOT NULL",
+        now
+    )
+    .execute(db)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+pub async fn set_allowlist_decision(
+    db: &mut SqliteConnection,
+    decision: AllowlistDecision,
+) -> Result<(), AuthError> {
+    let decision = decision.as_str();
+    sqlx::query!(
+        "UPDATE setup_state SET allowlist_decision = ? WHERE id = 1 AND completed_at IS NULL",
+        decision
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Spends `token` and stamps `completed_at`, in one IMMEDIATE transaction.
+/// `true` for exactly one caller: the token must be unused and unexpired and
+/// setup still open, so a second finisher (or a replay) gets `false`.
+pub async fn complete(pool: &SqlitePool, token: &str, now: i64) -> Result<bool, AuthError> {
+    let hash = hash_token(token);
+    let hash = hash.as_slice();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let spent = sqlx::query!(
+        "UPDATE setup_tokens SET used_at = ? \
+         WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
+        now,
+        hash,
+        now
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    let stamped = sqlx::query!(
+        "UPDATE setup_state SET completed_at = ? WHERE id = 1 AND completed_at IS NULL",
+        now
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if spent == 1 && stamped == 1 {
+        tx.commit().await?;
+        Ok(true)
+    } else {
+        tx.rollback().await?;
+        Ok(false)
+    }
+}

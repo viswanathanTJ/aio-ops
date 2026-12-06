@@ -3,7 +3,7 @@
 use std::net::IpAddr;
 
 use aio_ops_auth::sessions::{self, Session, StepUp};
-use aio_ops_auth::{Role, User, token::now_unix, users};
+use aio_ops_auth::{Role, User, setup, token::now_unix, users};
 use axum::extract::FromRequestParts;
 use axum::http::header::USER_AGENT;
 use axum::http::request::Parts;
@@ -116,6 +116,35 @@ impl FromRequestParts<AppState> for RequireOwner {
             Ok(Self(auth))
         } else {
             Err(ApiError::forbidden("Only an owner can do this."))
+        }
+    }
+}
+
+/// A request that carries a valid `X-Setup-Token`. Anything else is the same
+/// 404 an unknown route gives, so a probe cannot tell setup is open.
+#[derive(Clone)]
+pub struct SetupToken(pub String);
+
+pub const SETUP_TOKEN_HEADER: &str = "x-setup-token";
+
+impl FromRequestParts<AppState> for SetupToken {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let token = parts
+            .headers
+            .get(SETUP_TOKEN_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(ApiError::not_found)?;
+        let now = now_unix(&*state.clock);
+        let mut c = state.db.acquire().await.map_err(|e| {
+            tracing::error!(error = %e, "cannot get a database connection");
+            ApiError::internal()
+        })?;
+        if setup::check_token(&mut c, token, now).await? {
+            Ok(Self(token.to_owned()))
+        } else {
+            Err(ApiError::not_found())
         }
     }
 }

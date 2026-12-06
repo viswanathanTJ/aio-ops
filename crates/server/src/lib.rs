@@ -5,6 +5,7 @@ mod audit_ctx;
 pub mod cookies;
 mod error;
 pub mod extract;
+mod flows;
 mod headers;
 pub mod middleware;
 mod openapi;
@@ -13,9 +14,11 @@ mod run;
 mod state;
 #[cfg(feature = "e2e-test-hooks")]
 pub mod test_hooks;
+mod util;
 
 pub use agent_client::{AgentCallError, AgentClient, AgentStatus};
 pub use error::{ApiError, ErrorBody};
+pub use flows::EntryView;
 pub use headers::{csp, security_headers};
 pub use openapi::openapi_json;
 pub use routes::{api_router, api_routes};

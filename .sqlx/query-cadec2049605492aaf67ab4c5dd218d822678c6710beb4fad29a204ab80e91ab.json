@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE setup_state SET recovery_ack_at = ? WHERE id = 1 AND completed_at IS NULL AND recovery_generated_at IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "cadec2049605492aaf67ab4c5dd218d822678c6710beb4fad29a204ab80e91ab"
+}

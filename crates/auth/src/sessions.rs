@@ -144,6 +144,9 @@ pub async fn lookup(
 /// The new session gets a fresh `created_at` and `expires_at`, so rotating
 /// restarts the absolute limit. A missing or already revoked `old_id` is
 /// `NotFound` and mints nothing.
+///
+/// Call it inside a transaction you pass in: the revoke and the new session
+/// must land together, or a failure could leave the user with neither.
 pub async fn rotate(
     db: &mut SqliteConnection,
     old_id: &str,

@@ -25,8 +25,10 @@ aio-ops-db = { path = "../db" }
 aio-ops-proto = { path = "../proto" }
 aio-ops-web-embed = { path = "../web-embed" }
 anyhow = "1"
+webauthn-rs-proto = "0.6"
 axum = "0.8.9"
 axum-extra = { version = "0.12", features = ["cookie"] }
+ipnet = "2.12.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 thiserror = "2.0.21"
@@ -43,3 +45,4 @@ http-body-util = "0.1.5"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }
 tower = { version = "0.5.3", features = ["util"] }
+webauthn-authenticator-rs = { version = "0.6", features = ["softpasskey"] }

@@ -1,0 +1,196 @@
+//! Credential flows shared by setup, enrolment and the account page. This is
+//! the only place they meet HTTP, so each route adds its own gate and audit
+//! entry around the same behaviour (F13).
+
+use aio_ops_auth::passkeys::PasskeyInfo;
+use aio_ops_auth::token::now_unix;
+use aio_ops_auth::{User, recovery, totp, totp_enrol, users};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use webauthn_rs_proto::{CreationChallengeResponse, RegisterPublicKeyCredential};
+
+use crate::util::{internal, rfc3339};
+use crate::{ApiError, AppState};
+
+/// A started passkey registration: hand `options` to the browser.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PasskeyChallenge {
+    pub challenge_id: String,
+    /// WebAuthn `PublicKeyCredentialCreationOptions`, as the browser expects them.
+    #[schema(value_type = Object)]
+    pub options: CreationChallengeResponse,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PasskeyFinishBody {
+    pub challenge_id: String,
+    /// The browser's `PublicKeyCredential` from `navigator.credentials.create`.
+    #[schema(value_type = Object)]
+    pub credential: RegisterPublicKeyCredential,
+    /// A label for the device; blank becomes "Passkey".
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PasskeyView {
+    pub id: String,
+    pub name: String,
+    /// RFC 3339.
+    pub created_at: String,
+    /// RFC 3339.
+    pub last_used_at: Option<String>,
+}
+
+impl PasskeyView {
+    pub(crate) fn of(p: &PasskeyInfo) -> Result<Self, ApiError> {
+        Ok(Self {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            created_at: rfc3339(p.created_at)?,
+            last_used_at: p.last_used_at.map(rfc3339).transpose()?,
+        })
+    }
+
+    pub(crate) fn all(list: &[PasskeyInfo]) -> Result<Vec<Self>, ApiError> {
+        list.iter().map(Self::of).collect()
+    }
+}
+
+/// A started authenticator-app enrolment. The secret is shown once.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TotpEnrolment {
+    pub enrolment_id: String,
+    /// Base32 seed for manual entry.
+    pub secret: String,
+    pub otpauth_uri: String,
+    /// The URI as a QR code: one `<svg>` with no script or style.
+    pub qr_svg: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct TotpConfirmBody {
+    pub enrolment_id: String,
+    pub code: String,
+}
+
+/// A fresh set of recovery codes. Shown once.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RecoveryCodes {
+    /// Ten codes, `XXXXX-XXXXX`.
+    pub codes: Vec<String>,
+}
+
+/// An allowlist entry as the API shows it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct EntryView {
+    pub id: String,
+    pub cidr: String,
+    pub note: Option<String>,
+    /// RFC 3339.
+    pub created_at: String,
+}
+
+impl EntryView {
+    pub(crate) fn of(e: &aio_ops_auth::allowlist::Entry) -> Result<Self, ApiError> {
+        Ok(Self {
+            id: e.id.clone(),
+            cidr: e.cidr.clone(),
+            note: e.note.clone(),
+            created_at: rfc3339(e.created_at)?,
+        })
+    }
+
+    pub(crate) fn all(list: &[aio_ops_auth::allowlist::Entry]) -> Result<Vec<Self>, ApiError> {
+        list.iter().map(Self::of).collect()
+    }
+}
+
+pub async fn passkey_register_start(
+    state: &AppState,
+    user: &User,
+) -> Result<PasskeyChallenge, ApiError> {
+    let now = now_unix(&*state.clock);
+    let (challenge_id, options) = state
+        .passkeys
+        .start_registration(&state.db, user, now)
+        .await?;
+    Ok(PasskeyChallenge {
+        challenge_id,
+        options,
+    })
+}
+
+pub async fn passkey_register_finish(
+    state: &AppState,
+    user_id: &str,
+    body: PasskeyFinishBody,
+) -> Result<PasskeyView, ApiError> {
+    let now = now_unix(&*state.clock);
+    let info = state
+        .passkeys
+        .finish_registration(
+            &state.db,
+            &body.challenge_id,
+            user_id,
+            &body.credential,
+            body.name.as_deref(),
+            now,
+        )
+        .await?;
+    PasskeyView::of(&info)
+}
+
+pub async fn totp_start(state: &AppState, user_id: &str) -> Result<TotpEnrolment, ApiError> {
+    let now = now_unix(&*state.clock);
+    let mut c = state
+        .db
+        .acquire()
+        .await
+        .map_err(|e| internal(e, "cannot get a database connection"))?;
+    let user = users::by_id(&mut c, user_id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    let pending = totp_enrol::start(&mut c, &state.key, user_id, now).await?;
+    let otpauth_uri = pending.secret.otpauth_uri(&user.username);
+    Ok(TotpEnrolment {
+        enrolment_id: pending.id,
+        secret: pending.secret.base32(),
+        qr_svg: totp::qr_svg(&otpauth_uri),
+        otpauth_uri,
+    })
+}
+
+/// A wrong code is 401 `unauthorized`; the enrolment stays usable until it expires.
+pub async fn totp_confirm(
+    state: &AppState,
+    user_id: &str,
+    body: TotpConfirmBody,
+) -> Result<(), ApiError> {
+    let now = now_unix(&*state.clock);
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .map_err(|e| internal(e, "cannot start a transaction"))?;
+    totp_enrol::confirm(
+        &mut tx,
+        &state.key,
+        user_id,
+        &body.enrolment_id,
+        &body.code,
+        now,
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|e| internal(e, "cannot commit the authenticator enrolment"))?;
+    Ok(())
+}
+
+/// Replaces the user's recovery codes with a new set and returns it.
+pub async fn recovery_new_set(state: &AppState, user_id: &str) -> Result<RecoveryCodes, ApiError> {
+    let now = now_unix(&*state.clock);
+    let codes = recovery::generate();
+    recovery::replace(&state.db, &state.key, user_id, &codes, now).await?;
+    Ok(RecoveryCodes { codes })
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM allowlist WHERE cidr = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "eea7f0ca9cee19ad332ef2819c63bb2c8bb18dedb7c72d6f8251e1da4aab82dc"
+}

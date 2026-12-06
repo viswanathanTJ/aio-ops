@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE setup_tokens SET used_at = ? WHERE used_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "7f77bfdfcb59b6aa664395ceeab9c588c21451176ad2ac260771581eee36e28b"
+}

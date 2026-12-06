@@ -30,8 +30,25 @@ fn file_response(path: &str, cache: &'static str) -> Option<Response> {
     Some(res)
 }
 
+/// `_app` itself or anything under `_app/`.
+fn is_app_path(rel: &str) -> bool {
+    rel == "_app" || rel.starts_with(APP_PREFIX)
+}
+
 fn is_api_path(path: &str) -> bool {
     path == "/api" || path.starts_with("/api/")
+}
+
+/// The embedded `index.html` with `status`. The setup page answers 200 with a
+/// valid token and the same shell with 404 otherwise, so a probe learns nothing.
+pub fn index_response(status: StatusCode) -> Response {
+    let mut res = file_response("index.html", NO_CACHE)
+        .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response());
+    // Without the UI embedded there is no shell to carry a 200.
+    if res.status() == StatusCode::OK {
+        *res.status_mut() = status;
+    }
+    res
 }
 
 async fn serve(method: Method, uri: Uri) -> Response {
@@ -58,11 +75,11 @@ async fn serve(method: Method, uri: Uri) -> Response {
         }
         // A missing build asset must stay a 404: index.html under a .js URL
         // would hide the real error behind a wrong content type.
-        if rel.starts_with(APP_PREFIX) {
+        if is_app_path(rel) {
             return StatusCode::NOT_FOUND.into_response();
         }
     }
-    file_response("index.html", NO_CACHE).unwrap_or_else(|| StatusCode::NOT_FOUND.into_response())
+    index_response(StatusCode::OK)
 }
 
 /// Serves the embedded UI: files by path, and `index.html` for any other

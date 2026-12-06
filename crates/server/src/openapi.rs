@@ -9,7 +9,19 @@ use crate::routes::{HealthResponse, HostInfoResponse};
         crate::routes::health::health,
         crate::routes::host::host,
         crate::routes::session::session,
-        crate::routes::session::logout
+        crate::routes::session::logout,
+        crate::routes::setup::get_state,
+        crate::routes::setup::owner,
+        crate::routes::setup::passkey_start,
+        crate::routes::setup::passkey_finish,
+        crate::routes::setup::recovery_generate,
+        crate::routes::setup::recovery_ack,
+        crate::routes::setup::kit_downloaded,
+        crate::routes::setup::set_allowlist,
+        crate::routes::setup::set_password,
+        crate::routes::setup::totp_start,
+        crate::routes::setup::totp_confirm,
+        crate::routes::setup::finish
     ),
     components(schemas(
         HealthResponse,
@@ -18,7 +30,21 @@ use crate::routes::{HealthResponse, HostInfoResponse};
         crate::AgentStatus,
         crate::routes::session::SessionInfo,
         crate::routes::session::UserSummary,
-        crate::routes::session::SignedIn
+        crate::routes::session::SignedIn,
+        crate::routes::setup::SetupStateResponse,
+        crate::routes::setup::OwnerInfo,
+        crate::routes::setup::OwnerBody,
+        crate::routes::setup::PasskeyList,
+        crate::routes::setup::AllowlistBody,
+        crate::routes::setup::AllowlistEntries,
+        crate::routes::setup::PasswordBody,
+        crate::flows::PasskeyChallenge,
+        crate::flows::PasskeyFinishBody,
+        crate::flows::PasskeyView,
+        crate::flows::TotpEnrolment,
+        crate::flows::TotpConfirmBody,
+        crate::flows::RecoveryCodes,
+        crate::flows::EntryView
     ))
 )]
 struct ApiDoc;

@@ -5,6 +5,8 @@ use std::os::unix::fs::DirBuilderExt;
 use std::sync::Arc;
 
 use aio_ops_audit::{ActorKind, AuditEntry, AuditResult, LocalKey};
+use aio_ops_auth::setup;
+use aio_ops_auth::token::now_unix;
 use aio_ops_core::{Clock, Config};
 use aio_ops_web_embed::{inline_script_hashes, spa_router};
 use anyhow::Context;
@@ -40,6 +42,40 @@ async fn shutdown_signal() {
         } => {}
     }
     tracing::info!("shutting down");
+}
+
+/// While setup is open, mints a fresh setup link and logs it (once per start).
+async fn announce_setup(state: &AppState) -> anyhow::Result<()> {
+    let mut c = state
+        .db
+        .acquire()
+        .await
+        .context("cannot read setup state")?;
+    if setup::is_complete(&mut c).await? {
+        return Ok(());
+    }
+    drop(c);
+    let now = now_unix(&*state.clock);
+    let token = setup::issue_token(&state.db, now)
+        .await
+        .context("cannot issue the setup link")?;
+    let url = setup::link(&state.config.public_url, &token);
+    state
+        .audit
+        .append(AuditEntry {
+            actor_kind: ActorKind::System,
+            actor_id: None,
+            ip: None,
+            user_agent: None,
+            action: "setup.token_issued".to_owned(),
+            target: None,
+            summary: serde_json::json!({}),
+            result: AuditResult::Ok,
+        })
+        .await
+        .context("cannot write the setup audit entry")?;
+    tracing::info!("Setup link (valid 30 minutes): {url}");
+    Ok(())
 }
 
 /// Run the web server until SIGTERM or ctrl-c.
@@ -86,6 +122,8 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         })
         .await
         .context("cannot write the startup audit entry")?;
+
+    announce_setup(&state).await?;
 
     let listen = state.config.listen;
     let listener = tokio::net::TcpListener::bind(listen)

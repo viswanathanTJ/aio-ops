@@ -61,6 +61,7 @@ name = "aio-ops"
 version = "0.0.0"
 dependencies = [
  "aio-ops-audit",
+ "aio-ops-auth",
  "aio-ops-cli",
  "aio-ops-core",
  "aio-ops-db",
@@ -68,6 +69,7 @@ dependencies = [
  "clap",
  "nix",
  "predicates",
+ "regex",
  "tempfile",
  "tokio",
 ]
@@ -121,6 +123,7 @@ dependencies = [
  "argon2",
  "base64 0.22.1",
  "getrandom",
+ "ipnet",
  "qrcodegen",
  "serde",
  "serde_json",
@@ -145,13 +148,17 @@ name = "aio-ops-cli"
 version = "0.0.0"
 dependencies = [
  "aio-ops-agent",
+ "aio-ops-audit",
+ "aio-ops-auth",
  "aio-ops-core",
+ "aio-ops-db",
  "aio-ops-proto",
  "aio-ops-server",
  "anyhow",
  "clap",
  "nix",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -203,6 +210,7 @@ dependencies = [
  "axum",
  "axum-extra",
  "http-body-util",
+ "ipnet",
  "serde",
  "serde_json",
  "tempfile",
@@ -212,6 +220,8 @@ dependencies = [
  "tower",
  "tracing",
  "utoipa",
+ "webauthn-authenticator-rs",
+ "webauthn-rs-proto",
 ]
 
 [[package]]

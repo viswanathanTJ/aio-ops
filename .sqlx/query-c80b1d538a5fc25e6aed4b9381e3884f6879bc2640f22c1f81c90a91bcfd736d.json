@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO allowlist (id, cidr, note, created_by, created_at) VALUES (?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "c80b1d538a5fc25e6aed4b9381e3884f6879bc2640f22c1f81c90a91bcfd736d"
+}

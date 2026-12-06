@@ -9,7 +9,9 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 mod agent_cmd;
+pub mod db_cmd;
 mod server_cmd;
+mod setup_cmd;
 
 /// Crate version, shared by the whole workspace.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -34,6 +36,16 @@ pub enum Command {
     },
     /// Run the privileged root agent.
     Agent {
+        /// Path to the config file.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Print a fresh first-run setup link.
+    ///
+    /// The link works for 30 minutes and replaces any earlier link, which
+    /// stops working. Run it on the server, with sudo, while setup is open;
+    /// once setup is complete it refuses.
+    SetupToken {
         /// Path to the config file.
         #[arg(long)]
         config: Option<PathBuf>,
@@ -65,6 +77,7 @@ pub fn run(cli: Cli) -> ExitCode {
             println!("{}", aio_ops_server::openapi_json());
             ExitCode::SUCCESS
         }
+        Command::SetupToken { config } => setup_cmd::run_setup_token(config),
         Command::Server { config } => server_cmd::run_server(config),
     }
 }

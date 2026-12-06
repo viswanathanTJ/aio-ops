@@ -1,6 +1,8 @@
 pub(crate) mod health;
 pub(crate) mod host;
+pub(crate) mod pages;
 pub(crate) mod session;
+pub(crate) mod setup;
 
 use axum::Router;
 use axum::middleware::from_fn_with_state;
@@ -25,12 +27,32 @@ pub fn api_routes(state: AppState) -> Router {
         .route("/api/host", get(host::host))
         .route("/api/session", get(session::session))
         .route("/api/auth/logout", post(session::logout))
+        .route("/api/setup/state", get(setup::get_state))
+        .route("/api/setup/owner", post(setup::owner))
+        .route("/api/setup/passkey/start", post(setup::passkey_start))
+        .route("/api/setup/passkey/finish", post(setup::passkey_finish))
+        .route(
+            "/api/setup/recovery/generate",
+            post(setup::recovery_generate),
+        )
+        .route("/api/setup/recovery/ack", post(setup::recovery_ack))
+        .route(
+            "/api/setup/recovery/kit-downloaded",
+            post(setup::kit_downloaded),
+        )
+        .route("/api/setup/allowlist", post(setup::set_allowlist))
+        .route("/api/setup/password", post(setup::set_password))
+        .route("/api/setup/totp/start", post(setup::totp_start))
+        .route("/api/setup/totp/confirm", post(setup::totp_confirm))
+        .route("/api/setup/finish", post(setup::finish))
         .route("/api", any(not_found))
         .route("/api/", any(not_found))
         .route("/api/{*rest}", any(not_found));
     #[cfg(feature = "e2e-test-hooks")]
     let router = router.merge(crate::test_hooks::routes());
-    router.with_state(state)
+    router
+        .with_state(state.clone())
+        .merge(pages::page_routes(state))
 }
 
 /// The request layers shared by [`api_router`] and [`crate::app_router`],
