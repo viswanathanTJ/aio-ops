@@ -3,10 +3,13 @@
 mod agent_client;
 mod error;
 mod headers;
+pub mod middleware;
 mod openapi;
 mod routes;
 mod run;
 mod state;
+#[cfg(feature = "e2e-test-hooks")]
+pub mod test_hooks;
 
 pub use agent_client::{AgentCallError, AgentClient, AgentStatus};
 pub use error::{ApiError, ErrorBody};

@@ -135,15 +135,19 @@ impl Config {
     }
 }
 
-/// The public URL must be `https://...` or plain `http` on localhost
-/// (`localhost`, `127.0.0.1` or `::1`).
+/// The public URL must be `https://...` or plain `http` on `localhost`, and its
+/// host must be a name: IP literals are rejected because a passkey's relying
+/// party id has to be a domain.
 pub fn validate_public_url(u: &Url) -> Result<(), ConfigError> {
+    if matches!(u.host(), Some(Host::Ipv4(_) | Host::Ipv6(_))) {
+        return Err(ConfigError::PublicUrl(format!(
+            "{u} uses an IP address; use a host name (passkeys need a domain, localhost works for local use)"
+        )));
+    }
     match u.scheme() {
         "https" => Ok(()),
         "http" => match u.host() {
             Some(Host::Domain("localhost")) => Ok(()),
-            Some(Host::Ipv4(ip)) if ip == Ipv4Addr::LOCALHOST => Ok(()),
-            Some(Host::Ipv6(ip)) if ip == std::net::Ipv6Addr::LOCALHOST => Ok(()),
             _ => Err(ConfigError::PublicUrl(format!(
                 "{u} must use https:// (plain http is only allowed for localhost)"
             ))),
@@ -164,12 +168,22 @@ mod tests {
     }
     #[test]
     fn localhost_http_ok() {
+        assert!(validate_public_url(&"http://localhost:8484".parse().unwrap()).is_ok());
+    }
+    #[test]
+    fn ip_literal_host_rejected() {
         for u in [
-            "http://localhost:8484",
             "http://127.0.0.1:9",
             "http://[::1]:9",
+            "https://203.0.113.7",
         ] {
-            assert!(validate_public_url(&u.parse().unwrap()).is_ok(), "{u}");
+            assert!(
+                matches!(
+                    validate_public_url(&u.parse().unwrap()),
+                    Err(ConfigError::PublicUrl(_))
+                ),
+                "{u}"
+            );
         }
     }
     #[test]

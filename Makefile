@@ -21,7 +21,7 @@ build: web
 	AIO_OPS_REQUIRE_UI=1 cargo build --release --locked
 
 e2e: web
-	AIO_OPS_REQUIRE_UI=1 cargo build --locked -p aio-ops
+	AIO_OPS_REQUIRE_UI=1 cargo build --locked -p aio-ops --features e2e-test-hooks
 	npm --prefix e2e ci
 	npm --prefix e2e run install:browser
 	npm --prefix e2e test

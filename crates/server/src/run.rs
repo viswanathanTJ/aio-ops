@@ -1,23 +1,23 @@
 //! `aio-ops server`: first-start setup, the combined router and graceful shutdown.
 
+use std::net::SocketAddr;
 use std::os::unix::fs::DirBuilderExt;
 use std::sync::Arc;
 
-use aio_ops_audit::{ActorKind, Audit, AuditEntry, AuditResult, LocalKey};
-use aio_ops_core::{Config, SystemClock};
+use aio_ops_audit::{ActorKind, AuditEntry, AuditResult, LocalKey};
+use aio_ops_core::{Clock, Config};
 use aio_ops_web_embed::{inline_script_hashes, spa_router};
 use anyhow::Context;
 use axum::Router;
 
-use crate::{AgentClient, AppState, VERSION, api_routes, security_headers};
+use crate::routes::with_layers;
+use crate::{AppState, VERSION, api_routes};
 
 /// The API plus the embedded SPA, with the security headers applied once over
 /// both (HSTS when the public URL is https).
 pub fn app_router(state: AppState) -> Router {
-    let hsts = state.config.public_url.scheme() == "https";
-    api_routes(state)
-        .merge(spa_router())
-        .layer(security_headers(&inline_script_hashes(), hsts))
+    let router = api_routes(state.clone()).merge(spa_router());
+    with_layers(router, &state, &inline_script_hashes())
 }
 
 fn create_data_dir(path: &std::path::Path) -> std::io::Result<()> {
@@ -60,8 +60,19 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         .await
         .with_context(|| format!("cannot open database {}", db_path.display()))?;
 
-    let clock = Arc::new(SystemClock);
-    let audit = Arc::new(Audit::new(db.clone(), Arc::new(key), clock.clone()));
+    let key = Arc::new(key);
+    #[cfg(feature = "e2e-test-hooks")]
+    let (clock, test_clock) = {
+        tracing::warn!("built with e2e-test-hooks: never deploy this binary");
+        let c = Arc::new(crate::test_hooks::OffsetClock::load(&config.data_dir));
+        (c.clone() as Arc<dyn Clock>, c)
+    };
+    #[cfg(not(feature = "e2e-test-hooks"))]
+    let clock: Arc<dyn Clock> = Arc::new(aio_ops_core::SystemClock);
+    let state = AppState::new(config, db, key, clock)?;
+    #[cfg(feature = "e2e-test-hooks")]
+    let state = state.with_test_clock(test_clock);
+    let audit = state.audit.clone();
     audit
         .append(AuditEntry {
             actor_kind: ActorKind::System,
@@ -76,20 +87,19 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         .await
         .context("cannot write the startup audit entry")?;
 
-    let listener = tokio::net::TcpListener::bind(config.listen)
+    let listen = state.config.listen;
+    let listener = tokio::net::TcpListener::bind(listen)
         .await
-        .with_context(|| format!("cannot listen on {}", config.listen))?;
-    let (listen, public_url) = (config.listen, config.public_url.clone());
-    let state = AppState {
-        agent: Arc::new(AgentClient::new(config.agent_socket.clone())),
-        config: Arc::new(config),
-        db,
-        audit,
-        clock,
-    };
-    tracing::info!("listening on {listen}, public URL {public_url}");
-    axum::serve(listener, app_router(state))
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("server error")
+        .with_context(|| format!("cannot listen on {listen}"))?;
+    tracing::info!(
+        "listening on {listen}, public URL {}",
+        state.config.public_url
+    );
+    axum::serve(
+        listener,
+        app_router(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .context("server error")
 }

@@ -10,6 +10,9 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+e2e-test-hooks = ["aio-ops-cli/e2e-test-hooks"]
+
 [dependencies]
 aio-ops-cli = { path = "../cli" }
 clap = { version = "4", features = ["derive"] }

@@ -1,41 +1,17 @@
+mod common;
+
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
 use aio_ops_agent::{AgentConfig, bind, serve};
-use aio_ops_audit::{Audit, LocalKey};
-use aio_ops_core::{Config, SystemClock};
 use aio_ops_proto::{AgentError, Op, OpResult, Outcome, Response, encode_frame};
-use aio_ops_server::{
-    AgentCallError, AgentClient, AgentStatus, AppState, api_router, app_router, openapi_json,
-};
-use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
-use http_body_util::BodyExt;
+use aio_ops_server::{AgentCallError, AgentStatus, openapi_json};
+use axum::http::{StatusCode, header};
+use common::{app as make_app, full_app, get, peer, state};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::oneshot;
-use tower::ServiceExt;
-
-async fn state(dir: &Path, public_url: &str) -> AppState {
-    let config = Config {
-        public_url: public_url.parse().unwrap(),
-        data_dir: dir.to_owned(),
-        agent_socket: dir.join("agent.sock"),
-        ..Config::default()
-    };
-    let db = aio_ops_db::open(&dir.join("t.db")).await.unwrap();
-    let key = Arc::new(LocalKey::load_or_create(&dir.join("local.key")).unwrap());
-    let clock = Arc::new(SystemClock);
-    AppState {
-        audit: Arc::new(Audit::new(db.clone(), key, clock.clone())),
-        agent: Arc::new(AgentClient::new(config.agent_socket.clone())),
-        config: Arc::new(config),
-        db,
-        clock,
-    }
-}
 
 /// Start an agent on the state's socket; dropping the sender stops it.
 fn start_agent(dir: &Path) -> oneshot::Sender<()> {
@@ -55,24 +31,13 @@ fn start_agent(dir: &Path) -> oneshot::Sender<()> {
     tx
 }
 
-async fn get(app: &axum::Router, uri: &str) -> (StatusCode, axum::http::HeaderMap, Value) {
-    let res = app
-        .clone()
-        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let (parts, body) = res.into_parts();
-    let bytes = body.collect().await.unwrap().to_bytes();
-    let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    (parts.status, parts.headers, json)
-}
-
+const PEER_IP: &str = "203.0.113.5";
 const HTTP: &str = "http://localhost:8484";
 
 #[tokio::test]
 async fn health_reports_agent_down_without_socket() {
     let dir = tempfile::tempdir().unwrap();
-    let app = api_router(state(dir.path(), HTTP).await);
+    let app = make_app(state(dir.path(), HTTP).await, peer(PEER_IP));
     let (status, _, body) = get(&app, "/api/health").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["status"], "ok");
@@ -83,7 +48,7 @@ async fn health_reports_agent_down_without_socket() {
 #[tokio::test]
 async fn health_flips_to_up_when_agent_starts_later() {
     let dir = tempfile::tempdir().unwrap();
-    let app = api_router(state(dir.path(), HTTP).await);
+    let app = make_app(state(dir.path(), HTTP).await, peer(PEER_IP));
     assert_eq!(get(&app, "/api/health").await.2["agent"], "down");
     // Let the first keepalive ping fail, so only a later ping can flip it.
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -107,7 +72,7 @@ async fn health_flips_to_up_when_agent_starts_later() {
 async fn host_returns_hostinfo_when_agent_up() {
     let dir = tempfile::tempdir().unwrap();
     let _agent = start_agent(dir.path());
-    let app = api_router(state(dir.path(), HTTP).await);
+    let app = make_app(state(dir.path(), HTTP).await, peer(PEER_IP));
     let (status, _, body) = get(&app, "/api/host").await;
     assert_eq!(status, StatusCode::OK);
     for k in ["hostname", "os", "kernel", "arch"] {
@@ -122,7 +87,7 @@ async fn host_returns_hostinfo_when_agent_up() {
 #[tokio::test]
 async fn host_503_when_down() {
     let dir = tempfile::tempdir().unwrap();
-    let app = api_router(state(dir.path(), HTTP).await);
+    let app = make_app(state(dir.path(), HTTP).await, peer(PEER_IP));
     let (status, _, body) = get(&app, "/api/host").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["error"], "agent_unavailable");
@@ -163,14 +128,14 @@ async fn agent_client_reports_version_mismatch() {
     let err = s.agent.call(Op::Ping).await.unwrap_err();
     assert!(matches!(err, AgentCallError::VersionMismatch));
     assert_eq!(s.agent.status(), AgentStatus::Mismatch);
-    let app = api_router(s);
+    let app = make_app(s, peer(PEER_IP));
     assert_eq!(get(&app, "/api/health").await.2["agent"], "mismatch");
 }
 
 #[tokio::test]
 async fn api_unknown_is_json_404() {
     let dir = tempfile::tempdir().unwrap();
-    let app = api_router(state(dir.path(), HTTP).await);
+    let app = make_app(state(dir.path(), HTTP).await, peer(PEER_IP));
     let (status, headers, body) = get(&app, "/api/nope").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(headers[header::CONTENT_TYPE], "application/json");
@@ -180,7 +145,7 @@ async fn api_unknown_is_json_404() {
 #[tokio::test]
 async fn security_headers_present() {
     let dir = tempfile::tempdir().unwrap();
-    let app = api_router(state(dir.path(), HTTP).await);
+    let app = make_app(state(dir.path(), HTTP).await, peer(PEER_IP));
     for uri in ["/api/health", "/api/nope"] {
         let (_, h, _) = get(&app, uri).await;
         let csp = h[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
@@ -192,7 +157,10 @@ async fn security_headers_present() {
     }
 
     let dir = tempfile::tempdir().unwrap();
-    let app = api_router(state(dir.path(), "https://ops.example.com").await);
+    let app = make_app(
+        state(dir.path(), "https://ops.example.com").await,
+        peer(PEER_IP),
+    );
     let (_, h, _) = get(&app, "/api/health").await;
     assert_eq!(h[header::STRICT_TRANSPORT_SECURITY], "max-age=31536000");
 }
@@ -218,7 +186,7 @@ fn openapi_lists_routes() {
 #[tokio::test]
 async fn full_router_api_paths_are_json_404_never_spa() {
     let dir = tempfile::tempdir().unwrap();
-    let app = app_router(state(dir.path(), HTTP).await);
+    let app = full_app(state(dir.path(), HTTP).await, peer(PEER_IP));
     for uri in ["/api", "/api/", "/api/nope", "/api/nope/deeper"] {
         let (status, headers, body) = get(&app, uri).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
@@ -230,7 +198,10 @@ async fn full_router_api_paths_are_json_404_never_spa() {
 #[tokio::test]
 async fn full_router_serves_spa_and_api_with_headers_once() {
     let dir = tempfile::tempdir().unwrap();
-    let app = app_router(state(dir.path(), "https://ops.example.com").await);
+    let app = full_app(
+        state(dir.path(), "https://ops.example.com").await,
+        peer(PEER_IP),
+    );
     let (status, h, _) = get(&app, "/audit").await;
     assert_eq!(status, StatusCode::OK);
     assert!(

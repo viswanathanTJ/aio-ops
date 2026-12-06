@@ -194,6 +194,7 @@ version = "0.0.0"
 dependencies = [
  "aio-ops-agent",
  "aio-ops-audit",
+ "aio-ops-auth",
  "aio-ops-core",
  "aio-ops-db",
  "aio-ops-proto",
@@ -205,6 +206,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "time",
  "tokio",
  "tower",
  "tracing",
