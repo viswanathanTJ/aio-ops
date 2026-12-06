@@ -359,7 +359,7 @@ is detectable.
   the server starts) deletes older entries and writes an `audit.pruned` entry that
   names the new first entry as an anchor, so verification keeps working: it then starts at the
   anchor and says so. To keep entries longer (here 730 days), run this on the server;
-  it takes effect at the next daily run or server restart. A value below 1 or not a number is read as 365:
+  it takes effect at the next daily run or server restart. The allowed range is 1 to 36500 days: a larger number is read as 36500, and a value below 1 or not a number is read as 365:
 
 ```sh
 sudo sqlite3 /var/lib/aio-ops/aio-ops.db "INSERT OR REPLACE INTO settings(key,value) VALUES('audit_retention_days','730')"

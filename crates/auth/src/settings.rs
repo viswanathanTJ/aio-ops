@@ -13,7 +13,7 @@ pub(crate) const SCOPE_KEY: &str = "allowlist.scope";
 const RETENTION_KEY: &str = "audit_retention_days";
 const DEFAULT_RETENTION_DAYS: i64 = 365;
 /// The longest retention honoured (about 100 years). Past it the cutoff date
-/// would leave the calendar range, so a larger value reads as the default.
+/// would leave the calendar range, so a larger value is clamped to this.
 pub const MAX_RETENTION_DAYS: i64 = 36_500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,9 +129,10 @@ pub async fn set_allowlist_scope(
     set(db, SCOPE_KEY, &s).await
 }
 
-/// How many days of audit rows to keep. Missing, malformed, below 1 or above
-/// [`MAX_RETENTION_DAYS`] reads as 365, so a bad value can never make the
-/// daily job delete everything or fail.
+/// How many days of audit rows to keep. Missing, malformed or below 1 reads as
+/// 365; a whole number above [`MAX_RETENTION_DAYS`] is clamped to it, so a
+/// bad value can never make the daily job delete more than the owner asked
+/// for, or fail.
 pub async fn audit_retention_days(db: &mut SqliteConnection) -> Result<i64, AuthError> {
     let raw = sqlx::query_scalar!("SELECT value FROM settings WHERE key = ?", RETENTION_KEY)
         .fetch_optional(db)
@@ -139,9 +140,12 @@ pub async fn audit_retention_days(db: &mut SqliteConnection) -> Result<i64, Auth
     let Some(raw) = raw else {
         return Ok(DEFAULT_RETENTION_DAYS);
     };
-    match serde_json::from_str::<i64>(&raw) {
-        Ok(days) if (1..=MAX_RETENTION_DAYS).contains(&days) => Ok(days),
-        _ => {
+    match serde_json::from_str::<serde_json::Number>(&raw)
+        .ok()
+        .and_then(retention_of)
+    {
+        Some(days) => Ok(days),
+        None => {
             if first_report(RETENTION_KEY, &raw) {
                 tracing::warn!(
                     key = RETENTION_KEY,
@@ -152,6 +156,21 @@ pub async fn audit_retention_days(db: &mut SqliteConnection) -> Result<i64, Auth
             Ok(DEFAULT_RETENTION_DAYS)
         }
     }
+}
+
+/// The days a stored number means: itself within 1..=max, the max above it,
+/// nothing for anything below 1 or not a whole number.
+fn retention_of(n: serde_json::Number) -> Option<i64> {
+    if let Some(days) = n.as_i64() {
+        return (days >= 1).then_some(days.min(MAX_RETENTION_DAYS));
+    }
+    if n.is_u64() {
+        return Some(MAX_RETENTION_DAYS);
+    }
+    // Beyond the 64-bit range serde reads a float; only a huge whole number counts.
+    let f = n.as_f64()?;
+    (f.is_finite() && f.fract() == 0.0 && f > MAX_RETENTION_DAYS as f64)
+        .then_some(MAX_RETENTION_DAYS)
 }
 
 pub async fn set_audit_retention_days(
@@ -228,8 +247,14 @@ mod tests {
         let mut c = pool.acquire().await.unwrap();
         for raw in ["36501", "99999999", &(i64::MAX - 1).to_string(), "1e30"] {
             put_raw(&mut c, raw).await;
-            assert_eq!(audit_retention_days(&mut c).await.unwrap(), 365, "{raw}");
+            assert_eq!(
+                audit_retention_days(&mut c).await.unwrap(),
+                MAX_RETENTION_DAYS,
+                "{raw}"
+            );
         }
+        put_raw(&mut c, "-1e30").await;
+        assert_eq!(audit_retention_days(&mut c).await.unwrap(), 365);
         set_audit_retention_days(&mut c, MAX_RETENTION_DAYS)
             .await
             .unwrap();
