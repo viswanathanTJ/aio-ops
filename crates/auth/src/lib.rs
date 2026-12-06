@@ -1,5 +1,7 @@
 //! Users, tokens and sign-in primitives for AIO Ops.
 
+pub mod challenges;
+pub mod csrf;
 pub mod error;
 pub mod guards;
 pub mod lockout;
@@ -7,9 +9,11 @@ pub mod password;
 pub mod recovery;
 pub mod seal;
 pub mod second_factor;
+pub mod sessions;
 pub mod settings;
 pub mod token;
 pub mod totp;
+pub mod totp_enrol;
 pub mod users;
 
 pub use error::AuthError;
