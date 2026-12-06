@@ -150,7 +150,8 @@
     <div class="banner good" role="status">
       <Icon name="verified" fill />
       <p>
-        {#if verify}{t('audit.verify.ok', { n: verify.checked, days: verify.retention_days })}{:else}{t('audit.verify.running')}{/if}
+        {#if verify}{t('audit.verify.ok', { n: verify.checked, days: verify.retention_days })}{#if verify.anchor_seq != null}
+            · {t('audit.verify.anchor', { seq: verify.anchor_seq })}{/if}{:else}{t('audit.verify.running')}{/if}
       </p>
       <button type="button" class="btn text" disabled={verifying} onclick={() => void runVerify()}>
         {verifying ? t('audit.verify.running') : t('audit.verify.run')}

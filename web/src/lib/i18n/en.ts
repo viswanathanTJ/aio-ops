@@ -7,6 +7,7 @@ export const en = {
   'nav.audit': 'Audit log',
   'audit.title': 'Audit log',
   'audit.verify.ok': 'Append-only, hash-chained log. Chain verified intact · {n} entries · kept {days} days',
+  'audit.verify.anchor': 'Verified from entry #{seq} (older entries pruned)',
   'audit.verify.broken': "Chain broken at entry #{seq}. Entries from there on can't be trusted.",
   'audit.verify.run': 'Verify chain',
   'audit.verify.running': 'Verifying…',

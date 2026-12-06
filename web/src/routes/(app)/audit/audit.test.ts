@@ -55,6 +55,13 @@ describe('audit page', () => {
     session.csrf = 'csrf';
   });
 
+  it('verify ok banner names the retention anchor when entries were pruned', async () => {
+    serve({ verify: { ...okVerify, anchor_seq: 12 } });
+    render(Page);
+    const banner = await screen.findByRole('status');
+    await waitFor(() => expect(banner.textContent).toContain(en['audit.verify.anchor'].replace('{seq}', '12')));
+  });
+
   it('verify ok banner shows count and retention', async () => {
     serve();
     render(Page);
