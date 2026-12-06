@@ -58,7 +58,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "aio-ops-audit",
  "aio-ops-auth",
@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-agent"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "aio-ops-core",
  "aio-ops-proto",
@@ -92,7 +92,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-audit"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "aio-ops-core",
  "aio-ops-db",
@@ -115,7 +115,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-auth"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "aes-gcm",
  "aio-ops-audit",
@@ -147,7 +147,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-cli"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "aio-ops-agent",
  "aio-ops-audit",
@@ -170,7 +170,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-core"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "ipnet",
  "serde",
@@ -182,7 +182,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-db"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "sqlx",
  "tempfile",
@@ -192,7 +192,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-proto"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -201,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-server"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "aio-ops-agent",
  "aio-ops-audit",
@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-web-embed"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "axum",
  "base64 0.23.1",
