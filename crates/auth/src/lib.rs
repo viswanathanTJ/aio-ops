@@ -5,6 +5,7 @@ pub mod csrf;
 pub mod error;
 pub mod guards;
 pub mod lockout;
+pub mod passkeys;
 pub mod password;
 pub mod recovery;
 pub mod seal;
