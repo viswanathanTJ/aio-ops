@@ -17,7 +17,7 @@ mod state;
 pub mod test_hooks;
 mod util;
 
-pub use agent_client::{AgentCallError, AgentClient, AgentStatus};
+pub use agent_client::{AgentCallError, AgentClient, AgentStatus, Lane};
 pub use error::{ApiError, ErrorBody};
 pub use flows::EntryView;
 pub use headers::{csp, security_headers};

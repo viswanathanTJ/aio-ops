@@ -1,8 +1,12 @@
 //! Long-lived client for the root agent's Unix socket.
 //!
-//! One connection is kept open and shared by all callers (serialised by a
-//! mutex). It is opened lazily with a Hello exchange; any error drops it and
-//! the next call reconnects. A background task pings the agent so that
+//! Scaffold-owned and frozen (contracts §c.4): lanes use [`Lane`] and
+//! [`AgentClient::call_on`] and never edit this file.
+//!
+//! Three connections are kept, one per [`Lane`], each behind its own mutex and
+//! opened lazily with a Hello exchange, so a slow call on one lane never
+//! delays another. Any error drops that lane's connection and its next call
+//! reconnects. A background task pings the agent on `Fast` so that
 //! [`AgentClient::status`] stays fresh without traffic.
 
 use std::path::{Path, PathBuf};
@@ -67,9 +71,36 @@ pub enum AgentCallError {
     Agent(AgentError),
 }
 
+/// An independent connection to the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lane {
+    /// Short, idempotent calls and the keepalive; the only lane `status()` reflects.
+    Fast,
+    /// Slow, idempotent reads: journal, Docker logs, files.
+    Logs,
+    /// Ops that are not idempotent. Never replayed after a dropped connection.
+    Write,
+}
+
+impl Lane {
+    fn index(self) -> usize {
+        match self {
+            Self::Fast => 0,
+            Self::Logs => 1,
+            Self::Write => 2,
+        }
+    }
+}
+
+/// The lane an op really uses: a non-idempotent op always goes to `Write`.
+fn route(requested: Lane, idempotent: bool) -> Lane {
+    if idempotent { requested } else { Lane::Write }
+}
+
 struct Shared {
     socket: PathBuf,
-    conn: Mutex<Option<UnixStream>>,
+    /// One slot per lane, indexed by [`Lane::index`].
+    lanes: [Mutex<Option<UnixStream>>; 3],
     status: AtomicU8,
     next_id: AtomicU64,
 }
@@ -86,7 +117,7 @@ impl AgentClient {
     pub fn new(socket: PathBuf) -> Self {
         let shared = Arc::new(Shared {
             socket,
-            conn: Mutex::new(None),
+            lanes: [Mutex::new(None), Mutex::new(None), Mutex::new(None)],
             status: AtomicU8::new(AgentStatus::Down.to_u8()),
             next_id: AtomicU64::new(1),
         });
@@ -97,18 +128,32 @@ impl AgentClient {
             loop {
                 tick.tick().await;
                 // The result only matters for the status `call` records.
-                let _ = task.call(Op::Ping).await;
+                let _ = task.call(Lane::Fast, Op::Ping).await;
             }
         });
         Self { shared, keepalive }
     }
 
-    /// Send one operation, connecting first if needed.
+    /// Send one operation, connecting first if needed. A non-idempotent op
+    /// goes on `Write`, anything else on `Fast`.
     pub async fn call(&self, op: Op) -> Result<OpResult, AgentCallError> {
-        self.shared.call(op).await
+        self.call_on(Lane::Fast, op).await
     }
 
-    /// Outcome of the most recent attempt (call or keepalive ping).
+    /// Send one operation on `lane`. Asking for `Fast` or `Logs` with a
+    /// non-idempotent op is a programming error; it is routed to `Write`.
+    pub async fn call_on(&self, lane: Lane, op: Op) -> Result<OpResult, AgentCallError> {
+        let idempotent = op.is_idempotent();
+        let routed = route(lane, idempotent);
+        debug_assert!(
+            routed == lane,
+            "non-idempotent op {} requested on {lane:?}; it belongs on Write",
+            op.name()
+        );
+        self.shared.call(routed, op).await
+    }
+
+    /// Outcome of the most recent `Fast` attempt (call or keepalive ping).
     pub fn status(&self) -> AgentStatus {
         AgentStatus::from_u8(self.shared.status.load(Ordering::Relaxed))
     }
@@ -125,8 +170,17 @@ impl Shared {
         self.status.store(s.to_u8(), Ordering::Relaxed);
     }
 
-    async fn call(&self, op: Op) -> Result<OpResult, AgentCallError> {
-        let mut slot = self.conn.lock().await;
+    fn set_status_if(&self, track: bool, s: AgentStatus) {
+        if track {
+            self.set_status(s);
+        }
+    }
+
+    async fn call(&self, lane: Lane, op: Op) -> Result<OpResult, AgentCallError> {
+        // Only `Fast` feeds the status: a slow or failing `Logs` or `Write`
+        // call says nothing about whether the agent is reachable.
+        let track = lane == Lane::Fast;
+        let mut slot = self.lanes[lane.index()].lock().await;
         // The stream leaves the slot for the attempt, so a timeout or error
         // drops it and the next call starts from a fresh connection.
         let cached = slot.take();
@@ -138,7 +192,7 @@ impl Shared {
         .await;
         match attempt {
             Ok(Ok((stream, outcome))) => {
-                self.set_status(AgentStatus::Up);
+                self.set_status_if(track, AgentStatus::Up);
                 *slot = Some(stream);
                 match outcome {
                     Outcome::Ok(r) => Ok(r),
@@ -146,15 +200,18 @@ impl Shared {
                 }
             }
             Ok(Err(e)) => {
-                self.set_status(if matches!(e, AgentCallError::VersionMismatch) {
-                    AgentStatus::Mismatch
-                } else {
-                    AgentStatus::Down
-                });
+                self.set_status_if(
+                    track,
+                    if matches!(e, AgentCallError::VersionMismatch) {
+                        AgentStatus::Mismatch
+                    } else {
+                        AgentStatus::Down
+                    },
+                );
                 Err(e)
             }
             Err(_) => {
-                self.set_status(AgentStatus::Down);
+                self.set_status_if(track, AgentStatus::Down);
                 Err(AgentCallError::Timeout)
             }
         }
@@ -183,7 +240,11 @@ async fn exchange_with_retry(
 /// that it already ran the op and the reply was lost. Only an idempotent op is
 /// safe to send again.
 fn should_retry(op: &Op, err: &AgentCallError) -> bool {
-    matches!(err, AgentCallError::Io(_) | AgentCallError::Protocol(_)) && op.is_idempotent()
+    retry_allowed(op.is_idempotent(), err)
+}
+
+fn retry_allowed(idempotent: bool, err: &AgentCallError) -> bool {
+    matches!(err, AgentCallError::Io(_) | AgentCallError::Protocol(_)) && idempotent
 }
 
 async fn exchange(
@@ -254,6 +315,38 @@ async fn read_frame(s: &mut UnixStream) -> Result<Vec<u8>, AgentCallError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_idempotent_always_routes_to_write() {
+        for lane in [Lane::Fast, Lane::Logs, Lane::Write] {
+            assert_eq!(route(lane, false), Lane::Write);
+            assert_eq!(route(lane, true), lane);
+        }
+    }
+
+    #[test]
+    fn call_uses_fast_for_the_m0_ops() {
+        for op in [Op::Ping, Op::Version, Op::HostInfo] {
+            assert_eq!(route(Lane::Fast, op.is_idempotent()), Lane::Fast);
+        }
+    }
+
+    #[test]
+    fn lanes_have_distinct_slots() {
+        let idx = [Lane::Fast, Lane::Logs, Lane::Write].map(Lane::index);
+        assert_eq!(idx, [0, 1, 2]);
+    }
+
+    #[test]
+    fn non_idempotent_is_never_retried() {
+        let stale = AgentCallError::Io(std::io::ErrorKind::BrokenPipe.into());
+        assert!(!retry_allowed(false, &stale));
+        assert!(!retry_allowed(
+            false,
+            &AgentCallError::Protocol("eof".into())
+        ));
+        assert!(retry_allowed(true, &stale));
+    }
 
     #[test]
     fn retry_is_gated_on_idempotency() {
