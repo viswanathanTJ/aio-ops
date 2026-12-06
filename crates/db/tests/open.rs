@@ -59,11 +59,44 @@ async fn open_twice_is_idempotent() {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(applied, 1);
+    assert_eq!(applied, 2);
     let rows: i64 = sqlx::query("SELECT COUNT(*) FROM audit_log")
         .fetch_one(&second)
         .await
         .unwrap()
         .get(0);
     assert_eq!(rows, 1);
+}
+
+#[tokio::test]
+async fn migration_0002_creates_auth_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open(&dir.path().join("x.db")).await.unwrap();
+    for table in [
+        "users",
+        "passkeys",
+        "recovery_codes",
+        "enrolment_links",
+        "sessions",
+        "auth_failures",
+        "setup_state",
+        "setup_tokens",
+        "allowlist",
+        "auth_challenges",
+    ] {
+        let n: i64 =
+            sqlx::query("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?")
+                .bind(table)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+                .get(0);
+        assert_eq!(n, 1, "missing table {table}");
+    }
+    let seeded: i64 = sqlx::query("SELECT count(*) FROM setup_state")
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(seeded, 1);
 }

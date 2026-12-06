@@ -1,0 +1,30 @@
+[package]
+name = "aio-ops-auth"
+description = "Users, tokens and sign-in primitives for AIO Ops"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "aio_ops_auth"
+
+[lints]
+workspace = true
+
+[dependencies]
+aio-ops-core = { path = "../core" }
+aio-ops-db = { path = "../db" }
+base64 = "0.22"
+getrandom = "0.4.3"
+serde = { version = "1.0.229", features = ["derive"] }
+sha2 = "0.11.3"
+sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio", "macros"] }
+thiserror = "2.0.21"
+ulid = { version = "3", features = ["uuid"] }
+uuid = "1"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 OUT=$(mktemp)
 trap 'rm -f "$OUT"' EXIT
 
-FORBIDDEN='["axum","sqlx","aio-ops-server","aio-ops-db","aio-ops-audit","aio-ops-web-embed"]'
+FORBIDDEN='["axum","sqlx","aio-ops-server","aio-ops-db","aio-ops-audit","aio-ops-web-embed","aio-ops-auth","webauthn-rs"]'
 
 cargo metadata --format-version 1 --locked | jq -r --argjson forbidden "$FORBIDDEN" '
   (.packages | map({key: .id, value: .name}) | from_entries) as $name
