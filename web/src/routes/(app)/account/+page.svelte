@@ -47,7 +47,8 @@
     try {
       await action();
     } catch (e) {
-      error = e instanceof ApiFailure ? errorText(e) : t('error.network');
+      // A 401 here is a wrong current password or code (a lost session already left for sign-in).
+      error = e instanceof ApiFailure ? errorText(e, 'signin') : t('error.network');
     } finally {
       busy = false;
     }

@@ -73,7 +73,7 @@ async function failureOf(res: Response): Promise<ApiFailure> {
 
 /**
  * Paths where a 401 means "that didn't match", not "your session ended": sign-in and step-up
- * answers, the setup and enrolment flows, and the two confirmations of a new credential.
+ * answers, the setup and enrolment flows, and the confirmations of a new credential or password change.
  */
 function answersWith401(path: string): boolean {
   return (
@@ -81,6 +81,7 @@ function answersWith401(path: string): boolean {
     path.startsWith('/api/auth/') ||
     path.startsWith('/api/setup/') ||
     path.startsWith('/api/enrol/') ||
+    path === '/api/me/password' ||
     path === '/api/me/passkeys/finish' ||
     path === '/api/me/totp/confirm'
   );

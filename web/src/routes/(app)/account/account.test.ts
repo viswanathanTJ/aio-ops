@@ -7,6 +7,7 @@ vi.mock('@simplewebauthn/browser', () => ({
   startRegistration: vi.fn()
 }));
 
+import { goto } from '$app/navigation';
 import { clearSession, session } from '#lib/auth/session.svelte.ts';
 import { en } from '#lib/i18n/en.ts';
 import Page from './+page.svelte';
@@ -92,5 +93,24 @@ describe('my account', () => {
     expect(within(rows[0]).queryByRole('button')).toBeNull();
     await fireEvent.click(within(rows[1]).getByRole('button', { name: en['sessions.signOut'] }));
     await waitFor(() => expect(calls()).toContain('DELETE /api/me/sessions/s2'));
+  });
+
+  it('a wrong current password shows the mismatch copy and keeps the session', async () => {
+    fetchMock.mockImplementation(async (url, init) => {
+      const route = `${init?.method ?? 'GET'} ${String(url)}`;
+      if (route === 'GET /api/me') return json(200, { ...me([passkey('p1', 'Laptop')]), has_password: true });
+      if (route === 'GET /api/me/sessions') return json(200, sessions);
+      if (route === 'POST /api/me/password') {
+        return json(401, { error: 'unauthorized', message: "That didn't match. Try again." });
+      }
+      throw new Error(`unexpected ${route}`);
+    });
+    render(Page);
+    await fireEvent.input(await screen.findByLabelText(en['password.current']), { target: { value: 'typo' } });
+    await fireEvent.input(screen.getByLabelText(en['password.new']), { target: { value: 'a brand new passphrase' } });
+    await fireEvent.click(screen.getByRole('button', { name: en['password.change'] }));
+    expect(await screen.findByText(en['error.mismatch'])).toBeVisible();
+    expect(goto).not.toHaveBeenCalled();
+    expect(session.csrf).toBe('csrf');
   });
 });

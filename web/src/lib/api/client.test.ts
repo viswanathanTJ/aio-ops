@@ -105,7 +105,7 @@ describe('session loss', () => {
 
   it('a 401 on sign-in, setup, enrolment or credential confirmation is just a failure', async () => {
     fetchMock.mockResolvedValue(json(401, { error: 'unauthorized', message: "That didn't match." }));
-    for (const path of ['/api/auth/password', '/api/auth/sudo/finish', '/api/setup/state', '/api/enrol/info', '/api/session', '/api/me/totp/confirm', '/api/me/passkeys/finish']) {
+    for (const path of ['/api/auth/password', '/api/auth/sudo/finish', '/api/setup/state', '/api/enrol/info', '/api/session', '/api/me/totp/confirm', '/api/me/passkeys/finish', '/api/me/password']) {
       await expect(api('POST', path)).rejects.toMatchObject({ status: 401 });
     }
     expect(goto).not.toHaveBeenCalled();

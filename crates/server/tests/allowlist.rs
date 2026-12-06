@@ -441,7 +441,7 @@ async fn recovery_codes_do_not_count_as_a_usable_method() {
 }
 
 #[tokio::test]
-async fn duplicate_is_conflict_but_self_block_is_self_block() {
+async fn duplicate_range_is_conflict_not_self_block() {
     let e = env().await;
     let a = add(&e, "alice", true, true, false, false).await;
     let who = login_sudo(&e, &a).await;
