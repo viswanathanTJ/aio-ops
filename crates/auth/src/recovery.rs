@@ -61,6 +61,21 @@ pub async fn replace(
     key: &LocalKey,
     user_id: &str,
     codes: &[String],
+    now: i64,
+) -> Result<(), AuthError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    replace_in(&mut tx, key, user_id, codes, now).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// [`replace`] inside a transaction the caller owns, so the swap can commit
+/// together with other writes.
+pub async fn replace_in(
+    db: &mut SqliteConnection,
+    key: &LocalKey,
+    user_id: &str,
+    codes: &[String],
     _now: i64,
 ) -> Result<(), AuthError> {
     let hashes = codes
@@ -71,9 +86,8 @@ pub async fn replace(
                 .ok_or_else(|| AuthError::Validation("not a recovery code".to_owned()))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query!("DELETE FROM recovery_codes WHERE user_id = ?", user_id)
-        .execute(&mut *tx)
+        .execute(&mut *db)
         .await?;
     for h in hashes {
         let id = Ulid::generate().to_string();
@@ -84,10 +98,9 @@ pub async fn replace(
             user_id,
             h
         )
-        .execute(&mut *tx)
+        .execute(&mut *db)
         .await?;
     }
-    tx.commit().await?;
     Ok(())
 }
 

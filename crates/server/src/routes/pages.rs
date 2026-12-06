@@ -9,7 +9,7 @@ use axum::Router;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::get;
 use serde::Deserialize;
 
@@ -33,13 +33,19 @@ async fn setup_page(
 ) -> Response {
     let token = query.ok().and_then(|Query(q)| q.token).unwrap_or_default();
     let now = now_unix(&*state.clock);
+    // A database fault is logged and answers like a closed page (404), so the
+    // page never reveals more than a wrong token does.
     let open = match state.db.acquire().await {
-        Ok(mut c) => setup::check_token(&mut c, &token, now)
-            .await
-            .unwrap_or(false),
+        Ok(mut c) => match setup::check_token(&mut c, &token, now).await {
+            Ok(open) => open,
+            Err(e) => {
+                tracing::error!(error = %e, "cannot check the setup token");
+                false
+            }
+        },
         Err(e) => {
             tracing::error!(error = %e, "cannot get a database connection");
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            false
         }
     };
     index_response(if open {

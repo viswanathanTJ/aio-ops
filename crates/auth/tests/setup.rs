@@ -10,6 +10,29 @@ async fn db() -> (tempfile::TempDir, SqlitePool) {
     (dir, pool)
 }
 
+/// Every step done, so `complete` can succeed.
+async fn fulfil(pool: &SqlitePool) {
+    let mut c = pool.acquire().await.unwrap();
+    let owner = users::create(&mut c, "owner", "Owner", None, Role::Owner, NOW)
+        .await
+        .unwrap();
+    setup::set_owner(&mut c, &owner.id).await.unwrap();
+    setup::set_allowlist_decision(&mut c, AllowlistDecision::Skipped)
+        .await
+        .unwrap();
+    setup::mark_recovery_generated(&mut c, NOW).await.unwrap();
+    setup::ack_recovery(&mut c, NOW).await.unwrap();
+    setup::mark_kit_downloaded(&mut c, NOW).await.unwrap();
+    aio_ops_db::sqlx::query(
+        "INSERT INTO passkeys (id, user_id, credential_id, passkey, name, created_at) \
+         VALUES ('p1', ?, x'01', '{}', 'k', 1)",
+    )
+    .bind(&owner.id)
+    .execute(&mut *c)
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn token_lives_exactly_its_ttl_and_a_new_one_retires_the_old() {
     let (_d, pool) = db().await;
@@ -47,6 +70,7 @@ async fn complete_succeeds_once_and_closes_setup() {
     let mut c = pool.acquire().await.unwrap();
     assert!(!setup::is_complete(&mut c).await.unwrap());
     drop(c);
+    fulfil(&pool).await;
 
     assert!(setup::complete(&pool, &token, NOW + 1).await.unwrap());
     assert!(!setup::complete(&pool, &token, NOW + 2).await.unwrap());
@@ -136,4 +160,83 @@ async fn allowlist_storage_round_trip() {
     assert!(allowlist::remove_cidr(&mut c, other).await.unwrap());
     assert!(!allowlist::remove_cidr(&mut c, other).await.unwrap());
     assert!(allowlist::list(&mut c).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn complete_rechecks_every_step_at_commit() {
+    let (_d, pool) = db().await;
+    let token = setup::issue_token(&pool, NOW).await.unwrap();
+    let mut c = pool.acquire().await.unwrap();
+    let owner = users::create(&mut c, "owner", "Owner", None, Role::Owner, NOW)
+        .await
+        .unwrap();
+    setup::set_owner(&mut c, &owner.id).await.unwrap();
+    setup::set_allowlist_decision(&mut c, AllowlistDecision::Skipped)
+        .await
+        .unwrap();
+    setup::mark_recovery_generated(&mut c, NOW).await.unwrap();
+    setup::ack_recovery(&mut c, NOW).await.unwrap();
+    setup::mark_kit_downloaded(&mut c, NOW).await.unwrap();
+    // No passkey yet: the caller's own check is not the only guard.
+    assert!(!setup::complete(&pool, &token, NOW + 1).await.unwrap());
+
+    aio_ops_db::sqlx::query(
+        "INSERT INTO passkeys (id, user_id, credential_id, passkey, name, created_at) \
+         VALUES ('p1', ?, x'01', '{}', 'k', 1)",
+    )
+    .bind(&owner.id)
+    .execute(&mut *c)
+    .await
+    .unwrap();
+    let st = setup::state(&mut c).await.unwrap();
+    assert_eq!(setup::missing_step(&st, 1), None, "the check would pass");
+
+    // A concurrent regenerate clears ack and kit between check and commit.
+    setup::mark_recovery_generated(&mut c, NOW + 2)
+        .await
+        .unwrap();
+    assert!(!setup::complete(&pool, &token, NOW + 3).await.unwrap());
+    assert!(!setup::is_complete(&mut c).await.unwrap());
+    assert!(
+        setup::check_token(&mut c, &token, NOW + 3).await.unwrap(),
+        "token unspent"
+    );
+
+    setup::ack_recovery(&mut c, NOW + 4).await.unwrap();
+    setup::mark_kit_downloaded(&mut c, NOW + 4).await.unwrap();
+    assert!(setup::complete(&pool, &token, NOW + 5).await.unwrap());
+}
+
+#[tokio::test]
+async fn missing_step_names_the_first_gap() {
+    let mut st = aio_ops_auth::setup::SetupState {
+        completed_at: None,
+        owner_user_id: None,
+        allowlist_decision: None,
+        recovery_generated_at: None,
+        recovery_ack_at: None,
+        kit_downloaded_at: None,
+    };
+    assert_eq!(
+        setup::missing_step(&st, 0),
+        Some("Create the owner account first.")
+    );
+    st.owner_user_id = Some("u".into());
+    assert_eq!(setup::missing_step(&st, 0), Some("Add a passkey first."));
+    assert_eq!(
+        setup::missing_step(&st, 1),
+        Some("Save your recovery codes first.")
+    );
+    st.recovery_ack_at = Some(1);
+    assert_eq!(
+        setup::missing_step(&st, 1),
+        Some("Download your recovery kit first.")
+    );
+    st.kit_downloaded_at = Some(1);
+    assert_eq!(
+        setup::missing_step(&st, 1),
+        Some("Choose an IP allowlist option first.")
+    );
+    st.allowlist_decision = Some(AllowlistDecision::Skipped);
+    assert_eq!(setup::missing_step(&st, 1), None);
 }

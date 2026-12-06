@@ -172,11 +172,8 @@ pub(crate) async fn get_state(
     };
     let acknowledged = st.recovery_ack_at.is_some();
     let kit = st.kit_downloaded_at.is_some();
-    let can_finish = owner.is_some()
-        && !passkey_list.is_empty()
-        && acknowledged
-        && kit
-        && st.allowlist_decision.is_some();
+    let count = i64::try_from(passkey_list.len()).unwrap_or(i64::MAX);
+    let can_finish = setup::missing_step(&st, count).is_none();
     Ok(Json(SetupStateResponse {
         owner: owner.as_ref().map(OwnerInfo::from),
         passkeys: PasskeyView::all(&passkey_list)?,
@@ -345,12 +342,20 @@ pub(crate) async fn recovery_generate(
 ) -> Result<Json<RecoveryCodes>, ApiError> {
     let owner = require_owner(&state).await?;
     let now = now_unix(&*state.clock);
-    // Reset first: a failure after this leaves "regenerate" as the only way on,
-    // never an acknowledgement of codes nobody has seen.
-    let mut c = conn(&state).await?;
-    setup::mark_recovery_generated(&mut c, now).await?;
-    drop(c);
-    let codes = flows::recovery_new_set(&state, &owner.id).await?;
+    // The reset and the swap commit together, and only while setup is open.
+    let mut tx = state
+        .db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| internal(e, "cannot start a transaction"))?;
+    if setup::is_complete(&mut tx).await? {
+        return Err(ApiError::not_found());
+    }
+    setup::mark_recovery_generated(&mut tx, now).await?;
+    let codes = flows::recovery_new_set_in(&state, &mut tx, &owner.id).await?;
+    tx.commit()
+        .await
+        .map_err(|e| internal(e, "cannot commit the recovery codes"))?;
     record(
         &state,
         "setup.recovery_generated",
@@ -620,31 +625,25 @@ pub(crate) async fn finish(
 ) -> Result<(CookieJar, Json<SignedIn>), ApiError> {
     let mut c = conn(&state).await?;
     let st = setup::state(&mut c).await?;
-    let owner = match &st.owner_user_id {
-        Some(id) => users::by_id(&mut c, id).await?,
-        None => None,
+    let owner = current_owner(&state).await?;
+    let count = match &owner {
+        Some(u) => passkeys::count(&mut c, &u.id).await?,
+        None => 0,
     };
-    let Some(owner) = owner else {
-        return Err(incomplete("Create the owner account first."));
-    };
-    if passkeys::count(&mut c, &owner.id).await? == 0 {
-        return Err(incomplete("Add a passkey first."));
-    }
-    if st.recovery_ack_at.is_none() {
-        return Err(incomplete("Save your recovery codes first."));
-    }
-    if st.kit_downloaded_at.is_none() {
-        return Err(incomplete("Download your recovery kit first."));
-    }
-    if st.allowlist_decision.is_none() {
-        return Err(incomplete("Choose an IP allowlist option first."));
-    }
     drop(c);
+    if let Some(msg) = setup::missing_step(&st, count) {
+        return Err(incomplete(msg));
+    }
+    let owner = owner.ok_or_else(|| incomplete("Create the owner account first."))?;
     let now = now_unix(&*state.clock);
+    // `complete` re-checks every step in its own transaction; the check above
+    // only picks the message. A step undone in between loses here, as a 404.
     if !setup::complete(&state.db, &token.0, now).await? {
         return Err(ApiError::not_found());
     }
-    let (jar, signed_in) = sign_in(&state, &owner, &meta, jar, "setup").await?;
+    // Setup is closed for good once `complete` returns. The audit entry goes
+    // first so it exists even if the sign-in then fails; the owner can still
+    // sign in with the passkey they just enrolled.
     record(
         &state,
         "setup.completed",
@@ -653,5 +652,6 @@ pub(crate) async fn finish(
         serde_json::json!({ "allowlist": st.allowlist_decision.map(AllowlistDecision::as_str) }),
     )
     .await?;
+    let (jar, signed_in) = sign_in(&state, &owner, &meta, jar, "setup").await?;
     Ok((jar, Json(signed_in)))
 }

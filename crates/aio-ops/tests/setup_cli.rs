@@ -56,6 +56,17 @@ fn setup_token_prints_link_then_refuses_after_complete() {
         assert!(!setup::check_token(&mut c, &t1, now).await.unwrap());
         assert!(setup::check_token(&mut c, &t2, now).await.unwrap());
         drop(c);
+        // Setup only completes with every step done; seed them directly.
+        for sql in [
+            "INSERT INTO users (id, username, display_name, role, created_at) \
+             VALUES ('u1', 'owner', 'Owner', 'owner', 1)",
+            "INSERT INTO passkeys (id, user_id, credential_id, passkey, name, created_at) \
+             VALUES ('p1', 'u1', x'01', '{}', 'k', 1)",
+            "UPDATE setup_state SET owner_user_id = 'u1', allowlist_decision = 'skipped', \
+             recovery_generated_at = 1, recovery_ack_at = 1, kit_downloaded_at = 1",
+        ] {
+            aio_ops_db::sqlx::query(sql).execute(&db).await.unwrap();
+        }
         assert!(setup::complete(&db, &t2, now).await.unwrap());
 
         let rows: Vec<(String, String, Option<String>)> = aio_ops_db::sqlx::query_as(

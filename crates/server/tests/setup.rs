@@ -692,3 +692,45 @@ async fn body_rejections_are_json_400_validation() {
         assert_eq!(reply["error"], "validation");
     }
 }
+
+const SETUP_POSTS: [&str; 11] = [
+    "/api/setup/owner",
+    "/api/setup/passkey/start",
+    "/api/setup/passkey/finish",
+    "/api/setup/recovery/generate",
+    "/api/setup/recovery/ack",
+    "/api/setup/recovery/kit-downloaded",
+    "/api/setup/allowlist",
+    "/api/setup/password",
+    "/api/setup/totp/start",
+    "/api/setup/totp/confirm",
+    "/api/setup/finish",
+];
+
+#[tokio::test]
+async fn setup_posts_without_token_are_the_unknown_route_404() {
+    let e = env().await;
+    let unknown = send(
+        &e.app,
+        req(Method::POST, "/api/nope", None, Some(&json!({}))),
+    )
+    .await;
+    assert_eq!(unknown.0, StatusCode::NOT_FOUND);
+    for path in SETUP_POSTS {
+        let (status, _, body) = send(&e.app, req(Method::POST, path, None, Some(&json!({})))).await;
+        assert_eq!((status, &body), (unknown.0, &unknown.2), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn setup_posts_after_completion_are_the_unknown_route_404() {
+    let mut e = env().await;
+    ready(&mut e).await;
+    let (status, _, _) = finish(&e).await;
+    assert_eq!(status, StatusCode::OK);
+    let unknown = get(&e.app, "/api/nope").await;
+    for path in SETUP_POSTS {
+        let (status, _, body) = post(&e, path, json!({})).await;
+        assert_eq!((status, &body), (unknown.0, &unknown.2), "{path}");
+    }
+}

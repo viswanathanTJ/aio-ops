@@ -59,6 +59,25 @@ pub struct SetupState {
     pub kit_downloaded_at: Option<i64>,
 }
 
+/// The first thing still missing before setup can finish, as the message the
+/// person sees. The one definition behind `can_finish` and the finish error.
+#[must_use]
+pub fn missing_step(st: &SetupState, passkeys: i64) -> Option<&'static str> {
+    if st.owner_user_id.is_none() {
+        Some("Create the owner account first.")
+    } else if passkeys == 0 {
+        Some("Add a passkey first.")
+    } else if st.recovery_ack_at.is_none() {
+        Some("Save your recovery codes first.")
+    } else if st.kit_downloaded_at.is_none() {
+        Some("Download your recovery kit first.")
+    } else if st.allowlist_decision.is_none() {
+        Some("Choose an IP allowlist option first.")
+    } else {
+        None
+    }
+}
+
 /// The link a person opens: `public_url` + `/setup?token=…`.
 #[must_use]
 pub fn link(public_url: &Url, token: &str) -> Url {
@@ -211,6 +230,11 @@ pub async fn set_allowlist_decision(
 /// Spends `token` and stamps `completed_at`, in one IMMEDIATE transaction.
 /// `true` for exactly one caller: the token must be unused and unexpired and
 /// setup still open, so a second finisher (or a replay) gets `false`.
+///
+/// The stamping UPDATE also requires every step (owner, a passkey, recovery
+/// ack and kit, allowlist decision) at commit time, so a step undone by a
+/// concurrent request after the caller's own check makes this `false` and
+/// leaves the token unspent and setup open.
 pub async fn complete(pool: &SqlitePool, token: &str, now: i64) -> Result<bool, AuthError> {
     let hash = hash_token(token);
     let hash = hash.as_slice();
@@ -226,7 +250,11 @@ pub async fn complete(pool: &SqlitePool, token: &str, now: i64) -> Result<bool, 
     .await?
     .rows_affected();
     let stamped = sqlx::query!(
-        "UPDATE setup_state SET completed_at = ? WHERE id = 1 AND completed_at IS NULL",
+        "UPDATE setup_state SET completed_at = ? \
+         WHERE id = 1 AND completed_at IS NULL \
+           AND owner_user_id IS NOT NULL AND recovery_ack_at IS NOT NULL \
+           AND kit_downloaded_at IS NOT NULL AND allowlist_decision IS NOT NULL \
+           AND EXISTS (SELECT 1 FROM passkeys WHERE user_id = setup_state.owner_user_id)",
         now
     )
     .execute(&mut *tx)
