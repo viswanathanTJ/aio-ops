@@ -2,8 +2,10 @@ import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
 import { en } from '../../web/src/lib/i18n/en.ts';
 import { confirmSudo, ensureOwner, openAccount, signIn, signOut } from '../fixtures/owner.ts';
+import { createInvite, displayNameOf } from '../fixtures/invite.ts';
 import { collectCspViolations, expect, expectNoThirdPartyRequests, test } from '../fixtures/server.ts';
-import type { CspViolation } from '../fixtures/helpers.ts';
+import { templateRegex, type CspViolation } from '../fixtures/helpers.ts';
+import { tamperAuditRow } from '../fixtures/tamper.ts';
 import { totp } from '../fixtures/totp.ts';
 import { addAuthenticator } from '../fixtures/webauthn.ts';
 
@@ -12,6 +14,25 @@ import { addAuthenticator } from '../fixtures/webauthn.ts';
 test.use({ isolated: true });
 
 const TAGS = ['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'];
+
+// The one accepted exception, documented in shell.spec.ts: SvelteKit's route announcer carries an
+// inline style (it fires on every full page load). Chromium reports it against the document and
+// names only the app's script chunk, so these report shapes cannot prove who set the style. The
+// proof is `csp.unexpectedInlineStyles()`: a MutationObserver sees every element that gets a
+// `style` attribute and lets through only #svelte-announcer and elements a script marks
+// `data-cssom-style` (CSSOM positioning, which CSP does not govern).
+const isAnnouncerStyleBlock = (v: CspViolation) =>
+  v.source === 'event'
+    ? v.violatedDirective === 'style-src-attr' && v.blockedURI === 'inline' && v.sourceFile.includes('/_app/immutable/')
+    : /^Applying inline style violates/.test(v.sample);
+
+type Csp = Awaited<ReturnType<typeof collectCspViolations>>;
+
+/** Asserts no CSP violation (bar the announcer's) and no inline style (bar the two exemptions). */
+function expectCleanCsp(csp: Csp, label: string) {
+  expect(csp.all().filter((v) => !isAnnouncerStyleBlock(v)), `CSP violations on ${label}`).toEqual([]);
+  expect(csp.unexpectedInlineStyles(), `inline styles on ${label} other than the route announcer`).toEqual([]);
+}
 
 /** Fails the test at the end with every serious or critical axe violation found, per page. */
 function scanner(page: Page) {
@@ -111,7 +132,7 @@ for (const scheme of ['light', 'dark'] as const) {
     expect(link, reset.stdout + reset.stderr).toBeTruthy();
     const enrolAuth = await addAuthenticator(page);
     await page.goto(link!);
-    await expect(heading(`Register a new passkey for ${owner.username}`)).toBeVisible();
+    await expect(heading(en['enrol.heading'].replace('{username}', owner.username))).toBeVisible();
     await axe.scan('/enrol');
     await page.getByRole('button', { name: en['enrol.create'] }).click();
     await page.getByRole('button', { name: en['enrol.finish'] }).click();
@@ -133,22 +154,113 @@ for (const scheme of ['light', 'dark'] as const) {
     });
     try {
       const blocked = await outsider.newPage();
+      const blockedCsp = await collectCspViolations(blocked);
       await blocked.goto('/');
       await expect(blocked.getByRole('heading', { name: en['error.ipBlocked'] })).toBeVisible();
       const blockedAxe = scanner(blocked);
       await blockedAxe.scan('blocked page');
       blockedAxe.check();
+      expectCleanCsp(blockedCsp, 'the blocked page');
     } finally {
       await outsider.close();
     }
 
     axe.check();
-    // The one accepted exception, documented in shell.spec.ts: SvelteKit's route announcer carries
-    // an inline style (it fires on every full page load). Anything else is a violation.
-    const isAnnouncerStyleBlock = (v: CspViolation) =>
-      v.source === 'event'
-        ? v.violatedDirective.startsWith('style-src') && v.blockedURI === 'inline'
-        : /^Applying inline style violates/.test(v.sample);
-    expect(csp.all().filter((v) => !isAnnouncerStyleBlock(v)), 'CSP violations').toEqual([]);
+    expectCleanCsp(csp, 'the main pages');
+  });
+}
+
+for (const scheme of ['light', 'dark'] as const) {
+  test(`users and invite screens are accessible (${scheme})`, async ({ page, server, browser }) => {
+    test.setTimeout(120_000);
+    await page.emulateMedia({ colorScheme: scheme });
+    expectNoThirdPartyRequests(page);
+    const csp = await collectCspViolations(page);
+    const axe = scanner(page);
+    await signIn(page, await ensureOwner(page, server));
+
+    // Users, then the invite dialog before and after the link exists.
+    await page.getByRole('navigation', { name: en['nav.label'] }).getByRole('link', { name: en['nav.users'] }).click();
+    await expect(page.getByRole('heading', { name: new RegExp(`^${en['users.members.title']}`) })).toBeVisible();
+    await axe.scan('/users');
+    await page.getByRole('button', { name: en['invite.open'] }).click();
+    await expect(page.getByRole('dialog', { name: en['invite.title'] })).toBeVisible();
+    await axe.scan('/users (invite dialog)');
+    await page.keyboard.press('Escape');
+    const link = await createInvite(page, 'operator');
+    await axe.scan('/users (with an open invite)');
+
+    // The invite page, in each state, as the invitee in a browser of their own.
+    const guest = await browser.newContext({ baseURL: server.url, colorScheme: scheme });
+    try {
+      const guestPage = await guest.newPage();
+      await addAuthenticator(guestPage);
+      const invite = scanner(guestPage);
+      const inviteCsp = await collectCspViolations(guestPage);
+      await guestPage.goto(link);
+      await expect(guestPage.getByLabel(en['invite.accept.username'])).toBeVisible();
+      await invite.scan('/invite (profile)');
+      await guestPage.getByLabel(en['invite.accept.username']).fill('olive');
+      await guestPage.getByLabel(en['invite.accept.name']).fill(displayNameOf('olive'));
+      await guestPage.getByRole('button', { name: en['invite.accept.continue'], exact: true }).click();
+      await expect(guestPage.getByRole('heading', { name: en['invite.accept.method.title'] })).toBeVisible();
+      await invite.scan('/invite (method)');
+
+      // The owner's Users screen now lists the pending invitee: open their actions menu, which is
+      // drawn in the top layer, and close it with Escape.
+      const menuName = en['users.menu.open'].replace('{name}', displayNameOf('olive'));
+      await page.goto('/users');
+      const trigger = page.getByRole('button', { name: menuName });
+      await trigger.click();
+      const actions = page.getByRole('group', { name: menuName });
+      await expect(actions.getByRole('button', { name: en['users.action.remove'] })).toBeVisible();
+      await axe.scan('/users (actions menu)');
+      await page.keyboard.press('Escape');
+      await expect(actions).toBeHidden();
+      await expect(trigger).toBeFocused();
+      await guestPage.getByRole('button', { name: en['invite.accept.password'], exact: true }).click();
+      await expect(guestPage.getByLabel(en['invite.accept.password.label'])).toBeVisible();
+      await invite.scan('/invite (password)');
+      await guestPage.getByRole('button', { name: en['invite.accept.back'], exact: true }).click();
+      await guestPage.getByRole('button', { name: en['invite.accept.passkey'], exact: true }).click();
+      await expect(guestPage.getByText(en['invite.accept.passkeyAdded'])).toBeVisible();
+      await guestPage.getByRole('button', { name: en['invite.accept.finish'], exact: true }).click();
+      await expect(guestPage.getByRole('heading', { name: en['invite.accept.codes.title'] })).toBeVisible();
+      await invite.scan('/invite (recovery codes)');
+      invite.check();
+      expectCleanCsp(inviteCsp, 'the invite page');
+    } finally {
+      await guest.close();
+    }
+    axe.check();
+    expectCleanCsp(csp, 'the main pages');
+  });
+}
+
+for (const scheme of ['light', 'dark'] as const) {
+  test(`audit screen is accessible (${scheme})`, async ({ page, server }) => {
+    test.setTimeout(120_000);
+    await page.emulateMedia({ colorScheme: scheme });
+    const axe = scanner(page);
+    const csp = await collectCspViolations(page);
+    await signIn(page, await ensureOwner(page, server));
+
+    // The list with a row expanded.
+    await page.getByRole('navigation', { name: en['nav.label'] }).getByRole('link', { name: en['nav.audit'] }).click();
+    const table = page.getByRole('table', { name: en['audit.list'] });
+    await expect(table).toBeVisible();
+    await table.getByRole('button', { name: templateRegex(en['audit.row.show']) }).first().click();
+    await expect(table.getByText(en['audit.row.hash'])).toBeVisible();
+    await axe.scan('/audit (row expanded)');
+
+    // The banner for a log that was edited behind the server's back.
+    const res = await page.request.get('/api/audit?limit=200');
+    const { entries } = (await res.json()) as { entries: Array<{ seq: number }> };
+    tamperAuditRow(server.dataDir, entries[Math.floor(entries.length / 2)].seq);
+    await page.reload();
+    await expect(page.getByRole('alert')).toBeVisible();
+    await axe.scan('/audit (chain broken)');
+    axe.check();
+    expectCleanCsp(csp, 'the audit page');
   });
 }

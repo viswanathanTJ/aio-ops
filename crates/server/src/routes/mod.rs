@@ -1,16 +1,20 @@
 pub(crate) mod allowlist;
+pub(crate) mod audit;
 pub(crate) mod auth;
 pub(crate) mod enrol;
 pub(crate) mod health;
 pub(crate) mod host;
+pub(crate) mod invite;
 pub(crate) mod me;
 pub(crate) mod pages;
 pub(crate) mod session;
 pub(crate) mod settings;
 pub(crate) mod setup;
 pub(crate) mod sudo;
+pub(crate) mod users;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::middleware::from_fn_with_state;
 use axum::routing::{any, delete, get, patch, post};
 
@@ -19,6 +23,9 @@ use crate::{ApiError, AppState, security_headers};
 
 pub(crate) use health::HealthResponse;
 pub(crate) use host::HostInfoResponse;
+
+/// The largest request body any route reads (2 MiB). Larger is 413.
+pub(crate) const BODY_LIMIT: usize = 2 * 1024 * 1024;
 
 async fn not_found() -> ApiError {
     ApiError::not_found()
@@ -70,6 +77,23 @@ pub fn api_routes(state: AppState) -> Router {
             "/api/settings/auth",
             get(settings::get_auth).put(settings::put_auth),
         )
+        .route("/api/users", get(users::list_users))
+        .route(
+            "/api/users/{id}",
+            patch(users::patch_user).delete(users::delete_user),
+        )
+        .route(
+            "/api/users/{id}/sessions",
+            get(users::list_user_sessions).delete(users::revoke_user_sessions),
+        )
+        .route(
+            "/api/invites",
+            get(users::list_invites).post(users::create_invite),
+        )
+        .route("/api/invites/{id}", delete(users::revoke_invite))
+        .route("/api/audit", get(audit::list_audit))
+        .route("/api/audit/verify", get(audit::verify_audit))
+        .route("/api/audit/export", get(audit::export_audit))
         .route("/api/enrol/info", get(enrol::enrol_info))
         .route("/api/enrol/passkey/start", post(enrol::enrol_passkey_start))
         .route(
@@ -77,6 +101,23 @@ pub fn api_routes(state: AppState) -> Router {
             post(enrol::enrol_passkey_finish),
         )
         .route("/api/enrol/finish", post(enrol::enrol_finish))
+        .route("/api/invite/info", get(invite::invite_info))
+        .route("/api/invite/claim", post(invite::invite_claim))
+        .route(
+            "/api/invite/passkey/start",
+            post(invite::invite_passkey_start),
+        )
+        .route(
+            "/api/invite/passkey/finish",
+            post(invite::invite_passkey_finish),
+        )
+        .route("/api/invite/password", post(invite::invite_set_password))
+        .route("/api/invite/totp/start", post(invite::invite_totp_start))
+        .route(
+            "/api/invite/totp/confirm",
+            post(invite::invite_totp_confirm),
+        )
+        .route("/api/invite/finish", post(invite::invite_finish))
         .route("/api/setup/state", get(setup::get_state))
         .route("/api/setup/owner", post(setup::owner))
         .route("/api/setup/passkey/start", post(setup::passkey_start))
@@ -101,6 +142,7 @@ pub fn api_routes(state: AppState) -> Router {
     #[cfg(feature = "e2e-test-hooks")]
     let router = router.merge(crate::test_hooks::routes());
     router
+        .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .with_state(state.clone())
         .merge(pages::page_routes(state))
 }

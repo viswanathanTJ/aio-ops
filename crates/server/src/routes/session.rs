@@ -3,6 +3,7 @@
 use aio_ops_audit::AuditResult;
 use aio_ops_auth::token::now_unix;
 use aio_ops_auth::{User, csrf, passkeys, recovery, second_factor, sessions};
+use aio_ops_db::sqlx::SqliteConnection;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -12,8 +13,8 @@ use utoipa::ToSchema;
 
 use crate::audit_ctx;
 use crate::cookies;
-use crate::extract::{AuthSession, ReqMeta, live_session};
-use crate::util::{internal, rfc3339};
+use crate::extract::{AuthSession, ReqMeta};
+use crate::util::{audit_in, commit, immediate, internal, rfc3339};
 use crate::{ApiError, AppState, ErrorBody};
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -56,49 +57,44 @@ pub struct SessionInfo {
     pub has_password: bool,
 }
 
-/// Ends any session in `jar`, starts a fresh one for `user` and sets its
-/// cookie. Called by every successful sign-in route after its checks.
-pub(crate) async fn sign_in(
+/// Sign-in on the caller's write transaction: ends the session in `jar`,
+/// starts a fresh one for `user`, forgives the user's lockout and writes
+/// `auth.signin`. Returns the new session token and the answer; the caller
+/// commits, then builds the cookie, so a failure anywhere leaves no session.
+pub(crate) async fn sign_in_in(
     state: &AppState,
+    db: &mut SqliteConnection,
     user: &User,
     meta: &ReqMeta,
-    jar: CookieJar,
+    jar: &CookieJar,
     method: &str,
-) -> Result<(CookieJar, SignedIn), ApiError> {
+) -> Result<(String, SignedIn), ApiError> {
     let now = now_unix(&*state.clock);
-    let old = live_session(state, &jar).await?;
-    let mut tx = state
-        .db
-        .begin()
-        .await
-        .map_err(|e| internal(e, "cannot start sign-in transaction"))?;
-    if let Some((_, old)) = old {
-        sessions::revoke(&mut tx, &old.id, now).await?;
+    if let Some(token) = jar
+        .get(cookies::SESSION_COOKIE)
+        .map(|c| c.value().to_owned())
+        && let Some(old) = sessions::lookup(db, &token, now).await?
+    {
+        sessions::revoke(db, &old.id, now).await?;
     }
     let ip = meta.ip.to_string();
-    let (token, session) = sessions::create(
-        &mut tx,
-        &user.id,
-        Some(&ip),
-        meta.user_agent.as_deref(),
-        now,
-    )
-    .await?;
-    second_factor::clear_user_lock(&mut tx, &user.username).await?;
-    let recovery_codes_left = recovery::remaining(&mut tx, &user.id).await?;
-    tx.commit()
-        .await
-        .map_err(|e| internal(e, "cannot commit sign-in"))?;
+    let (token, session) =
+        sessions::create(db, &user.id, Some(&ip), meta.user_agent.as_deref(), now).await?;
+    second_factor::clear_user_lock(db, &user.username).await?;
+    let recovery_codes_left = recovery::remaining(db, &user.id).await?;
     state
         .audit
-        .append(audit_ctx::entry(
-            "auth.signin",
-            Some(user),
-            meta,
-            None,
-            serde_json::json!({ "method": method }),
-            AuditResult::Ok,
-        ))
+        .append_in(
+            db,
+            audit_ctx::entry(
+                "auth.signin",
+                Some(user),
+                meta,
+                None,
+                serde_json::json!({ "method": method }),
+                AuditResult::Ok,
+            ),
+        )
         .await
         .map_err(|e| internal(e, "cannot write the sign-in audit entry"))?;
     let signed_in = SignedIn {
@@ -106,6 +102,22 @@ pub(crate) async fn sign_in(
         csrf_token: csrf::token(&state.key, &session.id),
         recovery_codes_left,
     };
+    Ok((token, signed_in))
+}
+
+/// Ends any session in `jar`, starts a fresh one for `user` and sets its
+/// cookie, all in one transaction. Called by every successful sign-in route
+/// after its checks.
+pub(crate) async fn sign_in(
+    state: &AppState,
+    user: &User,
+    meta: &ReqMeta,
+    jar: CookieJar,
+    method: &str,
+) -> Result<(CookieJar, SignedIn), ApiError> {
+    let mut tx = immediate(state).await?;
+    let (token, signed_in) = sign_in_in(state, &mut tx, user, meta, &jar, method).await?;
+    commit(tx).await?;
     Ok((jar.add(cookies::session_cookie(&token)), signed_in))
 }
 
@@ -164,25 +176,22 @@ pub(crate) async fn logout(
     jar: CookieJar,
 ) -> Result<(CookieJar, StatusCode), ApiError> {
     let now = now_unix(&*state.clock);
-    let mut c = state
-        .db
-        .acquire()
-        .await
-        .map_err(|e| internal(e, "cannot get a database connection"))?;
-    sessions::revoke(&mut c, &auth.session.id, now).await?;
-    drop(c);
-    state
-        .audit
-        .append(audit_ctx::entry(
+    let mut tx = immediate(&state).await?;
+    sessions::revoke(&mut tx, &auth.session.id, now).await?;
+    audit_in(
+        &state,
+        &mut tx,
+        audit_ctx::entry(
             "auth.signout",
             Some(&auth.user),
             &meta,
             None,
             serde_json::json!({}),
             AuditResult::Ok,
-        ))
-        .await
-        .map_err(|e| internal(e, "cannot write the sign-out audit entry"))?;
+        ),
+    )
+    .await?;
+    commit(tx).await?;
     Ok((jar.add(cookies::removal()), StatusCode::NO_CONTENT))
 }
 

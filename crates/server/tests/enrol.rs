@@ -318,17 +318,145 @@ async fn enrol_passkey_is_audited_when_added_not_only_at_finish() {
     let (_, _, reply) = enrol_passkey(&e, &link.token, "Laptop").await;
     assert_eq!(reply.0, StatusCode::OK, "{}", reply.2);
     // Finish was never pressed, yet the new credential has a row.
-    let (action, actor): (String, Option<String>) = aio_ops_db::sqlx::query_as(
-        "SELECT action, actor_id FROM audit_log WHERE action = 'user.passkey_enrolled'",
-    )
-    .fetch_one(&e.st.db)
-    .await
-    .unwrap();
+    let (action, kind, actor, target): (String, String, Option<String>, Option<String>) =
+        aio_ops_db::sqlx::query_as(
+            "SELECT action, actor_kind, actor_id, target FROM audit_log \
+             WHERE action = 'user.passkey_enrolled'",
+        )
+        .fetch_one(&e.st.db)
+        .await
+        .unwrap();
     assert_eq!(action, "user.passkey_enrolled");
-    assert_eq!(actor.as_deref(), Some(link.user_id.as_str()));
+    // C18: anonymous, with the user as the target.
+    assert_eq!((kind.as_str(), actor), ("anonymous", None));
+    assert_eq!(target.as_deref(), Some(link.user_id.as_str()));
     assert!(
         !e.audit_actions()
             .await
             .contains(&"user.passkeys_reenrolled".to_owned())
     );
+}
+
+#[tokio::test]
+async fn enrol_finish_audit_failure_keeps_link_usable() {
+    let e = acct::env().await;
+    let (link, _) = reset(&e).await;
+    let (_, _, reply) = enrol_passkey(&e, &link.token, "Laptop").await;
+    assert_eq!(reply.0, StatusCode::OK, "{}", reply.2);
+
+    common::block_audit(&e.st.db).await;
+    let (status, _, body) = finish(&e, &link.token).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    common::unblock_audit(&e.st.db).await;
+
+    assert_eq!(page(&e, &link.token).await, StatusCode::OK);
+    let mut c = e.st.db.acquire().await.unwrap();
+    assert_eq!(
+        aio_ops_auth::recovery::remaining(&mut c, &link.user_id)
+            .await
+            .unwrap(),
+        0
+    );
+    drop(c);
+    assert_eq!(finish(&e, &link.token).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn enrol_passkey_audit_failure_stores_nothing_and_burns_the_challenge() {
+    let e = acct::env().await;
+    let (link, _) = reset(&e).await;
+    let (status, _, start) = send(
+        &e.app,
+        with_token(
+            Method::POST,
+            "/api/enrol/passkey/start",
+            &link.token,
+            Some(&json!({})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{start}");
+    let ccr = serde_json::from_value(start["options"].clone()).unwrap();
+    let cred = SoftPasskey::new(true)
+        .do_registration(e.st.config.public_url.clone(), ccr)
+        .unwrap();
+    let body = json!({"challenge_id": start["challenge_id"], "credential": cred});
+    let finish_passkey = |body: Value| {
+        let app = e.app.clone();
+        let token = link.token.clone();
+        async move {
+            send(
+                &app,
+                with_token(
+                    Method::POST,
+                    "/api/enrol/passkey/finish",
+                    &token,
+                    Some(&body),
+                ),
+            )
+            .await
+        }
+    };
+
+    common::block_audit(&e.st.db).await;
+    assert_eq!(
+        finish_passkey(body.clone()).await.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    common::unblock_audit(&e.st.db).await;
+    assert_eq!(info(&e, &link.token).await.2["passkeys"], json!([]));
+    // The challenge was consumed before the rollback and stays consumed.
+    assert_eq!(finish_passkey(body).await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn enrol_audit_is_anonymous_with_target() {
+    let e = acct::env().await;
+    let (link, _) = reset(&e).await;
+    enrol_passkey(&e, &link.token, "Laptop").await;
+    assert_eq!(finish(&e, &link.token).await.0, StatusCode::OK);
+    for action in ["user.passkey_enrolled", "user.passkeys_reenrolled"] {
+        let (kind, actor, target, summary): (String, Option<String>, Option<String>, String) =
+            aio_ops_db::sqlx::query_as(
+                "SELECT actor_kind, actor_id, target, summary FROM audit_log WHERE action = ?",
+            )
+            .bind(action)
+            .fetch_one(&e.st.db)
+            .await
+            .unwrap();
+        assert_eq!(kind, "anonymous", "{action}");
+        assert_eq!(actor, None, "{action}");
+        let summary: Value = serde_json::from_str(&summary).unwrap();
+        assert_eq!(summary["via"], "enrolment_link", "{action}");
+        assert_eq!(target.as_deref(), Some(link.user_id.as_str()), "{action}");
+    }
+}
+
+#[tokio::test]
+async fn concurrent_enrol_finish_one_wins() {
+    let e = acct::env().await;
+    let (link, _) = reset(&e).await;
+    let (_, _, reply) = enrol_passkey(&e, &link.token, "Laptop").await;
+    assert_eq!(reply.0, StatusCode::OK, "{}", reply.2);
+    let (a, b) = tokio::join!(finish(&e, &link.token), finish(&e, &link.token));
+    let ok = [&a, &b].iter().filter(|r| r.0 == StatusCode::OK).count();
+    assert_eq!(ok, 1, "{a:?} {b:?}");
+    let loser = if a.0 == StatusCode::OK { &b } else { &a };
+    assert_eq!(loser.0, StatusCode::NOT_FOUND, "{loser:?}");
+    // One finisher got one set of ten codes, and one audit row.
+    let mut c = e.st.db.acquire().await.unwrap();
+    assert_eq!(
+        aio_ops_auth::recovery::remaining(&mut c, &link.user_id)
+            .await
+            .unwrap(),
+        10
+    );
+    drop(c);
+    let rows = e
+        .audit_actions()
+        .await
+        .iter()
+        .filter(|a| *a == "user.passkeys_reenrolled")
+        .count();
+    assert_eq!(rows, 1);
 }

@@ -88,6 +88,21 @@ describe('SudoDialog', () => {
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(en['error.mismatch']));
   });
 
+  it('open twice settles the first request', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(200, { method: 'password_totp' }))
+      .mockResolvedValueOnce(json(200, { csrf_token: 'c4', sudo_until: '2030-01-01T00:00:00Z' }));
+    render(SudoDialog);
+    const first = requestSudo();
+    const second = requestSudo();
+    await fireEvent.input(await screen.findByLabelText(en['signin.password']), { target: { value: 'pw' } });
+    await fireEvent.input(screen.getByLabelText(en['signin.totp.code']), { target: { value: '123456' } });
+    await fireEvent.click(screen.getByRole('button', { name: en['sudo.confirm'] }));
+    // Both callers are answered by the one dialog; neither is left pending.
+    await Promise.all([first, second]);
+    expect(calls()).toEqual(['POST /api/auth/sudo/start', 'POST /api/auth/sudo/finish']);
+  });
+
   it('rejects a pending request when the dialog unmounts', async () => {
     fetchMock.mockReturnValue(new Promise(() => {}));
     const { unmount } = render(SudoDialog);

@@ -2,6 +2,7 @@
 //! setup link, and later enrolment and hook pages. They answer with the SPA
 //! shell, with a status that depends on the link's token.
 
+use aio_ops_auth::invites::{self, Lookup};
 use aio_ops_auth::token::now_unix;
 use aio_ops_auth::{enrol, setup};
 use aio_ops_web_embed::index_response;
@@ -24,6 +25,7 @@ pub(crate) fn page_routes(state: AppState) -> Router {
     Router::new()
         .route("/setup", get(setup_page))
         .route("/enrol", get(enrol_page))
+        .route("/invite", get(invite_page))
         // Inbound hooks arrive in a later milestone; until then every hook URL is unknown.
         .route("/hooks/{*rest}", any(super::not_found))
         .with_state(state)
@@ -79,6 +81,34 @@ async fn enrol_page(
         }
     };
     index_response(if open {
+        StatusCode::OK
+    } else {
+        StatusCode::NOT_FOUND
+    })
+}
+
+/// 200 for a live or expired invite `?token=` (the page shows which), otherwise
+/// the same shell with 404 (C2).
+async fn invite_page(
+    State(state): State<AppState>,
+    query: Result<Query<TokenQuery>, QueryRejection>,
+) -> Response {
+    let token = query.ok().and_then(|Query(q)| q.token).unwrap_or_default();
+    let now = now_unix(&*state.clock);
+    let known = match state.db.acquire().await {
+        Ok(mut c) => match invites::lookup(&mut c, &token, now).await {
+            Ok(found) => !matches!(found, Lookup::Unknown),
+            Err(e) => {
+                tracing::error!(error = %e, "cannot check the invite token");
+                false
+            }
+        },
+        Err(e) => {
+            tracing::error!(error = %e, "cannot get a database connection");
+            false
+        }
+    };
+    index_response(if known {
         StatusCode::OK
     } else {
         StatusCode::NOT_FOUND

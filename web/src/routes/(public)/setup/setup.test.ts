@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('@simplewebauthn/browser', () => ({
@@ -7,6 +7,7 @@ vi.mock('@simplewebauthn/browser', () => ({
   startRegistration: vi.fn()
 }));
 
+import { goto } from '$app/navigation';
 import { clearSession } from '#lib/auth/session.svelte.ts';
 import { en } from '#lib/i18n/en.ts';
 import Page from './+page.svelte';
@@ -35,6 +36,9 @@ function json(status: number, body: unknown): Response {
 const fetchMock = vi.fn<typeof fetch>();
 const calls = () => fetchMock.mock.calls.map(([url, init]) => `${init?.method ?? 'GET'} ${String(url)}`);
 
+/** The `x-setup-token` header of every call so far (asserted in the tests, never inside the mock). */
+const tokens = () => fetchMock.mock.calls.map(([, init]) => (init?.headers as Record<string, string>)['x-setup-token']);
+
 /** Answers the setup API from `state`, which the test may change between calls. */
 function serve(
   state: Record<string, unknown>,
@@ -43,8 +47,6 @@ function serve(
 ) {
   fetchMock.mockImplementation(async (url, init) => {
     const route = `${init?.method ?? 'GET'} ${String(url)}`;
-    const headers = init?.headers as Record<string, string>;
-    expect(headers['x-setup-token']).toBe('tok');
     const answer = custom(route, init);
     if (answer) return answer;
     if (route === 'GET /api/setup/state') return json(200, state);
@@ -60,6 +62,11 @@ describe('setup wizard', () => {
     sessionStorage.clear();
     sessionStorage.setItem('aio.setupToken', 'tok');
     clearSession();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    history.replaceState(null, '', '/');
   });
 
   it('finish disabled until can_finish', async () => {
@@ -127,13 +134,10 @@ describe('setup wizard', () => {
   it('keeps the token out of the address bar', async () => {
     sessionStorage.clear();
     history.replaceState(null, '', '/setup?token=from-link');
-    serve({ ...base, owner: null, passkeys: [] });
-    fetchMock.mockImplementation(async (_url, init) => {
-      expect((init?.headers as Record<string, string>)['x-setup-token']).toBe('from-link');
-      return json(200, { ...base, owner: null, passkeys: [] });
-    });
+    fetchMock.mockImplementation(async () => json(200, { ...base, owner: null, passkeys: [] }));
     render(Page);
     await screen.findByRole('heading', { name: en['setup.owner.title'] });
+    expect(new Set(tokens())).toEqual(new Set(['from-link']));
     expect(location.search).toBe('');
     expect(sessionStorage.getItem('aio.setupToken')).toBe('from-link');
   });
@@ -183,6 +187,77 @@ describe('setup wizard', () => {
     expect(posted[1]).toEqual({ decision: 'ranges', ranges: ['198.51.100.0/24'], confirm_self_block: true });
     // The wizard moved on to the password step.
     expect(await screen.findByRole('heading', { name: en['setup.password.title'] })).toBeVisible();
+  });
+
+  it('shows the 409 wording once', async () => {
+    const state = { ...base, recovery_generated: true, recovery_acknowledged: true, kit_downloaded: true };
+    serve(state, [], (route) =>
+      route === 'POST /api/setup/allowlist'
+        ? json(409, { error: 'self_block', message: "Those ranges don't include your address." })
+        : undefined
+    );
+    render(Page);
+    await fireEvent.click(await screen.findByLabelText(en['setup.allowlist.ranges']));
+    await fireEvent.input(screen.getByLabelText(en['setup.allowlist.rangesLabel']), { target: { value: '198.51.100.0/24' } });
+    await fireEvent.click(screen.getByRole('button', { name: en['setup.allowlist.save'] }));
+    await screen.findByRole('button', { name: en['typed.confirm'] });
+    expect(screen.getAllByText(/Those ranges don't include your address/)).toHaveLength(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('only token 404s switch to not-found', async () => {
+    serve({ ...base, owner: null, passkeys: [] }, [], (route) =>
+      route === 'POST /api/setup/owner' ? json(404, { error: 'not_found', message: 'Not found.' }) : undefined
+    );
+    render(Page);
+    await fireEvent.input(await screen.findByLabelText(en['setup.owner.username']), { target: { value: 'owner' } });
+    await fireEvent.input(screen.getByLabelText(en['setup.owner.name']), { target: { value: 'Owner' } });
+    await fireEvent.click(screen.getByRole('button', { name: en['setup.owner.save'] }));
+    // The token still works (the state call answers), so this 404 is an ordinary failure.
+    expect(await screen.findByRole('alert')).toHaveTextContent(en['error.internal']);
+    expect(screen.queryByRole('heading', { name: en['error.notFound.title'] })).toBeNull();
+    expect(screen.getByRole('heading', { name: en['setup.owner.title'] })).toBeVisible();
+  });
+
+  it('a 404 that comes with a dead token shows not-found', async () => {
+    let tokenDead = false;
+    serve({ ...base, owner: null, passkeys: [] }, [], (route) => {
+      if (route === 'POST /api/setup/owner') {
+        tokenDead = true;
+        return json(404, { error: 'not_found', message: 'Not found.' });
+      }
+      return tokenDead ? json(404, { error: 'not_found', message: 'Not found.' }) : undefined;
+    });
+    render(Page);
+    await fireEvent.input(await screen.findByLabelText(en['setup.owner.username']), { target: { value: 'owner' } });
+    await fireEvent.input(screen.getByLabelText(en['setup.owner.name']), { target: { value: 'Owner' } });
+    await fireEvent.click(screen.getByRole('button', { name: en['setup.owner.save'] }));
+    expect(await screen.findByRole('heading', { name: en['error.notFound.title'] })).toBeVisible();
+  });
+
+  it('finish redirect timer is cleared on unmount', async () => {
+    const state = {
+      ...base,
+      recovery_generated: true,
+      recovery_acknowledged: true,
+      kit_downloaded: true,
+      allowlist_decision: 'skipped',
+      can_finish: true
+    };
+    const signedIn = { user: { id: 'u1', username: 'owner', display_name: 'Owner', role: 'owner' }, csrf_token: 'c', recovery_codes_left: 10 };
+    serve(state, [], (route) => (route === 'POST /api/setup/finish' ? json(200, signedIn) : undefined));
+    render(Page);
+    const finish = await screen.findByRole('button', { name: en['setup.finish'] });
+    await waitFor(() => expect(finish).toBeEnabled());
+    const started = vi.spyOn(globalThis, 'setTimeout');
+    const cleared = vi.spyOn(globalThis, 'clearTimeout');
+    await fireEvent.click(finish);
+    expect(await screen.findByText(en['setup.complete'])).toBeVisible();
+    const redirect = started.mock.calls.findIndex(([, ms]) => ms === 1500);
+    expect(redirect).toBeGreaterThanOrEqual(0);
+    cleanup();
+    expect(cleared).toHaveBeenCalledWith(started.mock.results[redirect].value);
+    expect(goto).not.toHaveBeenCalled();
   });
 
   it('step 7 sets a password then confirms TOTP', async () => {

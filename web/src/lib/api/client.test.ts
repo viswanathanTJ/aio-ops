@@ -2,7 +2,7 @@ import { goto } from '$app/navigation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { en } from '#lib/i18n/en.ts';
 import { clearSession, registerSudoHandler, session, setCsrf } from '#lib/auth/session.svelte.ts';
-import { api, ApiFailure } from './client';
+import { api, apiDownload, ApiFailure } from './client';
 import { errorText } from './errors';
 
 function json(status: number, body: unknown): Response {
@@ -105,11 +105,53 @@ describe('session loss', () => {
 
   it('a 401 on sign-in, setup, enrolment or credential confirmation is just a failure', async () => {
     fetchMock.mockResolvedValue(json(401, { error: 'unauthorized', message: "That didn't match." }));
-    for (const path of ['/api/auth/password', '/api/auth/sudo/finish', '/api/setup/state', '/api/enrol/info', '/api/session', '/api/me/totp/confirm', '/api/me/passkeys/finish', '/api/me/password']) {
+    for (const path of ['/api/auth/password', '/api/auth/sudo/finish', '/api/setup/state', '/api/enrol/info', '/api/invite/info', '/api/invite/totp/confirm', '/api/invite/passkey/finish', '/api/session', '/api/me/totp/confirm', '/api/me/passkeys/finish', '/api/me/password']) {
       await expect(api('POST', path)).rejects.toMatchObject({ status: 401 });
     }
     expect(goto).not.toHaveBeenCalled();
     expect(session.csrf).toBe('csrf');
+  });
+});
+
+/** The failure a call rejects with. */
+const rejection = (call: Promise<unknown>) =>
+  call.then(
+    () => {
+      throw new Error('the call resolved');
+    },
+    (e: unknown) => e as ApiFailure
+  );
+
+describe('401 scope', () => {
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.mocked(goto).mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+    session.csrf = 'csrf';
+  });
+
+  it('sudo 401 exclusion is limited to /api/auth/sudo/ and sign-in paths', async () => {
+    fetchMock.mockImplementation(async () => json(401, { error: 'unauthorized', message: 'x' }));
+    for (const path of ['/api/auth/sudo/start', '/api/auth/sudo/finish', '/api/auth/passkey/start', '/api/auth/passkey/finish', '/api/auth/password', '/api/auth/totp', '/api/auth/recovery']) {
+      await expect(api('POST', path)).rejects.toMatchObject({ status: 401, sessionEnded: false });
+    }
+    expect(goto).not.toHaveBeenCalled();
+    expect(session.csrf).toBe('csrf');
+    // Anything else under /api/auth/ is an authenticated call: a 401 there ends the session.
+    await expect(api('POST', '/api/auth/logout')).rejects.toMatchObject({ status: 401, sessionEnded: true });
+    expect(session.csrf).toBeNull();
+    expect(goto).toHaveBeenCalledWith('/signin');
+  });
+
+  it('an account-page 401 routes to sign-in without the mismatch copy', async () => {
+    fetchMock.mockImplementation(async () => json(401, { error: 'unauthorized', message: 'Sign in to continue.' }));
+    const failure = await rejection(api('DELETE', '/api/me/passkeys/p1'));
+    expect(goto).toHaveBeenCalledWith('/signin');
+    expect(errorText(failure, 'signin')).toBe(en['error.unauthorized']);
+    expect(errorText(failure, 'signin')).not.toBe(en['error.mismatch']);
+    // A wrong password on the confirmation endpoint still reads as a mismatch.
+    const wrong = await rejection(api('POST', '/api/me/password'));
+    expect(errorText(wrong, 'signin')).toBe(en['error.mismatch']);
   });
 });
 
@@ -145,5 +187,29 @@ describe('fixed copy', () => {
     expect(en['error.locked']).toBe('Too many attempts. Try again in 15 minutes.');
     expect(en['error.ipBlocked']).toBe("Access from this network isn't allowed.");
     expect(en['error.mismatch']).toBe("That didn't match. Try again.");
+  });
+
+  it('apiDownload retries after sudo and parses filename', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(403, { error: 'sudo_required', message: 'x' }))
+      .mockResolvedValueOnce(
+        new Response('a,b\r\n', {
+          status: 200,
+          headers: { 'content-disposition': 'attachment; filename="aio-ops-audit-20261206T100000Z.csv"' }
+        })
+      );
+    const unregister = registerSudoHandler(async () => setCsrf('tok-2'));
+    const { blob, filename } = await apiDownload('/api/audit/export?format=csv');
+    unregister();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(filename).toBe('aio-ops-audit-20261206T100000Z.csv');
+    expect(await blob.text()).toBe('a,b\r\n');
+  });
+
+  it('apiDownload falls back to a generic name and fails like api', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('x', { status: 200 }));
+    await expect(apiDownload('/api/audit/export?format=json')).resolves.toMatchObject({ filename: 'download' });
+    fetchMock.mockResolvedValueOnce(json(400, { error: 'validation', message: 'bad' }));
+    await expect(apiDownload('/api/audit/export')).rejects.toMatchObject({ code: 'validation' });
   });
 });

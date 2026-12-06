@@ -21,6 +21,18 @@ pub enum Op {
     HostInfo,
 }
 
+impl Op {
+    /// Whether running the op twice has the same effect as running it once.
+    /// The server client replays an op after a stale stream only when this
+    /// holds. An exhaustive match on purpose: a new op must choose.
+    #[must_use]
+    pub fn is_idempotent(&self) -> bool {
+        match self {
+            Self::Ping | Self::Version | Self::HostInfo => true,
+        }
+    }
+}
+
 /// First frame in each direction on a new connection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
@@ -184,5 +196,12 @@ mod tests {
         assert_eq!(v["outcome"]["body"]["code"], "denied");
         let back: Response = serde_json::from_value(v).unwrap();
         assert_eq!(back, r);
+    }
+
+    #[test]
+    fn m0_ops_are_idempotent() {
+        for op in [Op::Ping, Op::Version, Op::HostInfo] {
+            assert!(op.is_idempotent(), "{op:?}");
+        }
     }
 }

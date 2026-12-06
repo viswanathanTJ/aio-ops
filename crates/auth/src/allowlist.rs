@@ -7,6 +7,7 @@ use ipnet::{IpNet, Ipv4Net};
 use ulid::Ulid;
 
 use crate::AuthError;
+use crate::settings::{self, AllowlistScope};
 
 const ENTRY_RULE: &str = "Enter an IP address or CIDR range, like 203.0.113.7 or 203.0.113.0/24.";
 
@@ -131,6 +132,55 @@ pub async fn list(db: &mut SqliteConnection) -> Result<Vec<Entry>, AuthError> {
     .into_iter()
     .map(Entry::from)
     .collect())
+}
+
+/// The scope and the list, read together so a request sees one consistent state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    pub scope: AllowlistScope,
+    pub entries: Vec<Entry>,
+}
+
+/// Reads the scope and every entry in one statement. A list with no entries
+/// still yields one row (all entry columns NULL), so the scope always arrives.
+pub async fn snapshot(db: &mut SqliteConnection) -> Result<Snapshot, AuthError> {
+    let scope_key = settings::SCOPE_KEY;
+    let rows = sqlx::query!(
+        r#"SELECT (SELECT value FROM settings WHERE key = ?) AS "scope?: String",
+                  a.id AS "id?", a.cidr AS "cidr?", a.note AS "note?",
+                  a.created_by AS "created_by?", a.created_at AS "created_at?"
+           FROM (SELECT 1) LEFT JOIN allowlist a
+           ORDER BY a.created_at, a.id"#,
+        scope_key
+    )
+    .fetch_all(db)
+    .await?;
+    let scope = settings::decode_scope(rows.first().and_then(|r| r.scope.as_deref()));
+    let entries = rows
+        .into_iter()
+        .filter_map(|r| {
+            Some(Entry {
+                id: r.id?,
+                cidr: r.cidr?,
+                note: r.note,
+                created_by: r.created_by?,
+                created_at: r.created_at?,
+            })
+        })
+        .collect();
+    Ok(Snapshot { scope, entries })
+}
+
+/// Whether `ip` may make a request. An empty list lets everyone in. With the
+/// whole-panel scope the list guards every request; with `SensitiveOnly` it
+/// guards only `sensitive` ones. The one check behind both the middleware and
+/// the sensitive-action gate.
+#[must_use]
+pub fn permits(snap: &Snapshot, ip: IpAddr, sensitive: bool) -> bool {
+    match snap.scope {
+        AllowlistScope::Panel => allows(&snap.entries, ip),
+        AllowlistScope::SensitiveOnly => !sensitive || allows(&snap.entries, ip),
+    }
 }
 
 /// Removes one entry by id; `false` if there was none.

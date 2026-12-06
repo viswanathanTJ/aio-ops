@@ -22,6 +22,7 @@ aio-ops-core = { path = "../core" }
 aio-ops-db = { path = "../db" }
 aio-ops-proto = { path = "../proto" }
 aio-ops-server = { path = "../server" }
+futures-util = { version = "0.3.34", default-features = false }
 nix = { version = "0.32", features = ["user"] }
 serde_json = "1"
 time = { version = "0.3.55", features = ["formatting"] }

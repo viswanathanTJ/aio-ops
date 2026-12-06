@@ -45,13 +45,19 @@ def main():
     if len(sys.argv) != 2:
         sys.exit("usage: fake-agent.py SOCKET_PATH")
     path = sys.argv[1]
-    if os.path.exists(path):
-        os.unlink(path)
+    # Bind under a temporary name, fix ownership and mode, then rename into
+    # place: the server must never see the socket root-owned and unreadable
+    # (it would report "down" until the next 5 s keepalive).
+    tmp = path + ".new"
+    for stale in (path, tmp):
+        if os.path.lexists(stale):
+            os.unlink(stale)
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    server.bind(path)
-    os.chown(path, 0, grp.getgrnam("aio-ops").gr_gid)
-    os.chmod(path, 0o660)
+    server.bind(tmp)
+    os.chown(tmp, 0, grp.getgrnam("aio-ops").gr_gid)
+    os.chmod(tmp, 0o660)
     server.listen(8)
+    os.rename(tmp, path)
     while True:
         conn, _ = server.accept()
         threading.Thread(target=serve, args=(conn,), daemon=True).start()

@@ -316,6 +316,42 @@ async fn passkey_failure_is_401_and_audited() {
     );
 }
 
+/// A passkey finish whose challenge id was never issued.
+async fn bogus_finish(e: &Env, credential: &Value, n: u32) -> Reply {
+    let body = json!({"challenge_id": format!("bogus-{n}"), "credential": credential});
+    post_json(&e.app, "/api/auth/passkey/finish", None, None, &body).await
+}
+
+#[tokio::test]
+async fn failed_signin_audit_is_throttled() {
+    // Passkey failures never lock, so they are the flood path.
+    let e = env().await;
+    let mut a = add(&e, "alice", true, true, true, true).await;
+    let (_, _, start) = passkey_start(&e.app).await;
+    let credential = passkey_assertion(&e, &mut a, &start["options"]).await;
+    let failed_rows = || async {
+        audit_rows(&e)
+            .await
+            .iter()
+            .filter(|(action, _)| action == "auth.signin_failed")
+            .count()
+    };
+    for n in 0..15 {
+        assert_eq!(
+            bogus_finish(&e, &credential, n).await.0,
+            StatusCode::UNAUTHORIZED,
+            "attempt {n}"
+        );
+    }
+    assert_eq!(failed_rows().await, 10);
+    e.clock.advance(61);
+    assert_eq!(
+        bogus_finish(&e, &credential, 99).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(failed_rows().await, 11);
+}
+
 #[tokio::test]
 async fn password_without_second_factor_rejected() {
     let e = env().await;
@@ -765,5 +801,163 @@ async fn signin_routes_are_not_get() {
     for p in ["passkey/start", "password", "totp", "recovery"] {
         let (status, _, _) = get(&e.app, &format!("/api/auth/{p}")).await;
         assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{p}");
+    }
+}
+
+#[tokio::test]
+async fn previous_step_totp_accepted_then_replay_refused() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, false, false).await;
+    // The code from the step just before this one: inside the allowed window.
+    let previous = totp::code_at(a.secret.as_ref().unwrap(), e.now() - 30);
+    let t1 = ticket(&e, &a).await;
+    let (status, headers, body) = totp_step(&e.app, &t1, &previous).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(whoami(&e.app, &cookie_of(&headers)).await.0, StatusCode::OK);
+    // The same code again, on a fresh ticket, is a replay.
+    let t2 = ticket(&e, &a).await;
+    let (status, headers, body) = totp_step(&e.app, &t2, &previous).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert!(!headers.contains_key(header::SET_COOKIE));
+}
+
+#[tokio::test]
+async fn signed_in_session_gets_sudo_required_on_credential_route() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, false, false).await;
+    let t = ticket(&e, &a).await;
+    let (status, headers, body) = totp_step(&e.app, &t, &a.code(&e)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let cookie = cookie_of(&headers);
+    let csrf = body["csrf_token"].as_str().unwrap();
+    // Signing in does not open a sudo window: a credential change is refused
+    // with `sudo_required`, not 401 (the session is fine) and not 200.
+    for (uri, payload) in [
+        ("/api/me/passkeys/start", json!({})),
+        ("/api/me/totp/start", json!({})),
+        ("/api/me/recovery-codes/regenerate", json!({})),
+        (
+            "/api/me/password",
+            json!({"current_password": PASSWORD, "new_password": "another long passphrase"}),
+        ),
+    ] {
+        let (status, _, body) = post_json(&e.app, uri, Some(&cookie), Some(csrf), &payload).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {body}");
+        assert_eq!(body["error"], "sudo_required", "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn recovery_ticket_db_error_is_500_not_401() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, false, true).await;
+    let t = ticket(&e, &a).await;
+    sqlx::query("DROP TABLE auth_challenges")
+        .execute(&e.st.db)
+        .await
+        .unwrap();
+    // The ticket cannot be looked up: that is a server fault, not a wrong code.
+    let (status, headers, body) = recovery_step(&e.app, Some(&t), None, &a.codes[0]).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["error"], "internal");
+    assert!(!headers.contains_key(header::SET_COOKIE));
+    // The code was not spent.
+    let mut c = e.st.db.acquire().await.unwrap();
+    assert_eq!(recovery::remaining(&mut c, &a.id).await.unwrap(), 10);
+}
+
+#[tokio::test]
+async fn recovery_audit_failure_keeps_the_code() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, false, true).await;
+    common::block_audit(&e.st.db).await;
+    let t = ticket(&e, &a).await;
+    let (status, headers, body) = recovery_step(&e.app, Some(&t), None, &a.codes[0]).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert!(!headers.contains_key(header::SET_COOKIE));
+    common::unblock_audit(&e.st.db).await;
+
+    // Nothing committed: the ticket is still good and the same code signs in.
+    let (status, headers, body) = recovery_step(&e.app, Some(&t), None, &a.codes[0]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["recovery_codes_left"], 9);
+    assert_eq!(whoami(&e.app, &cookie_of(&headers)).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn recovery_signin_failing_after_the_spend_keeps_the_code_and_makes_no_session() {
+    let e = env().await;
+    let a = add(&e, "alice", false, false, true, true).await;
+    // Only the sign-in row fails, so the code is spent and the session exists
+    // when the failure hits: the whole transaction must still roll back.
+    common::block_signin_audit(&e.st.db).await;
+    let (status, ..) = recovery_step(&e.app, None, Some("alice"), &a.codes[0]).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    common::unblock_audit(&e.st.db).await;
+    let live: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+        .fetch_one(&e.st.db)
+        .await
+        .unwrap();
+    assert_eq!(live, 0, "no session survives the rollback");
+
+    let (status, _, body) = recovery_step(&e.app, None, Some("alice"), &a.codes[0]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["recovery_codes_left"], 9);
+}
+
+/// Which candidate a recovery attempt resolves to.
+#[derive(Clone, Copy, Debug)]
+enum Who {
+    ByUsername,
+    ByTicket,
+    DisabledUser,
+    UnknownUser,
+}
+
+#[tokio::test]
+async fn wrong_recovery_code_is_counted_after_the_rollback() {
+    for who in [
+        Who::ByUsername,
+        Who::ByTicket,
+        Who::DisabledUser,
+        Who::UnknownUser,
+    ] {
+        let e = env().await;
+        let a = add(&e, "alice", true, true, false, true).await;
+        if matches!(who, Who::DisabledUser) {
+            let mut c = e.st.db.acquire().await.unwrap();
+            let id = users::by_username(&mut c, "alice")
+                .await
+                .unwrap()
+                .unwrap()
+                .id;
+            users::set_disabled(&mut c, &id, Some(e.now()))
+                .await
+                .unwrap();
+        }
+        let t = if matches!(who, Who::ByTicket) {
+            Some(ticket(&e, &a).await)
+        } else {
+            None
+        };
+        let name = match who {
+            Who::ByTicket => None,
+            Who::UnknownUser => Some("nobody"),
+            _ => Some("alice"),
+        };
+        for n in 1..lockout::MAX_FAILURES {
+            let (status, ..) = recovery_step(&e.app, t.as_deref(), name, "AAAAA-AAAAA").await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{who:?} failure {n}");
+        }
+        let fifth = recovery_step(&e.app, t.as_deref(), name, "AAAAA-AAAAA").await;
+        assert_locked(&fifth);
+        // Even a right code is refused while the address is locked.
+        assert_locked(&recovery_step(&e.app, t.as_deref(), name, &a.codes[0]).await);
+        let locked = audit_rows(&e)
+            .await
+            .into_iter()
+            .filter(|(a, _)| a == "auth.locked")
+            .count();
+        assert_eq!(locked, 1, "{who:?}: one audit row for the lock");
     }
 }

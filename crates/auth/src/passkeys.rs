@@ -50,6 +50,10 @@ fn from_state<T: DeserializeOwned>(state: Value) -> Result<T, AuthError> {
     serde_json::from_value(state).map_err(webauthn_err)
 }
 
+/// An attestation that passed [`PasskeyService::verify_registration`] and is
+/// ready to be stored with [`PasskeyService::finish_registration_in`].
+pub struct VerifiedRegistration(Passkey);
+
 /// A stored passkey with the row ids around it.
 struct Stored {
     id: String,
@@ -215,11 +219,37 @@ impl PasskeyService {
         name: Option<&str>,
         now: i64,
     ) -> Result<PasskeyInfo, AuthError> {
+        let verified = self
+            .verify_registration(pool, challenge_id, user_id, cred, now)
+            .await?;
+        let mut db = pool.acquire().await?;
+        self.finish_registration_in(&mut db, verified, user_id, name, now)
+            .await
+    }
+
+    /// Step one of a registration inside a handler transaction: consumes the
+    /// challenge and verifies the attestation, on `pool`, in a committed step
+    /// of its own. Call it BEFORE opening the transaction that stores the
+    /// passkey and its audit row. The challenge is single use, so it must stay
+    /// consumed when that transaction rolls back; consuming it inside would let
+    /// the rollback bring it back and make the attestation replayable.
+    ///
+    /// The challenge is consumed whatever the outcome. A challenge that is
+    /// unknown, expired, or started for another user is `Mismatch`.
+    pub async fn verify_registration(
+        &self,
+        pool: &SqlitePool,
+        challenge_id: &str,
+        user_id: &str,
+        cred: &RegisterPublicKeyCredential,
+        now: i64,
+    ) -> Result<VerifiedRegistration, AuthError> {
         let mut db = pool.acquire().await?;
         let (owner, state) =
             challenges::take(&mut db, challenge_id, ChallengeKind::PasskeyRegister, now)
                 .await?
                 .ok_or(AuthError::Mismatch)?;
+        drop(db);
         if owner.as_deref() != Some(user_id) {
             return Err(AuthError::Mismatch);
         }
@@ -228,7 +258,25 @@ impl PasskeyService {
             .wa
             .finish_passkey_registration(cred, &state)
             .map_err(|_| AuthError::Mismatch)?;
+        Ok(VerifiedRegistration(passkey))
+    }
 
+    /// Step two: stores a passkey that [`Self::verify_registration`] verified,
+    /// on the caller's connection, so a handler can commit it together with its
+    /// audit row. It writes on `db` without opening a transaction of its own.
+    ///
+    /// Contract: the challenge has already been consumed in its own committed
+    /// step. This function never touches `auth_challenges`, so rolling back the
+    /// caller's transaction cannot make the challenge usable again.
+    pub async fn finish_registration_in(
+        &self,
+        db: &mut SqliteConnection,
+        verified: VerifiedRegistration,
+        user_id: &str,
+        name: Option<&str>,
+        now: i64,
+    ) -> Result<PasskeyInfo, AuthError> {
+        let passkey = verified.0;
         let name = Some(clean_name(name.unwrap_or_default()))
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| DEFAULT_NAME.to_owned());

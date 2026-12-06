@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { replaceState } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { api, ApiFailure, type components } from '#lib/api/client.ts';
   import { errorText } from '#lib/api/errors.ts';
@@ -6,6 +7,7 @@
   import Banner from '#lib/components/Banner.svelte';
   import RecoveryCodes from '#lib/components/RecoveryCodes.svelte';
   import { t } from '#lib/i18n/en.ts';
+  import { leaveGuard } from '#lib/leave-guard.ts';
   import { onMount } from 'svelte';
   import NotFound from '../NotFound.svelte';
 
@@ -33,13 +35,11 @@
   }
 
   onMount(() => {
+    // The new recovery codes are shown once: warn before a reload or close loses them.
+    const stopGuard = leaveGuard(() => phase === 'codes');
     void (async () => {
       const fromLink = new URLSearchParams(location.search).get('token');
-      if (fromLink) {
-        sessionStorage.setItem(TOKEN_KEY, fromLink);
-        // The token must not stay in the address bar, history or a copied URL.
-        history.replaceState(history.state, '', location.pathname + location.hash);
-      }
+      if (fromLink) sessionStorage.setItem(TOKEN_KEY, fromLink);
       token = sessionStorage.getItem(TOKEN_KEY) ?? '';
       if (!token) {
         phase = 'not-found';
@@ -51,7 +51,11 @@
       } catch (e) {
         phase = e instanceof ApiFailure && e.status === 404 ? 'not-found' : 'failed';
       }
+      // The token must not stay in the address bar, history or a copied URL. This waits for the
+      // first answer because SvelteKit's router is not ready to rewrite the URL before then.
+      if (fromLink) replaceState(resolve('/(public)/enrol'), {});
     })();
+    return stopGuard;
   });
 
   $effect(() => {
@@ -96,6 +100,7 @@
   function codesSaved() {
     sessionStorage.removeItem(TOKEN_KEY);
     codes = [];
+    // The codes are saved: the guard has nothing left to protect.
     phase = 'done';
   }
 </script>
@@ -146,9 +151,6 @@
     margin: 0 0 6px;
     font-size: 28px;
     font-weight: 400;
-  }
-  h1:focus {
-    outline: none;
   }
   p {
     margin: 0;

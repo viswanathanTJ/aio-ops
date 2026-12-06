@@ -37,12 +37,12 @@ test('reset-passkeys link re-enrols a passkey and shows new recovery codes', asy
   // Enrol on a blank authenticator.
   let auth = await addAuthenticator(page);
   await page.goto(link!);
-  await expect(page.getByRole('heading', { name: `Register a new passkey for ${owner.username}` })).toBeFocused();
+  await expect(page.getByRole('heading', { name: en['enrol.heading'].replace('{username}', owner.username) })).toBeFocused();
   // The token is moved out of the address bar.
   expect(new URL(page.url()).search).toBe('');
   await expect(button(page, en['enrol.finish'])).toBeDisabled();
   await button(page, en['enrol.create']).click();
-  await expect(page.getByText('Passkeys added: 1')).toBeVisible();
+  await expect(page.getByText(en['enrol.added'].replace('{n}', '1'))).toBeVisible();
   await button(page, en['enrol.finish']).click();
 
   const items = page.getByRole('list', { name: en['recovery.list'] }).getByRole('listitem');

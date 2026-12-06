@@ -106,8 +106,23 @@ impl ApiError {
         }
     }
 
+    /// A link that was good once and has run out (410).
+    pub fn expired(msg: impl Into<String>) -> Self {
+        Self::new(StatusCode::GONE, "expired", msg)
+    }
+
     pub fn validation(msg: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, "validation", msg)
+    }
+
+    /// A request body over the size limit (413). Same `validation` code: the
+    /// request is what is wrong with it.
+    pub fn payload_too_large() -> Self {
+        Self::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "validation",
+            "The request body is too large.",
+        )
     }
 
     pub fn conflict(msg: impl Into<String>) -> Self {

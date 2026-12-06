@@ -112,3 +112,38 @@ async fn set_profile_and_list() {
         .collect();
     assert_eq!(names, ["alice", "bob"]);
 }
+
+#[tokio::test]
+async fn clear_totp_and_password_missing_user_is_not_found() {
+    let (_d, pool) = pool().await;
+    let mut c = pool.acquire().await.unwrap();
+    let err = users::clear_totp_and_password(&mut c, "01J0000000000000000000000X")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AuthError::NotFound), "{err:?}");
+}
+
+#[tokio::test]
+async fn reserved_usernames_are_refused_in_any_case() {
+    let (_d, pool) = pool().await;
+    let mut c = pool.acquire().await.unwrap();
+    for name in ["system", "CLI", " Anonymous "] {
+        let err = users::create(&mut c, name, "X", None, Role::Viewer, 1)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AuthError::Validation(_)), "{name}: {err:?}");
+        let err = users::create_disabled(&mut c, name, "X", None, Role::Viewer, 1)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AuthError::Validation(_)), "{name}: {err:?}");
+    }
+    assert!(
+        users::by_username(&mut c, "system")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    users::create(&mut c, "systems", "X", None, Role::Viewer, 1)
+        .await
+        .unwrap();
+}

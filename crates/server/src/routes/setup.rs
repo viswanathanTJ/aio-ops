@@ -6,6 +6,7 @@ use aio_ops_auth::allowlist::{self, parse_entry};
 use aio_ops_auth::setup::{self, AllowlistDecision};
 use aio_ops_auth::token::now_unix;
 use aio_ops_auth::{Role, User, passkeys, password, users};
+use aio_ops_db::sqlx::SqliteConnection;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -20,8 +21,8 @@ use crate::flows::{
     self, EntryView, PasskeyChallenge, PasskeyFinishBody, PasskeyView, RecoveryCodes,
     TotpConfirmBody, TotpEnrolment,
 };
-use crate::routes::session::{SignedIn, sign_in};
-use crate::util::{internal, looks_like_proxy};
+use crate::routes::session::{SignedIn, sign_in_in};
+use crate::util::{Tx, audit_in, commit, immediate, internal, looks_like_proxy};
 use crate::{ApiError, AppState, ErrorBody};
 
 /// Who the setup entries in the allowlist are attributed to.
@@ -114,9 +115,15 @@ async fn conn(
 /// The owner created so far, if any.
 async fn current_owner(state: &AppState) -> Result<Option<User>, ApiError> {
     let mut c = conn(state).await?;
-    let st = setup::state(&mut c).await?;
+    current_owner_in(&mut c).await
+}
+
+/// The owner as seen by the caller's connection, so a step inside a
+/// transaction sees its own writes.
+async fn current_owner_in(db: &mut SqliteConnection) -> Result<Option<User>, ApiError> {
+    let st = setup::state(db).await?;
     match st.owner_user_id {
-        Some(id) => Ok(users::by_id(&mut c, &id).await?),
+        Some(id) => Ok(users::by_id(db, &id).await?),
         None => Ok(None),
     }
 }
@@ -129,24 +136,18 @@ async fn require_owner(state: &AppState) -> Result<User, ApiError> {
 
 async fn record(
     state: &AppState,
+    tx: &mut Tx,
     action: &str,
     owner: Option<&User>,
     meta: &ReqMeta,
     summary: serde_json::Value,
 ) -> Result<(), ApiError> {
-    state
-        .audit
-        .append(audit_ctx::entry(
-            action,
-            owner,
-            meta,
-            None,
-            summary,
-            AuditResult::Ok,
-        ))
-        .await
-        .map_err(|e| internal(e, "cannot write a setup audit entry"))?;
-    Ok(())
+    audit_in(
+        state,
+        tx,
+        audit_ctx::entry(action, owner, meta, None, summary, AuditResult::Ok),
+    )
+    .await
 }
 
 /// Where the wizard stands.
@@ -230,11 +231,7 @@ pub(crate) async fn owner(
 ) -> Result<Json<OwnerInfo>, ApiError> {
     let (display_name, email) = clean_owner(&body)?;
     let now = now_unix(&*state.clock);
-    let mut tx = state
-        .db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|e| internal(e, "cannot start a transaction"))?;
+    let mut tx = immediate(&state).await?;
     let st = setup::state(&mut tx).await?;
     let user = match st.owner_user_id {
         Some(id) => {
@@ -261,17 +258,16 @@ pub(crate) async fn owner(
             u
         }
     };
-    tx.commit()
-        .await
-        .map_err(|e| internal(e, "cannot commit the owner"))?;
     record(
         &state,
+        &mut tx,
         "setup.owner",
         Some(&user),
         &meta,
         serde_json::json!({ "username": user.username }),
     )
     .await?;
+    commit(tx).await?;
     Ok(Json(OwnerInfo::from(&user)))
 }
 
@@ -311,18 +307,29 @@ pub(crate) async fn passkey_finish(
     ApiJson(body): ApiJson<PasskeyFinishBody>,
 ) -> Result<Json<PasskeyList>, ApiError> {
     let owner = require_owner(&state).await?;
-    let added = flows::passkey_register_finish(&state, &owner.id, body).await?;
-    let mut c = conn(&state).await?;
-    let list = passkeys::list(&mut c, &owner.id).await?;
-    drop(c);
+    // The challenge is consumed in a committed step of its own, before the
+    // transaction: a rollback must not make it replayable.
+    let verified = flows::passkey_register_verify(&state, &owner.id, &body).await?;
+    let mut tx = immediate(&state).await?;
+    let added = flows::passkey_register_finish_in(
+        &state,
+        &mut tx,
+        &owner.id,
+        verified,
+        body.name.as_deref(),
+    )
+    .await?;
+    let list = passkeys::list(&mut tx, &owner.id).await?;
     record(
         &state,
+        &mut tx,
         "setup.passkey",
         Some(&owner),
         &meta,
         serde_json::json!({ "name": added.name }),
     )
     .await?;
+    commit(tx).await?;
     Ok(Json(PasskeyList {
         passkeys: PasskeyView::all(&list)?,
     }))
@@ -347,27 +354,22 @@ pub(crate) async fn recovery_generate(
     let owner = require_owner(&state).await?;
     let now = now_unix(&*state.clock);
     // The reset and the swap commit together, and only while setup is open.
-    let mut tx = state
-        .db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|e| internal(e, "cannot start a transaction"))?;
+    let mut tx = immediate(&state).await?;
     if setup::is_complete(&mut tx).await? {
         return Err(ApiError::not_found());
     }
     setup::mark_recovery_generated(&mut tx, now).await?;
     let codes = flows::recovery_new_set_in(&state, &mut tx, &owner.id).await?;
-    tx.commit()
-        .await
-        .map_err(|e| internal(e, "cannot commit the recovery codes"))?;
     record(
         &state,
+        &mut tx,
         "setup.recovery_generated",
         Some(&owner),
         &meta,
         serde_json::json!({ "count": codes.codes.len() }),
     )
     .await?;
+    commit(tx).await?;
     Ok(Json(codes))
 }
 
@@ -387,20 +389,21 @@ pub(crate) async fn recovery_ack(
     meta: ReqMeta,
 ) -> Result<StatusCode, ApiError> {
     let now = now_unix(&*state.clock);
-    let mut c = conn(&state).await?;
-    if !setup::ack_recovery(&mut c, now).await? {
+    let mut tx = immediate(&state).await?;
+    if !setup::ack_recovery(&mut tx, now).await? {
         return Err(ApiError::conflict("Generate your recovery codes first."));
     }
-    drop(c);
-    let owner = current_owner(&state).await?;
+    let owner = current_owner_in(&mut tx).await?;
     record(
         &state,
+        &mut tx,
         "setup.recovery_acknowledged",
         owner.as_ref(),
         &meta,
         serde_json::json!({}),
     )
     .await?;
+    commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -420,22 +423,23 @@ pub(crate) async fn kit_downloaded(
     meta: ReqMeta,
 ) -> Result<StatusCode, ApiError> {
     let now = now_unix(&*state.clock);
-    let mut c = conn(&state).await?;
-    if !setup::mark_kit_downloaded(&mut c, now).await? {
+    let mut tx = immediate(&state).await?;
+    if !setup::mark_kit_downloaded(&mut tx, now).await? {
         return Err(ApiError::conflict(
             "Confirm you saved your recovery codes first.",
         ));
     }
-    drop(c);
-    let owner = current_owner(&state).await?;
+    let owner = current_owner_in(&mut tx).await?;
     record(
         &state,
+        &mut tx,
         "setup.kit_downloaded",
         owner.as_ref(),
         &meta,
         serde_json::json!({}),
     )
     .await?;
+    commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -483,11 +487,7 @@ pub(crate) async fn set_allowlist(
 ) -> Result<Json<AllowlistEntries>, ApiError> {
     let nets = ranges_for(&body, &meta)?;
     let now = now_unix(&*state.clock);
-    let mut tx = state
-        .db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|e| internal(e, "cannot start a transaction"))?;
+    let mut tx = immediate(&state).await?;
     allowlist::remove_created_by(&mut tx, SETUP_ACTOR).await?;
     for net in nets {
         allowlist::add(&mut tx, net, None, SETUP_ACTOR, now).await?;
@@ -501,18 +501,17 @@ pub(crate) async fn set_allowlist(
         )));
     }
     setup::set_allowlist_decision(&mut tx, body.decision).await?;
-    tx.commit()
-        .await
-        .map_err(|e| internal(e, "cannot commit the allowlist"))?;
-    let owner = current_owner(&state).await?;
+    let owner = current_owner_in(&mut tx).await?;
     record(
         &state,
+        &mut tx,
         "setup.allowlist",
         owner.as_ref(),
         &meta,
         serde_json::json!({ "decision": body.decision.as_str(), "entries": entries.len() }),
     )
     .await?;
+    commit(tx).await?;
     Ok(Json(AllowlistEntries {
         entries: EntryView::all(&entries)?,
     }))
@@ -539,17 +538,18 @@ pub(crate) async fn set_password(
     let owner = require_owner(&state).await?;
     password::validate(&body.password)?;
     let phc = state.passwords.hash(&body.password).await?;
-    let mut c = conn(&state).await?;
-    users::set_password_hash(&mut c, &owner.id, Some(&phc)).await?;
-    drop(c);
+    let mut tx = immediate(&state).await?;
+    users::set_password_hash(&mut tx, &owner.id, Some(&phc)).await?;
     record(
         &state,
+        &mut tx,
         "setup.password",
         Some(&owner),
         &meta,
         serde_json::json!({}),
     )
     .await?;
+    commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -569,15 +569,18 @@ pub(crate) async fn totp_start(
     meta: ReqMeta,
 ) -> Result<Json<TotpEnrolment>, ApiError> {
     let owner = require_owner(&state).await?;
-    let started = flows::totp_start(&state, &owner.id).await?;
+    let mut tx = immediate(&state).await?;
+    let started = flows::totp_start_in(&state, &mut tx, &owner.id).await?;
     record(
         &state,
+        &mut tx,
         "setup.totp_started",
         Some(&owner),
         &meta,
         serde_json::json!({}),
     )
     .await?;
+    commit(tx).await?;
     Ok(Json(started))
 }
 
@@ -599,15 +602,18 @@ pub(crate) async fn totp_confirm(
     ApiJson(body): ApiJson<TotpConfirmBody>,
 ) -> Result<StatusCode, ApiError> {
     let owner = require_owner(&state).await?;
-    flows::totp_confirm(&state, &owner.id, body).await?;
+    let mut tx = immediate(&state).await?;
+    flows::totp_confirm_in(&state, &mut tx, &owner.id, body).await?;
     record(
         &state,
+        &mut tx,
         "setup.totp_enabled",
         Some(&owner),
         &meta,
         serde_json::json!({}),
     )
     .await?;
+    commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -648,22 +654,28 @@ pub(crate) async fn finish(
     }
     let owner = owner.ok_or_else(|| incomplete("Create the owner account first."))?;
     let now = now_unix(&*state.clock);
-    // `complete` re-checks every step in its own transaction; the check above
-    // only picks the message. A step undone in between loses here, as a 404.
-    if !setup::complete(&state.db, &token.0, now).await? {
+    // `complete_in` re-checks every step inside this transaction; the check
+    // above only picks the message. A step undone in between loses here, as a
+    // 404 (dropping `tx` rolls back). Closing setup, its audit row and the
+    // owner's session commit together, so a failed sign-in leaves setup open.
+    let mut tx = immediate(&state).await?;
+    if !setup::complete_in(&mut tx, &token.0, now).await? {
         return Err(ApiError::not_found());
     }
-    // Setup is closed for good once `complete` returns. The audit entry goes
-    // first so it exists even if the sign-in then fails; the owner can still
-    // sign in with the passkey they just enrolled.
     record(
         &state,
+        &mut tx,
         "setup.completed",
         Some(&owner),
         &meta,
         serde_json::json!({ "allowlist": st.allowlist_decision.map(AllowlistDecision::as_str) }),
     )
     .await?;
-    let (jar, signed_in) = sign_in(&state, &owner, &meta, jar, "setup").await?;
-    Ok((jar, Json(signed_in)))
+    let (session_token, signed_in) =
+        sign_in_in(&state, &mut tx, &owner, &meta, &jar, "setup").await?;
+    commit(tx).await?;
+    Ok((
+        jar.add(crate::cookies::session_cookie(&session_token)),
+        Json(signed_in),
+    ))
 }

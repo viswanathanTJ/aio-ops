@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use aio_ops_auth::token::now_unix;
 use aio_ops_auth::{breakglass, enrol, passkeys, users};
+use anyhow::Context;
 use clap::Subcommand;
 
 use crate::db_cmd::{CliDb, Outcome, run_command};
@@ -99,19 +100,18 @@ async fn reset_passkeys(db: CliDb, username: String) -> anyhow::Result<Outcome> 
         return Ok(Outcome::Failed(format!("No user named {username}.")));
     };
     let now = now_unix(&*db.clock);
-    let token = breakglass::reset_passkeys(&db.pool, &user.id, &db.actor, now).await?;
-    // The reset has committed: a failed audit must not hide the only copy of the
-    // link, so it is reported on stderr and the link is still printed.
-    if let Err(e) = db
-        .record(
-            "user.passkeys_reset",
-            Some(user.id.clone()),
-            serde_json::json!({ "username": user.username }),
-        )
-        .await
-    {
-        eprintln!("warning: the reset is done but its audit entry was not written: {e:#}");
-    }
+    // The reset and its audit entry commit together: if the entry cannot be
+    // written, nothing changed and no link is printed.
+    let mut tx = db.tx().await?;
+    let token = breakglass::reset_passkeys_in(&mut tx, &user.id, &db.actor, now).await?;
+    db.record_in(
+        &mut tx,
+        "user.passkeys_reset",
+        Some(user.id.clone()),
+        serde_json::json!({ "username": user.username }),
+    )
+    .await?;
+    tx.commit().await.context("cannot commit the reset")?;
     let url = enrol::link(&db.config.public_url, &token);
     Ok(Outcome::Done(format!(
         "Enrolment link (valid 30 minutes, single use): {url}"
@@ -123,9 +123,10 @@ mod tests {
     use super::*;
     use aio_ops_auth::Role;
     use aio_ops_core::Config;
+    use aio_ops_db::sqlx;
 
     #[tokio::test]
-    async fn reset_prints_the_link_even_when_the_audit_entry_fails() {
+    async fn reset_rolls_back_when_the_audit_entry_fails() {
         let dir = tempfile::tempdir().unwrap();
         let config = Config {
             data_dir: dir.path().join("data"),
@@ -133,20 +134,51 @@ mod tests {
         };
         let db = crate::db_cmd::open(config).await.unwrap();
         let now = now_unix(&*db.clock);
-        {
+        let uid = {
             let mut c = db.pool.acquire().await.unwrap();
-            users::create(&mut c, "alice", "Alice", None, Role::Owner, now)
+            let u = users::create(&mut c, "alice", "Alice", None, Role::Owner, now)
                 .await
                 .unwrap();
-            // Make the audit append fail after the reset has committed.
-            aio_ops_db::sqlx::query("DROP TABLE audit_log")
-                .execute(&mut *c)
+            sqlx::query(
+                "INSERT INTO passkeys (id, user_id, credential_id, passkey, name, created_at) \
+                 VALUES ('p1', ?, x'01', '{}', 'k', 1)",
+            )
+            .bind(&u.id)
+            .execute(&mut *c)
+            .await
+            .unwrap();
+            aio_ops_auth::sessions::create(&mut c, &u.id, None, None, now)
                 .await
                 .unwrap();
-        }
-        match reset_passkeys(db, "alice".to_owned()).await.unwrap() {
-            Outcome::Done(text) => assert!(text.contains("Enrolment link"), "{text}"),
-            _ => panic!("the link must still be printed"),
-        }
+            sqlx::query(
+                "CREATE TRIGGER block_audit BEFORE INSERT ON audit_log \
+                 BEGIN SELECT RAISE(ABORT, 'blocked'); END",
+            )
+            .execute(&mut *c)
+            .await
+            .unwrap();
+            u.id
+        };
+        let err = reset_passkeys(
+            crate::db_cmd::open(db.config.clone()).await.unwrap(),
+            "alice".to_owned(),
+        )
+        .await;
+        let text = format!(
+            "{:#}",
+            err.err().expect("the command must fail, printing no link")
+        );
+        assert!(text.contains("audit entry"), "{text}");
+        let mut c = db.pool.acquire().await.unwrap();
+        assert_eq!(passkeys::count(&mut c, &uid).await.unwrap(), 1);
+        let live = aio_ops_auth::sessions::list_for_user(&mut c, &uid, now)
+            .await
+            .unwrap();
+        assert_eq!(live.len(), 1, "the sessions were not revoked");
+        let links: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM enrolment_links")
+            .fetch_one(&mut *c)
+            .await
+            .unwrap();
+        assert_eq!(links, 0);
     }
 }

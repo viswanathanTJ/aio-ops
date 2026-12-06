@@ -6,7 +6,7 @@
 
 use aio_ops_audit::AuditResult;
 use aio_ops_auth::allowlist::{self, parse_entry};
-use aio_ops_auth::settings::{self, AllowlistScope as Scope};
+use aio_ops_auth::settings;
 use aio_ops_auth::token::now_unix;
 use aio_ops_auth::{AuthError, setup};
 use axum::Json;
@@ -17,10 +17,10 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::audit_ctx;
-use crate::extract::{ApiJson, ReqMeta, RequireOwner, RequireSudo};
+use crate::extract::{ApiJson, ReqMeta, RequireOwner, RequireOwnerSudo};
 use crate::flows::EntryView;
 use crate::routes::settings::AllowlistScope;
-use crate::util::{internal, looks_like_proxy};
+use crate::util::{Tx, actor_still_owner, audit_in, commit, immediate, internal, looks_like_proxy};
 use crate::{ApiError, AppState, ErrorBody};
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -50,16 +50,6 @@ pub struct RemoveQuery {
     confirm_self_block: Option<bool>,
 }
 
-type Tx = aio_ops_db::sqlx::Transaction<'static, aio_ops_db::sqlx::Sqlite>;
-
-async fn immediate(state: &AppState) -> Result<Tx, ApiError> {
-    state
-        .db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|e| internal(e, "cannot start a transaction"))
-}
-
 fn self_block(meta: &ReqMeta) -> ApiError {
     ApiError::self_block(format!(
         "This change would block your current IP address ({}). Confirm to continue.",
@@ -69,25 +59,26 @@ fn self_block(meta: &ReqMeta) -> ApiError {
 
 async fn record(
     state: &AppState,
+    tx: &mut Tx,
     action: &str,
-    owner: &RequireOwner,
+    owner: &RequireOwnerSudo,
     meta: &ReqMeta,
     target: String,
     cidr: &str,
 ) -> Result<(), ApiError> {
-    state
-        .audit
-        .append(audit_ctx::entry(
+    audit_in(
+        state,
+        tx,
+        audit_ctx::entry(
             action,
             Some(&owner.0.user),
             meta,
             Some(target),
             serde_json::json!({ "cidr": cidr }),
             AuditResult::Ok,
-        ))
-        .await
-        .map_err(|e| internal(e, "cannot write the allowlist audit entry"))?;
-    Ok(())
+        ),
+    )
+    .await
 }
 
 /// The allowlist, with the caller's own address and what the setup decided.
@@ -137,8 +128,7 @@ pub(crate) async fn list(
 )]
 pub(crate) async fn add(
     State(state): State<AppState>,
-    owner: RequireOwner,
-    _sudo: RequireSudo,
+    owner: RequireOwnerSudo,
     meta: ReqMeta,
     ApiJson(body): ApiJson<AddEntryBody>,
 ) -> Result<(StatusCode, Json<EntryView>), ApiError> {
@@ -146,17 +136,16 @@ pub(crate) async fn add(
     let note = allowlist::clean_note(body.note.as_deref())?;
     let now = now_unix(&*state.clock);
     let mut tx = immediate(&state).await?;
+    actor_still_owner(&mut tx, &owner.0.user).await?;
     let entry = allowlist::add(&mut tx, net, note, &owner.0.user.id, now).await?;
     let after = allowlist::list(&mut tx).await?;
     if allowlist::would_block(&after, meta.ip) && body.confirm_self_block != Some(true) {
         // Dropping `tx` rolls the insert back.
         return Err(self_block(&meta));
     }
-    tx.commit()
-        .await
-        .map_err(|e| internal(e, "cannot commit the allowlist change"))?;
     record(
         &state,
+        &mut tx,
         "allowlist.added",
         &owner,
         &meta,
@@ -164,6 +153,7 @@ pub(crate) async fn add(
         &entry.cidr,
     )
     .await?;
+    commit(tx).await?;
     Ok((StatusCode::CREATED, Json(EntryView::of(&entry)?)))
 }
 
@@ -185,8 +175,7 @@ pub(crate) async fn add(
 )]
 pub(crate) async fn remove(
     State(state): State<AppState>,
-    owner: RequireOwner,
-    _sudo: RequireSudo,
+    owner: RequireOwnerSudo,
     meta: ReqMeta,
     Path(id): Path<String>,
     query: Result<Query<RemoveQuery>, QueryRejection>,
@@ -194,6 +183,7 @@ pub(crate) async fn remove(
     let Query(query) =
         query.map_err(|_| ApiError::validation("confirm_self_block must be true or false."))?;
     let mut tx = immediate(&state).await?;
+    actor_still_owner(&mut tx, &owner.0.user).await?;
     let before = allowlist::list(&mut tx).await?;
     let Some(gone) = before.iter().find(|e| e.id == id) else {
         return Err(ApiError::new(
@@ -210,18 +200,16 @@ pub(crate) async fn remove(
     if allowlist::would_block(&after, meta.ip) && query.confirm_self_block != Some(true) {
         return Err(self_block(&meta));
     }
-    tx.commit()
-        .await
-        .map_err(|e| internal(e, "cannot commit the allowlist change"))?;
-    record(&state, "allowlist.removed", &owner, &meta, id, &cidr).await?;
+    record(
+        &state,
+        &mut tx,
+        "allowlist.removed",
+        &owner,
+        &meta,
+        id,
+        &cidr,
+    )
+    .await?;
+    commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-impl From<Scope> for AllowlistScope {
-    fn from(s: Scope) -> Self {
-        match s {
-            Scope::Panel => Self::Panel,
-            Scope::SensitiveOnly => Self::SensitiveOnly,
-        }
-    }
 }

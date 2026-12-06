@@ -28,6 +28,11 @@ describe('i18n', () => {
     expect(missing).toEqual([]);
   });
 
+  it('recoveryLeft has a singular form', () => {
+    expect(en['banner.recoveryLeft.one']).toBe('1 recovery code left');
+    expect(t('banner.recoveryLeft', { n: 3 })).toBe('3 recovery codes left');
+  });
+
   it('fills placeholders', () => {
     expect(t('app.version', { version: '1.2.3' })).toBe('Version 1.2.3');
   });

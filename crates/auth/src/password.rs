@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use argon2::{Algorithm, Argon2, Params, PasswordHasher, PasswordVerifier, Version, password_hash};
 use tokio::{sync::Semaphore, task};
+use zeroize::Zeroizing;
 
 use crate::AuthError;
 
@@ -86,7 +87,7 @@ impl Passwords {
 
     /// The PHC string for `pw` under a fresh random salt.
     pub async fn hash(&self, pw: &str) -> Result<String, AuthError> {
-        let pw = pw.to_owned();
+        let pw = Zeroizing::new(pw.to_owned());
         self.run(move || argon2().hash_password(pw.as_bytes()).map(|h| h.to_string()))
             .await?
             .map_err(crypto)
@@ -94,7 +95,7 @@ impl Passwords {
 
     /// `true` when `pw` matches `phc`. A malformed `phc` is a `Crypto` error.
     pub async fn verify(&self, pw: &str, phc: &str) -> Result<bool, AuthError> {
-        let (pw, phc) = (pw.to_owned(), phc.to_owned());
+        let (pw, phc) = (Zeroizing::new(pw.to_owned()), phc.to_owned());
         let result = self
             .run(move || argon2().verify_password(pw.as_bytes(), phc.as_str()))
             .await?;
@@ -158,6 +159,29 @@ mod tests {
             peak.load(Ordering::SeqCst) <= 2,
             "never more than two at once"
         );
+    }
+
+    #[tokio::test]
+    async fn permit_held_until_hash_completes_after_cancel() {
+        use std::time::Duration;
+
+        let pw = Passwords::new();
+        // Cancel the caller right after the blocking hash has started.
+        let cancelled =
+            tokio::time::timeout(Duration::from_millis(5), pw.hash("a long enough password")).await;
+        assert!(cancelled.is_err(), "the hash outlives the 5 ms timeout");
+        assert_eq!(
+            pw.permits.available_permits(),
+            1,
+            "the cancelled hash still holds its permit"
+        );
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while pw.permits.available_permits() < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the permit returns when the blocking task ends");
     }
 
     #[test]

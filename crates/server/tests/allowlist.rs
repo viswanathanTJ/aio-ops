@@ -149,6 +149,47 @@ async fn blocked_audit_rate_limited() {
 }
 
 #[tokio::test]
+async fn blocked_flood_stays_ip_blocked() {
+    let (_d, st) = state_trusting_loopback(FakeClock::new()).await;
+    list_add(&st, "198.51.100.1").await;
+    let a = app(st.clone(), peer("203.0.113.9"));
+    for i in 0..101 {
+        let (status, _, body) = get(&a, "/api/health").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "request {i}");
+        assert_eq!(body["error"], "ip_blocked", "request {i}");
+    }
+    assert_eq!(blocked_rows(&st).await, 1, "the audit throttle still holds");
+}
+
+#[tokio::test]
+async fn sensitive_only_rejection_is_audited_once_per_window() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, false, false).await;
+    let who = login_sudo(&e, &a).await;
+    list_add(&e.st, "198.51.100.0/24").await;
+    {
+        let mut c = e.st.db.acquire().await.unwrap();
+        settings::set_allowlist_scope(&mut c, AllowlistScope::SensitiveOnly)
+            .await
+            .unwrap();
+    }
+    for _ in 0..2 {
+        let (status, _, body) = post_as(&e.app, "/api/auth/sudo/start", &who, json!({})).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"], "ip_blocked");
+    }
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT summary FROM audit_log WHERE action = 'access.blocked' ORDER BY seq",
+    )
+    .fetch_all(&e.st.db)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let summary: Value = serde_json::from_str(&rows[0]).unwrap();
+    assert_eq!(summary["scope"], "sensitive_only");
+}
+
+#[tokio::test]
 async fn blocked_audit_global_cap() {
     let (_d, st) = state_trusting_loopback(FakeClock::new()).await;
     list_add(&st, "203.0.113.0/24").await;
@@ -405,7 +446,7 @@ async fn settings_cannot_disable_passkey_when_owner_lacks_password() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(
         body["message"],
-        "This would leave an owner with no way to sign in."
+        "This would leave the owner alice with no way to sign in."
     );
 }
 
@@ -454,4 +495,56 @@ async fn duplicate_range_is_conflict_not_self_block() {
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body["error"], "conflict", "{body}");
     assert_eq!(body["message"], "That range is already on the list.");
+}
+
+#[tokio::test]
+async fn audit_failure_rolls_back_the_change() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, false, false).await;
+    let who = login_sudo(&e, &a).await;
+    let (status, _, body) = post_as(
+        &e.app,
+        "/api/allowlist",
+        &who,
+        json!({"cidr": "203.0.113.5"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["id"].as_str().unwrap().to_owned();
+
+    common::block_audit(&e.st.db).await;
+    let (status, _, body) = post_as(
+        &e.app,
+        "/api/allowlist",
+        &who,
+        json!({"cidr": "203.0.113.0/24"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    let (status, _, body) = delete(&e.app, &format!("/api/allowlist/{id}"), &who).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+
+    common::unblock_audit(&e.st.db).await;
+    let (_, _, body) = get_as(&e.app, "/api/allowlist", &who).await;
+    let cidrs: Vec<&str> = body["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["cidr"].as_str().unwrap())
+        .collect();
+    assert_eq!(cidrs, ["203.0.113.5/32"], "{body}");
+}
+
+#[tokio::test]
+async fn settings_audit_failure_rolls_back() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, true, false).await;
+    let who = login_sudo(&e, &a).await;
+    common::block_audit(&e.st.db).await;
+    let (status, _, body) =
+        put_json(&e, "/api/settings/auth", &who, settings_body(true, false)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    common::unblock_audit(&e.st.db).await;
+    let (_, _, body) = get_as(&e.app, "/api/settings/auth", &who).await;
+    assert_eq!(body, settings_body(true, true));
 }

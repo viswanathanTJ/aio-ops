@@ -164,7 +164,8 @@ impl Shared {
 /// Run one exchange. When it used a cached stream and failed at the
 /// transport level (write/read error, EOF, undecodable reply), the stream is
 /// presumed stale (agent restarted): reconnect once and retry once. Agent
-/// error responses and version mismatches are answers, never retried.
+/// error responses and version mismatches are answers, never retried, and
+/// neither is an op that is not idempotent.
 async fn exchange_with_retry(
     socket: &Path,
     cached: Option<UnixStream>,
@@ -173,11 +174,16 @@ async fn exchange_with_retry(
 ) -> Result<(UnixStream, Outcome), AgentCallError> {
     let had_cached = cached.is_some();
     match exchange(socket, cached, id, op.clone()).await {
-        Err(AgentCallError::Io(_) | AgentCallError::Protocol(_)) if had_cached => {
-            exchange(socket, None, id, op).await
-        }
+        Err(e) if had_cached && should_retry(&op, &e) => exchange(socket, None, id, op).await,
         other => other,
     }
+}
+
+/// A transport failure on a reused stream may mean the agent restarted, or
+/// that it already ran the op and the reply was lost. Only an idempotent op is
+/// safe to send again.
+fn should_retry(op: &Op, err: &AgentCallError) -> bool {
+    matches!(err, AgentCallError::Io(_) | AgentCallError::Protocol(_)) && op.is_idempotent()
 }
 
 async fn exchange(
@@ -243,4 +249,25 @@ async fn read_frame(s: &mut UnixStream) -> Result<Vec<u8>, AgentCallError> {
     let mut body = vec![0u8; len];
     s.read_exact(&mut body).await?;
     Ok(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_is_gated_on_idempotency() {
+        let stale = AgentCallError::Io(std::io::ErrorKind::BrokenPipe.into());
+        assert!(should_retry(&Op::Ping, &stale));
+        assert!(should_retry(
+            &Op::HostInfo,
+            &AgentCallError::Protocol("eof".into())
+        ));
+        assert!(!should_retry(&Op::Ping, &AgentCallError::Timeout));
+        assert!(!should_retry(&Op::Ping, &AgentCallError::VersionMismatch));
+        assert!(!should_retry(
+            &Op::Ping,
+            &AgentCallError::Agent(AgentError::Denied)
+        ));
+    }
 }

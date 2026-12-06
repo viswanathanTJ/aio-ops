@@ -1,5 +1,6 @@
 //! Users: roles, username rules and the repository functions.
 
+use std::collections::HashMap;
 use std::str::FromStr;
 
 use aio_ops_audit::LocalKey;
@@ -75,6 +76,10 @@ pub fn fold_username(raw: &str) -> Result<String, AuthError> {
     }
 }
 
+/// Names no person may take: the audit log uses them for actor kinds, so a user
+/// called one would read as the system, the CLI or an anonymous caller.
+const RESERVED_USERNAMES: [&str; 3] = ["system", "cli", "anonymous"];
+
 /// The WebAuthn user handle: the ULID's 16 bytes as a UUID.
 ///
 /// An `id` that is not a ULID is a `Validation` error.
@@ -89,17 +94,17 @@ pub fn id_from_handle(h: Uuid) -> String {
     Ulid::from(h).to_string()
 }
 
-struct Row {
-    id: String,
-    username: String,
-    email: Option<String>,
-    display_name: String,
-    role: String,
-    has_password: bool,
-    totp_enabled: bool,
-    totp_last_step: Option<i64>,
-    created_at: i64,
-    disabled_at: Option<i64>,
+pub(crate) struct Row {
+    pub(crate) id: String,
+    pub(crate) username: String,
+    pub(crate) email: Option<String>,
+    pub(crate) display_name: String,
+    pub(crate) role: String,
+    pub(crate) has_password: bool,
+    pub(crate) totp_enabled: bool,
+    pub(crate) totp_last_step: Option<i64>,
+    pub(crate) created_at: i64,
+    pub(crate) disabled_at: Option<i64>,
 }
 
 impl TryFrom<Row> for User {
@@ -143,18 +148,49 @@ pub async fn create(
     role: Role,
     now: i64,
 ) -> Result<User, AuthError> {
+    insert(db, username, display_name, email, role, now, None).await
+}
+
+/// [`create`] for a user who may not sign in yet (`disabled_at = now`): an
+/// invitee who has claimed an invite but not finished enrolling.
+pub async fn create_disabled(
+    db: &mut SqliteConnection,
+    username: &str,
+    display_name: &str,
+    email: Option<&str>,
+    role: Role,
+    now: i64,
+) -> Result<User, AuthError> {
+    insert(db, username, display_name, email, role, now, Some(now)).await
+}
+
+async fn insert(
+    db: &mut SqliteConnection,
+    username: &str,
+    display_name: &str,
+    email: Option<&str>,
+    role: Role,
+    now: i64,
+    disabled_at: Option<i64>,
+) -> Result<User, AuthError> {
     let username = fold_username(username)?;
+    if RESERVED_USERNAMES.contains(&username.as_str()) {
+        return Err(AuthError::Validation(
+            "That username is reserved. Choose another.".to_owned(),
+        ));
+    }
     let id = Ulid::generate().to_string();
     let role = role.as_str();
     sqlx::query!(
-        "INSERT INTO users (id, username, email, display_name, role, created_at) \
-         VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO users (id, username, email, display_name, role, created_at, disabled_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
         id,
         username,
         email,
         display_name,
         role,
         now,
+        disabled_at,
     )
     .execute(&mut *db)
     .await
@@ -246,6 +282,28 @@ pub async fn list(db: &mut SqliteConnection) -> Result<Vec<User>, AuthError> {
     .collect()
 }
 
+/// Usernames for the user ids in `ids`, as id → username. Ids that name no
+/// user (an id that is not a user's, or a removed account) are absent.
+pub async fn names_by_ids(
+    db: &mut SqliteConnection,
+    ids: &[String],
+) -> Result<HashMap<String, String>, AuthError> {
+    let mut names = HashMap::new();
+    // Well under SQLite's bound-variable limit per statement.
+    for chunk in ids.chunks(500) {
+        let mut q =
+            sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT id, username FROM users WHERE id IN (");
+        let mut sep = q.separated(", ");
+        for id in chunk {
+            sep.push_bind(id.as_str());
+        }
+        q.push(")");
+        let rows: Vec<(String, String)> = q.build_query_as().fetch_all(&mut *db).await?;
+        names.extend(rows);
+    }
+    Ok(names)
+}
+
 /// Sets or clears (`None`) the stored password hash.
 pub async fn set_password_hash(
     db: &mut SqliteConnection,
@@ -332,12 +390,64 @@ pub async fn record_totp_step(
 
 /// Removes the password hash and the TOTP seed together (account recovery).
 pub async fn clear_totp_and_password(db: &mut SqliteConnection, id: &str) -> Result<(), AuthError> {
-    sqlx::query!(
+    let updated = sqlx::query!(
         "UPDATE users SET password_hash = NULL, totp_secret = NULL, totp_last_step = NULL \
          WHERE id = ?",
         id
     )
     .execute(db)
-    .await?;
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        return Err(AuthError::NotFound);
+    }
     Ok(())
+}
+
+/// Sets a user's role. A missing user is `NotFound`. The last-owner guard
+/// lives in `user_admin`, which calls this inside its transaction.
+pub async fn set_role(db: &mut SqliteConnection, id: &str, role: Role) -> Result<(), AuthError> {
+    let role = role.as_str();
+    let updated = sqlx::query!("UPDATE users SET role = ? WHERE id = ?", role, id)
+        .execute(db)
+        .await?
+        .rows_affected();
+    if updated == 0 {
+        return Err(AuthError::NotFound);
+    }
+    Ok(())
+}
+
+/// Disables (`Some(at)`) or enables (`None`) a user. Does not touch sessions.
+pub async fn set_disabled(
+    db: &mut SqliteConnection,
+    id: &str,
+    at: Option<i64>,
+) -> Result<(), AuthError> {
+    let updated = sqlx::query!("UPDATE users SET disabled_at = ? WHERE id = ?", at, id)
+        .execute(db)
+        .await?
+        .rows_affected();
+    if updated == 0 {
+        return Err(AuthError::NotFound);
+    }
+    Ok(())
+}
+
+/// Deletes the user; passkeys, sessions and invites cascade. `false` if missing.
+pub async fn delete(db: &mut SqliteConnection, id: &str) -> Result<bool, AuthError> {
+    Ok(sqlx::query!("DELETE FROM users WHERE id = ?", id)
+        .execute(db)
+        .await?
+        .rows_affected()
+        == 1)
+}
+
+/// How many owners can sign in (not disabled).
+pub async fn enabled_owner_count(db: &mut SqliteConnection) -> Result<i64, AuthError> {
+    Ok(sqlx::query_scalar!(
+        "SELECT COUNT(*) FROM users WHERE role = 'owner' AND disabled_at IS NULL"
+    )
+    .fetch_one(db)
+    .await?)
 }

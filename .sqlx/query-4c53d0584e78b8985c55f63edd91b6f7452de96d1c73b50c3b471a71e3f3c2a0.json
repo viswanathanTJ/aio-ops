@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT (SELECT value FROM settings WHERE key = ?) AS \"scope?: String\",\n                  a.id AS \"id?\", a.cidr AS \"cidr?\", a.note AS \"note?\",\n                  a.created_by AS \"created_by?\", a.created_at AS \"created_at?\"\n           FROM (SELECT 1) LEFT JOIN allowlist a\n           ORDER BY a.created_at, a.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "scope?: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "settings",
+            "name": "value"
+          }
+        }
+      },
+      {
+        "name": "id?",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "allowlist",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "cidr?",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "allowlist",
+            "name": "cidr"
+          }
+        }
+      },
+      {
+        "name": "note?",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "allowlist",
+            "name": "note"
+          }
+        }
+      },
+      {
+        "name": "created_by?",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "allowlist",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "name": "created_at?",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "allowlist",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "4c53d0584e78b8985c55f63edd91b6f7452de96d1c73b50c3b471a71e3f3c2a0"
+}

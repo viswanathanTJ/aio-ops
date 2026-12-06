@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS(SELECT 1 FROM invites WHERE user_id = ? AND used_at IS NULL) AS \"p!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "p!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c8fa3ab7152a540f8a3b80b4516adf8fe9de92a65d06900beee6db372cac32c7"
+}

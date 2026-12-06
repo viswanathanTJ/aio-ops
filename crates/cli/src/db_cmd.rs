@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use aio_ops_audit::{Audit, LocalKey};
 use aio_ops_core::{Clock, Config};
-use aio_ops_db::sqlx::{Sqlite, SqlitePool, Transaction};
+use aio_ops_db::sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
 use anyhow::Context;
 use nix::unistd::{Group, User, geteuid, getgid, getgroups, getuid, setgid, setgroups, setuid};
 
@@ -17,7 +17,7 @@ use nix::unistd::{Group, User, geteuid, getgid, getgroups, getuid, setgid, setgr
 pub struct CliDb {
     pub pool: SqlitePool,
     pub key: Arc<LocalKey>,
-    pub audit: Audit,
+    pub audit: Arc<Audit>,
     /// Who is running the command: `SUDO_USER`, else the invoking user.
     pub actor: String,
     pub clock: Arc<dyn Clock>,
@@ -26,8 +26,8 @@ pub struct CliDb {
 
 impl CliDb {
     /// Starts a write transaction that takes the write lock up front (F7).
-    /// A command makes its data writes in one of these, commits, and only then
-    /// appends its audit entry.
+    /// A command makes its data writes and its audit entry ([`CliDb::record_in`])
+    /// in one of these, then commits.
     pub async fn tx(&self) -> anyhow::Result<Transaction<'_, Sqlite>> {
         self.pool
             .begin_with("BEGIN IMMEDIATE")
@@ -40,6 +40,8 @@ impl CliDb {
 pub enum Outcome {
     /// Printed to stdout; exit 0.
     Done(String),
+    /// The command already wrote its output to stdout; exit 0, nothing more.
+    Written,
     /// The input was not acceptable; printed to stderr, exit 2.
     Usage(String),
     /// The command could not do what was asked; printed to stderr, exit 1.
@@ -83,6 +85,7 @@ where
             println!("{text}");
             ExitCode::SUCCESS
         }
+        Ok(Outcome::Written) => ExitCode::SUCCESS,
         Ok(Outcome::Usage(msg)) => {
             eprintln!("{msg}");
             ExitCode::from(2)
@@ -99,7 +102,26 @@ where
 }
 
 impl CliDb {
-    /// Appends an audit entry for this command, attributed to the operator.
+    fn entry(
+        &self,
+        action: &str,
+        target: Option<String>,
+        summary: serde_json::Value,
+    ) -> aio_ops_audit::AuditEntry {
+        aio_ops_audit::AuditEntry {
+            actor_kind: aio_ops_audit::ActorKind::Cli,
+            actor_id: Some(self.actor.clone()),
+            ip: None,
+            user_agent: None,
+            action: action.to_owned(),
+            target,
+            summary,
+            result: aio_ops_audit::AuditResult::Ok,
+        }
+    }
+
+    /// Appends an audit entry for a command that changes no data, attributed
+    /// to the operator, in its own transaction.
     pub async fn record(
         &self,
         action: &str,
@@ -107,16 +129,23 @@ impl CliDb {
         summary: serde_json::Value,
     ) -> anyhow::Result<()> {
         self.audit
-            .append(aio_ops_audit::AuditEntry {
-                actor_kind: aio_ops_audit::ActorKind::Cli,
-                actor_id: Some(self.actor.clone()),
-                ip: None,
-                user_agent: None,
-                action: action.to_owned(),
-                target,
-                summary,
-                result: aio_ops_audit::AuditResult::Ok,
-            })
+            .append(self.entry(action, target, summary))
+            .await
+            .context("cannot write the audit entry")?;
+        Ok(())
+    }
+
+    /// Appends the audit entry inside the command's write transaction (from
+    /// [`CliDb::tx`]), so the change and its entry commit or roll back together.
+    pub async fn record_in(
+        &self,
+        db: &mut SqliteConnection,
+        action: &str,
+        target: Option<String>,
+        summary: serde_json::Value,
+    ) -> anyhow::Result<()> {
+        self.audit
+            .append_in(db, self.entry(action, target, summary))
             .await
             .context("cannot write the audit entry")?;
         Ok(())
@@ -222,7 +251,7 @@ pub async fn open_as(config: Config, actor: String) -> anyhow::Result<CliDb> {
     ));
     #[cfg(not(feature = "e2e-test-hooks"))]
     let clock: Arc<dyn Clock> = Arc::new(aio_ops_core::SystemClock);
-    let audit = Audit::new(pool.clone(), key.clone(), clock.clone());
+    let audit = Arc::new(Audit::new(pool.clone(), key.clone(), clock.clone()));
     Ok(CliDb {
         pool,
         key,

@@ -9,7 +9,7 @@ Kuma), a backup UI (Backrest), a metrics agent (Beszel, Netdata) and
 hand-written nginx, certbot and cron scripts. It is written in Rust and targets
 under 60 MB of RAM and under 1% CPU at idle.
 
-**Status: M0a and M0b done: setup and sign-in work; users, roles and the audit screen arrive in M0c.**
+**Status: M0 (M0a–M0c) done: setup, sign-in, users, roles, invites and the audit log work. The first release, v0.0.1, follows once the owner signs it off.**
 
 ## Design principles
 
@@ -166,12 +166,17 @@ All features below are planned. The milestone is shown next to each area.
 - Per-plan enable/disable and a global "Pause all" with undo.
 
 ### Users, roles and audit (planned: M0)
-- Roles: Owner, Operator, Viewer.
-- Invite users by a 48-hour email link; they register a passkey or password plus TOTP.
-- Append-only, hash-chained audit log of actor, IP, action, target, before/after
-  summary (never secret values) and result; export as JSON or CSV; kept 1 year by default.
+- Roles: Owner, Operator, Viewer. (M0c)
+- Invite users by a single-use link, valid 48 hours; they register a passkey or password plus TOTP. (M0c)
+  The owner copies the link from the screen. Sending it by email is planned.
+- Append-only, hash-chained audit log of actor, IP, action, target, summary
+  (never secret values) and result; filters, chain verification, export as JSON or CSV;
+  kept 1 year by default. (M0c) Before/after diffs in the summary are planned.
+  An export is streamed: a CSV cut off by a server error has no end marker (a JSON one
+  loses its closing `]`), so check the last `seq` against the log before relying on it.
 
 ### CLI and API (planned: M0 skeleton, full commands M3)
+- Break-glass commands on the server: `setup-token`, `allowlist`, `user list|reset-passkeys` (M0b) and `audit verify|export` (M0c).
 - The same binary is the CLI and also installs alone on Linux, macOS and Windows.
 - Browser login with a passkey: loopback callback (OAuth code + PKCE), paste-a-code
   for SSH sessions, or a device code. Tokens live in the OS keychain.
@@ -194,7 +199,7 @@ All features below are planned. The milestone is shown next to each area.
 - Tabs, search in scrollback, per-app snippets that are never auto-run, and an admin
   view with kill session and read-only live watch.
 
-## Using AIO Ops (M0b)
+## Using AIO Ops
 
 ### First-run setup
 
@@ -288,6 +293,78 @@ URL, your username, the 10 recovery codes and the two break-glass commands above
 (`aio-ops allowlist add` and `aio-ops user reset-passkeys`). Keep it somewhere
 safe and offline.
 
+### Users and roles
+
+Owners manage people on the **Users** screen. Operators and Viewers do not see it in the
+navigation, and the API refuses them (403, "Only an owner can do this.").
+
+| Action | Owner | Operator | Viewer |
+|---|---|---|---|
+| View dashboard shell, own sessions | yes | yes | yes |
+| View audit log | yes | yes | yes |
+| Export audit log | yes (sudo) | yes (sudo) | yes (sudo) |
+| Users, invites, roles | yes (sudo) | no | no |
+| Allowlist, sign-in settings | yes (sudo) | no | no |
+| Manage own passkeys, password and authenticator | yes | yes | yes |
+
+"Sudo" means a fresh confirmation: a passkey check, or password plus code. It lasts 10 minutes.
+Every owner action on other users asks for it when it has lapsed. Listing users and invites
+needs the Owner role only.
+
+- **Inviting.** Choose Invite user, pick the role (Operator or Viewer) and, optionally,
+  an email to remember who it is for. AIO Ops sends no email in M0. The invite link,
+  for example `https://ops.example.com/invite?token=...`, is shown once: copy it then, because
+  it cannot be shown again. It works once and expires after 48 hours. An owner can revoke an
+  open invite from the Invites list. An expired link shows "This invite has expired. Ask for a new one."
+- **Accepting.** The invitee opens the link, chooses a username and a display name, then
+  registers a passkey, or sets a password (12 characters or more) and an authenticator
+  app. They save 10 recovery codes and are signed in. The invite page follows the IP
+  allowlist like sign-in does, and only offers the sign-in methods the owner has turned on.
+- **Last owner.** The last enabled owner cannot be demoted, disabled or removed:
+  "There must be at least one owner." Make another person an owner first.
+  You also cannot disable or remove your own account.
+- **Changing a role** signs that person out everywhere, so the new role applies at their next sign-in.
+- **Disable, enable, remove, sign out.** From a user's actions menu an owner can
+  disable an account (it ends all their sessions and refuses sign-in until enabled again),
+  sign them out everywhere, or remove them. Removing deletes the account and its sessions, and asks
+  you to type the username to confirm. A person who has not finished accepting an invite
+  cannot have their role or status changed until they do (revoke the invite instead). Each of these actions is written to the audit log.
+
+### Audit log
+
+The **Audit log** screen is open to every role. It is an append-only, hash-chained log:
+each entry includes the hash of the one before it, so editing, deleting or inserting a past entry
+is detectable.
+
+- **What is recorded.** Sign-ins, failures and lockouts, sudo confirmations, sign-out,
+  recovery-code use, passkey, password and authenticator changes, setup steps, user, role and invite
+  changes, allowlist and sign-in method changes, blocked requests, server start, audit
+  exports and pruning. Each entry has the time, actor (a username, `system`, `cli` or
+  anonymous), source IP, action, target and result (OK, Denied or Error). Passwords, codes, tokens and invite
+  links are never written to it.
+- **Filters.** Categories (Sign-in, Account, Users, Security, Setup, System), actor, and
+  a time range (last 24 hours, 7 days, 30 days or all time). Expand a row to see its summary and entry hash.
+- **Verify chain.** Recomputes every hash from the oldest kept entry. When it passes, the
+  header shows the number of entries checked. When it fails you see "Chain broken at entry #N.
+  Entries from there on can't be trusted." N is the first entry that does not match: that entry,
+  or one before it, was changed, removed or inserted outside AIO Ops. `sudo aio-ops audit verify` does the same check from the server.
+- **Export.** Export JSON or Export CSV downloads the entries that match the current filters.
+  It needs sudo, for every role, and is itself recorded.
+  - **JSON** holds every field exactly as stored, with the hashes in hex, so you can verify it yourself.
+  - **CSV** is made for spreadsheets: a cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage
+    return gets a leading `'` so it is read as text, never as a formula. Remove the `'` if you need the exact text.
+  - An export is streamed: a CSV cut off by a server error has no end marker (a JSON one
+    loses its closing `]`), so check the last `seq` against the log before relying on it.
+- **Retention.** Entries are kept 365 days. A daily job (the first run is about a minute after
+  the server starts) deletes older entries and writes an `audit.pruned` entry that
+  names the new first entry as an anchor, so verification keeps working: it then starts at the
+  anchor and says so. To keep entries longer (here 730 days), run this on the server;
+  it takes effect at the next daily run or server restart. The allowed range is 1 to 36500 days: a larger number is read as 36500, and a value below 1 or not a number is read as 365:
+
+```sh
+sudo sqlite3 /var/lib/aio-ops/aio-ops.db "INSERT OR REPLACE INTO settings(key,value) VALUES('audit_retention_days','730')"
+```
+
 ### CLI reference
 
 | Command | What it does |
@@ -301,8 +378,10 @@ safe and offline.
 | `aio-ops allowlist remove <IP_OR_CIDR_OR_ID> [--config <CONFIG>]` | Remove an entry, a range or an entry id. Removing the last entry opens the panel to every IP. |
 | `aio-ops user list [--config <CONFIG>]` | List users. |
 | `aio-ops user reset-passkeys <USERNAME> [--config <CONFIG>]` | Reset a user's passkeys and print a single-use enrolment link (30 minutes). |
+| `aio-ops audit verify [--config <CONFIG>]` | Check the audit log's hash chain. Read only, writes no entry. Exits 0 when intact, 1 when broken ("Audit chain broken at entry #N ..."). |
+| `aio-ops audit export --format <json\|csv> [--config <CONFIG>]` | Write the whole log to stdout. Not filtered, needs no sudo, and is recorded in the audit log. |
 
-`setup-token`, `allowlist` and `user` are break-glass commands: run them as root on the server.
+`setup-token`, `allowlist`, `user` and `audit` are break-glass commands: run them as root on the server. They work while the server runs.
 
 ## Architecture
 

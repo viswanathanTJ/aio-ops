@@ -1,7 +1,7 @@
-import type { Browser, Page } from '@playwright/test';
+import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { en } from '../../web/src/lib/i18n/en.ts';
 import { confirmSudo, ensureOwner, signIn } from '../fixtures/owner.ts';
-import { expect, test } from '../fixtures/server.ts';
+import { collectCspViolations, expect, expectNoThirdPartyRequests, test } from '../fixtures/server.ts';
 
 // Both tests change the allowlist (and the first spends the sudo window): own server each.
 test.use({ isolated: true });
@@ -12,6 +12,14 @@ async function contextFrom(browser: Browser, baseURL: string, ip: string) {
 }
 
 const blockedCopy = (page: Page) => page.getByRole('heading', { name: en['error.ipBlocked'] });
+
+/** Opens the page a blocked client sees, with the third-party and CSP guards armed first. */
+async function openBlocked(context: BrowserContext) {
+  const page = await context.newPage();
+  expectNoThirdPartyRequests(page);
+  const csp = await collectCspViolations(page);
+  return { page, csp };
+}
 
 test('whole-panel allowlist blocks an unlisted IP and exempts /hooks', async ({ page, server, browser }) => {
   await signIn(page, await ensureOwner(page, server));
@@ -25,10 +33,11 @@ test('whole-panel allowlist blocks an unlisted IP and exempts /hooks', async ({ 
 
   const outsider = await contextFrom(browser, server.url, '203.0.113.7');
   try {
-    const blocked = await outsider.newPage();
+    const { page: blocked, csp } = await openBlocked(outsider);
     const res = await blocked.goto('/');
     expect(res?.status()).toBe(403);
     await expect(blockedCopy(blocked)).toBeVisible();
+    expect(csp.all(), 'CSP violations on the blocked page').toEqual([]);
 
     expect((await outsider.request.get('/api/health')).status()).toBe(403);
     // Webhooks come from third parties: no allowlist, so the request reaches the router (no such hook: 404).
@@ -46,9 +55,10 @@ test('break-glass allowlist add lets the blocked IP back in', async ({ page, ser
 
   const outsider = await contextFrom(browser, server.url, '203.0.113.8');
   try {
-    const blocked = await outsider.newPage();
+    const { page: blocked, csp } = await openBlocked(outsider);
     expect((await blocked.goto('/'))?.status()).toBe(403);
     await expect(blockedCopy(blocked)).toBeVisible();
+    expect(csp.all(), 'CSP violations on the blocked page').toEqual([]);
 
     const added = await server.cli(['allowlist', 'add', '203.0.113.8']);
     expect(added.code, added.stderr).toBe(0);

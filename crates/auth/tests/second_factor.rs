@@ -131,11 +131,12 @@ async fn verify_totp_replay_rejected() {
 async fn verify_totp_wrong_code_and_lock() {
     let (_d, pool, key, _pw, id) = setup().await;
     with_totp(&pool, &key, &id).await;
-    for _ in 0..4 {
+    for n in 1..=4 {
         let e = second_factor::verify_totp(&pool, &key, &id, "000000", ip(), NOW)
             .await
             .unwrap_err();
-        assert!(matches!(e, AuthError::Mismatch | AuthError::Locked { .. }));
+        assert!(matches!(e, AuthError::Mismatch), "{n}: {e:?}");
+        assert_eq!(failures(&pool, "pw:user:owner").await, Some(n));
     }
     let e = second_factor::verify_totp(&pool, &key, &id, "000000", ip(), NOW)
         .await
@@ -165,4 +166,92 @@ async fn concurrent_verify_totp_same_code_one_wins() {
         }
     }
     assert_eq!(wins, 1);
+}
+
+#[tokio::test]
+async fn wrong_code_counts_exactly_one_failure_on_each_key() {
+    let (_d, pool, key, _pw, id) = setup().await;
+    with_totp(&pool, &key, &id).await;
+    let e = second_factor::verify_totp(&pool, &key, &id, "000000", ip(), NOW)
+        .await
+        .unwrap_err();
+    assert!(matches!(e, AuthError::Mismatch));
+    assert_eq!(failures(&pool, "pw:user:owner").await, Some(1));
+    assert_eq!(failures(&pool, "pw:ip:192.0.2.7").await, Some(1));
+}
+
+#[tokio::test]
+async fn verify_totp_unknown_user_counts_ip_failure() {
+    let (_d, pool, key, _pw, _id) = setup().await;
+    let e = second_factor::verify_totp(&pool, &key, "no-such-id", "000000", ip(), NOW)
+        .await
+        .unwrap_err();
+    assert!(matches!(e, AuthError::Mismatch));
+    assert_eq!(failures(&pool, "pw:ip:192.0.2.7").await, Some(1));
+    assert_eq!(failures(&pool, "pw:user:owner").await, None);
+}
+
+#[tokio::test]
+async fn disabled_user_password_is_mismatch() {
+    let (_d, pool, _k, pw, id) = setup().await;
+    let mut c = pool.acquire().await.unwrap();
+    users::set_disabled(&mut c, &id, Some(5)).await.unwrap();
+    drop(c);
+    let e = second_factor::verify_password(&pool, &pw, "owner", PW, ip(), NOW)
+        .await
+        .unwrap_err();
+    assert!(matches!(e, AuthError::Mismatch), "{e:?}");
+    assert_eq!(failures(&pool, "pw:user:owner").await, Some(1));
+}
+
+#[tokio::test]
+async fn disabled_user_totp_is_mismatch_even_with_the_right_code() {
+    let (_d, pool, key, _pw, id) = setup().await;
+    let secret = with_totp(&pool, &key, &id).await;
+    let mut c = pool.acquire().await.unwrap();
+    users::set_disabled(&mut c, &id, Some(5)).await.unwrap();
+    drop(c);
+    let code = totp::code_at(&secret, NOW);
+    let e = second_factor::verify_totp(&pool, &key, &id, &code, ip(), NOW)
+        .await
+        .unwrap_err();
+    assert!(matches!(e, AuthError::Mismatch), "{e:?}");
+    assert_eq!(failures(&pool, "pw:ip:192.0.2.7").await, Some(1));
+}
+
+#[tokio::test]
+async fn user_without_seed_totp_is_mismatch() {
+    let (_d, pool, key, _pw, id) = setup().await;
+    let e = second_factor::verify_totp(&pool, &key, &id, "123456", ip(), NOW)
+        .await
+        .unwrap_err();
+    assert!(matches!(e, AuthError::Mismatch), "{e:?}");
+    assert_eq!(failures(&pool, "pw:user:owner").await, Some(1));
+}
+
+#[tokio::test]
+async fn ip_lock_applies_before_user_lookup() {
+    let (_d, pool, key, _pw, id) = setup().await;
+    let mut c = pool.acquire().await.unwrap();
+    aio_ops_auth::lockout::record_failure(&mut c, &[aio_ops_auth::lockout::ip_key(ip())], NOW)
+        .await
+        .unwrap();
+    for _ in 1..aio_ops_auth::lockout::MAX_FAILURES {
+        aio_ops_auth::lockout::record_failure(&mut c, &[aio_ops_auth::lockout::ip_key(ip())], NOW)
+            .await
+            .unwrap();
+    }
+    drop(c);
+    // A user that does not exist is refused as locked, not as a mismatch.
+    for user_id in ["no-such-id", id.as_str()] {
+        let e = second_factor::verify_totp(&pool, &key, user_id, "000000", ip(), NOW + 1)
+            .await
+            .unwrap_err();
+        assert!(matches!(e, AuthError::Locked { .. }), "{user_id}: {e:?}");
+    }
+    assert_eq!(
+        failures(&pool, "pw:user:owner").await,
+        None,
+        "no user key was touched"
+    );
 }

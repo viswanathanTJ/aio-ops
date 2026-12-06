@@ -40,15 +40,58 @@ export interface CspViolation {
 }
 
 /**
- * Await before navigating. Records `securitypolicyviolation` events (they survive navigations) and
- * console errors that mention the Content Security Policy.
+ * A regex that matches `template` (an `en` string with `{name}` placeholders) with each
+ * placeholder standing for any text: for names the page fills in at run time. Not anchored, so it
+ * also finds the template inside a longer text.
  */
-export async function collectCspViolations(page: Page): Promise<{ all: () => CspViolation[] }> {
+export function templateRegex(template: string, flags?: string): RegExp {
+  const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(template.split(/\{\w+\}/).map(literal).join('.+'), flags);
+}
+
+/**
+ * Await before navigating. Records `securitypolicyviolation` events (they survive navigations) and
+ * console errors that mention the Content Security Policy, and every element that gets a `style`
+ * attribute (`unexpectedInlineStyles`). Call it on every page a test visits, in every browser
+ * context: the observer lives in that page only.
+ *
+ * Exactly two things are exempt from the inline-style check:
+ * - `#svelte-announcer`: SvelteKit's route announcer carries an inline style it sets itself,
+ *   and the CSP report for it cannot be told apart from an app-made one.
+ * - `[data-cssom-style]`: an element a script positions through the CSSOM (`el.style.x = ...`),
+ *   which CSP does not govern but which still shows up as a `style` attribute. Only
+ *   UserRow.svelte's popover menu uses it.
+ */
+export async function collectCspViolations(
+  page: Page
+): Promise<{ all: () => CspViolation[]; unexpectedInlineStyles: () => string[] }> {
+  const styled: string[] = [];
+  await page.exposeFunction('__aioInlineStyle', (what: string) => styled.push(what));
   const found: CspViolation[] = [];
   await page.exposeFunction('__aioCspViolation', (v: Omit<CspViolation, 'source'>) => {
     found.push({ source: 'event', ...v });
   });
   await page.addInitScript(() => {
+    // Records every element that gets (or arrives with) a `style` attribute, with its id. The
+    // route announcer (#svelte-announcer) is the one known case; a script that positions an
+    // element through the CSSOM marks it `data-cssom-style` to say so. Anything else is reported.
+    const report = (window as unknown as Record<string, (v: string) => void>).__aioInlineStyle;
+    const check = (el: Element) => {
+      if (el.id === 'svelte-announcer' || el.hasAttribute('data-cssom-style')) return;
+      report(`${el.tagName.toLowerCase()}#${el.id}.${el.className} style="${el.getAttribute('style')}"`);
+    };
+    new MutationObserver((records) => {
+      for (const r of records) {
+        if (r.type === 'attributes') check(r.target as Element);
+        else {
+          for (const n of r.addedNodes) {
+            if (!(n instanceof Element)) continue;
+            if (n.hasAttribute('style')) check(n);
+            n.querySelectorAll('[style]').forEach(check);
+          }
+        }
+      }
+    }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['style'] });
     document.addEventListener('securitypolicyviolation', (e) => {
       (window as unknown as Record<string, (v: unknown) => void>).__aioCspViolation({
         violatedDirective: e.violatedDirective,
@@ -63,5 +106,5 @@ export async function collectCspViolations(page: Page): Promise<{ all: () => Csp
       found.push({ source: 'console', violatedDirective: '', blockedURI: '', sample: msg.text(), sourceFile: '' });
     }
   });
-  return { all: () => [...found] };
+  return { all: () => [...found], unexpectedInlineStyles: () => [...styled] };
 }

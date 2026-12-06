@@ -82,7 +82,7 @@ pub fn verify_code(
     last_step.is_none_or(|last| step > last).then_some(step)
 }
 
-/// The code valid at `unix_secs`. For tests and the e2e hooks.
+/// The code valid at `unix_secs`. Test and enrolment aid; never log its output.
 ///
 /// # Panics
 /// If the seed is shorter than 128 bits or `unix_secs` is negative.

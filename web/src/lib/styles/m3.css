@@ -73,6 +73,12 @@ a {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
+/* Pages move focus to their heading on every step change; keep that visible, with a little room. */
+h1[tabindex='-1']:focus-visible,
+h2[tabindex='-1']:focus-visible {
+  outline-offset: 4px;
+  border-radius: var(--r-s);
+}
 .mono {
   font-family: var(--mono);
   font-size: 12.5px;
@@ -261,4 +267,36 @@ a {
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* Modal dialogs */
+dialog.modal {
+  width: min(480px, calc(100vw - 32px));
+  padding: 24px;
+  border: 0;
+  border-radius: var(--r-xl);
+  background: var(--surface-c-high);
+  color: var(--on-surface);
+  box-shadow: var(--shadow);
+}
+dialog.modal::backdrop {
+  background: rgb(0 0 0 / 0.5);
+}
+dialog.modal[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+dialog.modal h2 {
+  margin: 0;
+  font-size: var(--fs-headline);
+  font-weight: 400;
+}
+dialog.modal p {
+  margin: 0;
+}
+dialog.modal .actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }

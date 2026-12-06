@@ -19,9 +19,10 @@ use utoipa::ToSchema;
 use webauthn_rs_proto::{PublicKeyCredential, RequestChallengeResponse};
 
 use crate::audit_ctx;
+use crate::cookies;
 use crate::extract::{ApiJson, ReqMeta};
-use crate::routes::session::{SignedIn, sign_in};
-use crate::util::internal;
+use crate::routes::session::{SignedIn, sign_in, sign_in_in};
+use crate::util::{audit_in, commit, immediate, internal};
 use crate::{ApiError, AppState, ErrorBody};
 
 /// How long a password-step ticket stays valid.
@@ -104,9 +105,11 @@ async fn require_password_method(state: &AppState) -> Result<(), ApiError> {
 }
 
 /// Runs `attempt` unless one of `keys` is already locked, and appends
-/// `auth.locked` when this very attempt tripped a lock.
+/// `auth.locked` (throttled per address) when this very attempt tripped a lock.
+/// `actor` is the signed-in user, for a step-up; `None` before sign-in.
 pub(crate) async fn guarded<T>(
     state: &AppState,
+    actor: Option<&User>,
     meta: &ReqMeta,
     keys: &[String],
     scope: &str,
@@ -125,18 +128,20 @@ pub(crate) async fn guarded<T>(
     match attempt.await {
         Ok(v) => Ok(v),
         Err(e @ AuthError::Locked { .. }) => {
-            state
-                .audit
-                .append(audit_ctx::entry(
-                    "auth.locked",
-                    None,
-                    meta,
-                    None,
-                    serde_json::json!({ "scope": scope }),
-                    AuditResult::Denied,
-                ))
-                .await
-                .map_err(|e| internal(e, "cannot write the lockout audit entry"))?;
+            if state.failed_auth_log.admit_ip(meta.ip, now) {
+                state
+                    .audit
+                    .append(audit_ctx::entry(
+                        "auth.locked",
+                        actor,
+                        meta,
+                        None,
+                        serde_json::json!({ "scope": scope }),
+                        AuditResult::Denied,
+                    ))
+                    .await
+                    .map_err(|e| internal(e, "cannot write the lockout audit entry"))?;
+            }
             Err(ApiError::from_auth(e, now))
         }
         Err(e) => Err(ApiError::from_auth(e, now)),
@@ -212,18 +217,22 @@ pub(crate) async fn signin_passkey_finish(
             Ok((jar, Json(signed_in)))
         }
         Err(AuthError::Mismatch) => {
-            state
-                .audit
-                .append(audit_ctx::entry(
-                    "auth.signin_failed",
-                    None,
-                    &meta,
-                    None,
-                    serde_json::json!({ "method": "passkey" }),
-                    AuditResult::Denied,
-                ))
-                .await
-                .map_err(|e| internal(e, "cannot write the failed sign-in audit entry"))?;
+            // Passkey failures never lock, so this is the path a flood takes:
+            // only the first few per address per minute reach the log.
+            if state.failed_auth_log.admit_ip(meta.ip, now) {
+                state
+                    .audit
+                    .append(audit_ctx::entry(
+                        "auth.signin_failed",
+                        None,
+                        &meta,
+                        None,
+                        serde_json::json!({ "method": "passkey" }),
+                        AuditResult::Denied,
+                    ))
+                    .await
+                    .map_err(|e| internal(e, "cannot write the failed sign-in audit entry"))?;
+            }
             Err(ApiError::mismatch())
         }
         Err(e) => Err(e.into()),
@@ -252,6 +261,7 @@ pub(crate) async fn signin_password(
     let keys = second_factor::attempt_keys(&body.username, meta.ip);
     let user = guarded(
         &state,
+        None,
         &meta,
         &keys,
         "password",
@@ -302,13 +312,10 @@ pub(crate) async fn signin_password(
     }))
 }
 
-/// The enabled user a password-step ticket was issued for.
-async fn ticket_user(state: &AppState, ticket: &str, now: i64) -> Result<Option<User>, ApiError> {
-    let mut c = state
-        .db
-        .acquire()
-        .await
-        .map_err(|e| internal(e, "cannot get a database connection"))?;
+/// The enabled user a password-step ticket was issued for. A database error is
+/// an error (500), never "no such ticket" (401).
+async fn ticket_user(state: &AppState, ticket: &str, now: i64) -> Result<Option<User>, AuthError> {
+    let mut c = state.db.acquire().await?;
     let Some((Some(user_id), _)) =
         challenges::get_secret(&mut c, ticket, ChallengeKind::PasswordOk, now).await?
     else {
@@ -345,6 +352,7 @@ pub(crate) async fn signin_totp(
     let keys = lockout::password_keys(&user.username, meta.ip);
     guarded(
         &state,
+        None,
         &meta,
         &keys,
         "totp",
@@ -369,6 +377,21 @@ async fn spend_ticket(state: &AppState, ticket: &str, now: i64) -> Result<(), Ap
         .ok_or_else(ApiError::unauthorized)
 }
 
+/// Counts a failed recovery attempt and returns its error (`Locked` on the
+/// failure that trips the lock, else `Mismatch`).
+async fn recovery_denied(state: &AppState, meta: &ReqMeta, keys: &[String], now: i64) -> ApiError {
+    let counted = guarded(state, None, meta, keys, "recovery", async {
+        Err::<std::convert::Infallible, _>(
+            second_factor::recovery_failed(&state.db, meta.ip, now).await,
+        )
+    })
+    .await;
+    match counted {
+        Err(e) => e,
+        Ok(never) => match never {},
+    }
+}
+
 /// Signs in with a one-time recovery code.
 #[utoipa::path(
     post,
@@ -388,42 +411,46 @@ pub(crate) async fn signin_recovery(
 ) -> Result<(CookieJar, Json<SignedIn>), ApiError> {
     let now = now_unix(&*state.clock);
     let keys = lockout::recovery_keys(meta.ip);
-    let user = guarded(&state, &meta, &keys, "recovery", async {
-        let candidate = match (&body.ticket, &body.username) {
-            (Some(ticket), _) => ticket_user(&state, ticket, now)
-                .await
-                .map_err(|_| AuthError::Mismatch)?,
+    // The lockout check and the lookup run before the write transaction; the
+    // code's spend, the ticket, the session and both audit rows commit as one,
+    // so any failure leaves the code unused.
+    let candidate = guarded(&state, None, &meta, &keys, "recovery", async {
+        match (&body.ticket, &body.username) {
+            (Some(ticket), _) => ticket_user(&state, ticket, now).await,
             (None, Some(name)) => {
                 let mut c = state.db.acquire().await?;
-                users::by_username(&mut c, name).await?
+                Ok(users::by_username(&mut c, name).await?)
             }
-            (None, None) => None,
-        };
-        second_factor::verify_recovery(&state.db, &state.key, candidate, &body.code, meta.ip, now)
-            .await
+            (None, None) => Ok(None),
+        }
     })
     .await?;
-    if let Some(ticket) = &body.ticket {
-        // Best effort: the code is already spent.
-        let mut c = state
-            .db
-            .acquire()
-            .await
-            .map_err(|e| internal(e, "cannot get a database connection"))?;
-        challenges::delete_secret(&mut c, ticket).await?;
+    // No usable candidate: nothing to spend, so no write transaction either.
+    let Some(user) = second_factor::recovery_candidate(candidate) else {
+        return Err(recovery_denied(&state, &meta, &keys, now).await);
+    };
+    let mut tx = immediate(&state).await?;
+    if !second_factor::spend_recovery_in(&mut tx, &state.key, &user, &body.code, now).await? {
+        drop(tx);
+        return Err(recovery_denied(&state, &meta, &keys, now).await);
     }
-    let (jar, signed_in) = sign_in(&state, &user, &meta, jar, "recovery").await?;
-    state
-        .audit
-        .append(audit_ctx::entry(
+    if let Some(ticket) = &body.ticket {
+        challenges::delete_secret(&mut tx, ticket).await?;
+    }
+    let (token, signed_in) = sign_in_in(&state, &mut tx, &user, &meta, &jar, "recovery").await?;
+    audit_in(
+        &state,
+        &mut tx,
+        audit_ctx::entry(
             "auth.recovery_used",
             Some(&user),
             &meta,
             None,
             serde_json::json!({ "left": signed_in.recovery_codes_left }),
             AuditResult::Ok,
-        ))
-        .await
-        .map_err(|e| internal(e, "cannot write the recovery audit entry"))?;
-    Ok((jar, Json(signed_in)))
+        ),
+    )
+    .await?;
+    commit(tx).await?;
+    Ok((jar.add(cookies::session_cookie(&token)), Json(signed_in)))
 }

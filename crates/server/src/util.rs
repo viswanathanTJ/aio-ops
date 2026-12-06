@@ -12,6 +12,55 @@ pub(crate) fn internal(e: impl std::fmt::Display, what: &str) -> ApiError {
     ApiError::internal()
 }
 
+/// A write transaction opened with `BEGIN IMMEDIATE`.
+pub(crate) type Tx = aio_ops_db::sqlx::Transaction<'static, aio_ops_db::sqlx::Sqlite>;
+
+/// Starts the one write transaction a handler runs its change and audit row in.
+pub(crate) async fn immediate(state: &crate::AppState) -> Result<Tx, ApiError> {
+    state
+        .db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| internal(e, "cannot start a transaction"))
+}
+
+/// Commits `tx`; the change and its audit row land together or not at all.
+pub(crate) async fn commit(tx: Tx) -> Result<(), ApiError> {
+    tx.commit()
+        .await
+        .map_err(|e| internal(e, "cannot commit the change"))
+}
+
+/// Writes `entry` on `tx`; a failure is a 500 and the caller's rollback
+/// takes the change with it.
+pub(crate) async fn audit_in(
+    state: &crate::AppState,
+    tx: &mut Tx,
+    entry: aio_ops_audit::AuditEntry,
+) -> Result<(), ApiError> {
+    state
+        .audit
+        .append_in(tx, entry)
+        .await
+        .map_err(|e| internal(e, "cannot write the audit entry"))?;
+    Ok(())
+}
+
+/// Re-reads the acting user inside the write transaction and refuses unless
+/// they are still an enabled owner. The extractor checked the role on another
+/// connection; an owner demoted or disabled in between must not slip a change
+/// through (TOCTOU).
+pub(crate) async fn actor_still_owner(
+    tx: &mut Tx,
+    actor: &aio_ops_auth::User,
+) -> Result<(), ApiError> {
+    let now = aio_ops_auth::users::by_id(tx, &actor.id).await?;
+    match now {
+        Some(u) if u.role == aio_ops_auth::Role::Owner && u.disabled_at.is_none() => Ok(()),
+        _ => Err(ApiError::forbidden("Only an owner can do this.")),
+    }
+}
+
 /// Unix seconds as an RFC 3339 UTC string.
 pub(crate) fn rfc3339(unix: i64) -> Result<String, ApiError> {
     time::OffsetDateTime::from_unix_timestamp(unix)

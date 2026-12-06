@@ -58,6 +58,7 @@
   let lockout = $state(false);
   let password = $state('');
   let heading = $state<HTMLElement>();
+  let redirectTimer: ReturnType<typeof setTimeout> | undefined;
 
   const showSecond = $derived((setup?.passkeys.length ?? 0) > 1);
 
@@ -114,6 +115,7 @@
         else phase = 'failed';
       }
     })();
+    return () => clearTimeout(redirectTimer);
   });
 
   $effect(() => {
@@ -122,14 +124,27 @@
     heading?.focus();
   });
 
-  /** One action: busy while it runs, any failure shown as text. A 404 means the link no longer works. */
+  /** Whether the server no longer knows this tab's token (the one call that answers 404 for that alone). */
+  async function tokenGone(): Promise<boolean> {
+    try {
+      await refresh();
+      return false;
+    } catch (e) {
+      return e instanceof ApiFailure && e.status === 404;
+    }
+  }
+
+  /**
+   * One action: busy while it runs, any failure shown as text. A 404 means the link no longer
+   * works only when the token itself is gone; any other 404 is shown like any other failure.
+   */
   async function run(action: () => Promise<void>) {
     busy = true;
     error = null;
     try {
       await action();
     } catch (e) {
-      if (e instanceof ApiFailure && e.status === 404) phase = 'not-found';
+      if (e instanceof ApiFailure && e.status === 404 && (await tokenGone())) phase = 'not-found';
       else error = e instanceof ApiFailure ? errorText(e) : t('error.passkeyFailed');
     } finally {
       busy = false;
@@ -212,8 +227,8 @@
       } catch (e) {
         // The ranges would lock this very address out: ask for a typed confirmation.
         if (e instanceof ApiFailure && e.code === 'self_block' && choice === 'ranges') {
+          // The lockout text below already carries the server's wording: show it once.
           lockout = true;
-          error = errorText(e);
         } else {
           throw e;
         }
@@ -244,7 +259,7 @@
       sessionStorage.removeItem(TOKEN_KEY);
       codes = [];
       phase = 'done';
-      setTimeout(() => void goto(resolve('/(app)')), 1500);
+      redirectTimer = setTimeout(() => void goto(resolve('/(app)')), 1500);
     });
   }
 </script>
@@ -405,9 +420,6 @@
     margin: 0 0 6px;
     font-size: 28px;
     font-weight: 400;
-  }
-  h1:focus {
-    outline: none;
   }
   p {
     margin: 0;

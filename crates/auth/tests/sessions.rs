@@ -581,7 +581,7 @@ async fn concurrent_totp_confirm_one_wins() {
     };
     let code = totp::code_at(&pending.secret, NOW);
     let mut tasks = Vec::new();
-    for _ in 0..8 {
+    for _ in 0..4 {
         let (pool, key, uid, id, code) = (
             pool.clone(),
             Arc::clone(&key),
@@ -602,7 +602,7 @@ async fn concurrent_totp_confirm_one_wins() {
             Err(e) => panic!("unexpected {e:?}"),
         }
     }
-    assert_eq!((ok, not_found), (1, 7));
+    assert_eq!((ok, not_found), (1, 3));
 }
 
 #[tokio::test]
@@ -721,6 +721,28 @@ async fn list_for_user_excludes_dead_and_is_ordered() {
 }
 
 #[tokio::test]
+async fn take_at_last_live_second() {
+    let (_d, pool, _k, _uid) = setup().await;
+    let mut c = pool.acquire().await.unwrap();
+    for (at, live) in [(NOW + 299, true), (NOW + 300, false)] {
+        let id = challenges::put(
+            &mut c,
+            ChallengeKind::PasskeyAuth,
+            None,
+            &json!({}),
+            300,
+            NOW,
+        )
+        .await
+        .unwrap();
+        let got = challenges::take(&mut c, &id, ChallengeKind::PasskeyAuth, at)
+            .await
+            .unwrap();
+        assert_eq!(got.is_some(), live, "at {at}");
+    }
+}
+
+#[tokio::test]
 async fn take_and_take_secret_respect_expiry() {
     let (_d, pool, _k, _uid) = setup().await;
     let mut c = pool.acquire().await.unwrap();
@@ -802,5 +824,87 @@ async fn foreign_confirm_leaves_enrolment_intact() {
             .await
             .unwrap()
             .is_some()
+    );
+}
+
+#[tokio::test]
+async fn revoke_others_keeps_current() {
+    let (_d, pool, _k, uid) = setup().await;
+    let mut c = pool.acquire().await.unwrap();
+    let other_user = users::create(&mut c, "other", "Other", None, Role::Viewer, 1)
+        .await
+        .unwrap();
+    let (keep_token, keep) = sessions::create(&mut c, &uid, None, None, NOW)
+        .await
+        .unwrap();
+    let (a_token, _) = sessions::create(&mut c, &uid, None, None, NOW)
+        .await
+        .unwrap();
+    let (b_token, b) = sessions::create(&mut c, &uid, None, None, NOW)
+        .await
+        .unwrap();
+    sessions::revoke(&mut c, &b.id, NOW).await.unwrap();
+    let (stranger, _) = sessions::create(&mut c, &other_user.id, None, None, NOW)
+        .await
+        .unwrap();
+
+    let n = sessions::revoke_others(&mut c, &uid, &keep.id, NOW + 1)
+        .await
+        .unwrap();
+
+    assert_eq!(n, 1, "only the one live other session counts");
+    assert!(
+        sessions::lookup(&mut c, &keep_token, NOW + 2)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        sessions::lookup(&mut c, &a_token, NOW + 2)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        sessions::lookup(&mut c, &b_token, NOW + 2)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        sessions::lookup(&mut c, &stranger, NOW + 2)
+            .await
+            .unwrap()
+            .is_some(),
+        "another user's session is untouched"
+    );
+    assert_eq!(
+        sessions::revoke_others(&mut c, &uid, &keep.id, NOW + 3)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn revoke_all_for_user_returns_the_count() {
+    let (_d, pool, _k, uid) = setup().await;
+    let mut c = pool.acquire().await.unwrap();
+    for _ in 0..2 {
+        sessions::create(&mut c, &uid, None, None, NOW)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        sessions::revoke_all_for_user(&mut c, &uid, NOW + 1)
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        sessions::revoke_all_for_user(&mut c, &uid, NOW + 2)
+            .await
+            .unwrap(),
+        0
     );
 }

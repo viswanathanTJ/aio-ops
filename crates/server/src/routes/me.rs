@@ -23,7 +23,7 @@ use crate::flows::{
     TotpEnrolment,
 };
 use crate::routes::auth::guarded;
-use crate::util::{internal, rfc3339};
+use crate::util::{Tx, audit_in, commit, immediate, internal, rfc3339};
 use crate::{ApiError, AppState, ErrorBody};
 
 /// The signed-in user's account. Secrets never appear here.
@@ -54,6 +54,20 @@ pub struct SessionView {
     pub current: bool,
 }
 
+impl SessionView {
+    /// `current` marks the session making the request.
+    pub(crate) fn of(s: sessions::Session, current: bool) -> Result<Self, ApiError> {
+        Ok(Self {
+            current,
+            created_at: rfc3339(s.created_at)?,
+            last_seen_at: rfc3339(s.last_seen_at)?,
+            id: s.id,
+            ip: s.ip,
+            user_agent: s.user_agent,
+        })
+    }
+}
+
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct PasskeyRename {
     pub name: String,
@@ -66,42 +80,63 @@ pub struct PasswordChange {
     pub new_password: String,
 }
 
-type Tx = aio_ops_db::sqlx::Transaction<'static, aio_ops_db::sqlx::Sqlite>;
-
-async fn immediate(state: &AppState) -> Result<Tx, ApiError> {
-    state
-        .db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|e| internal(e, "cannot start a transaction"))
-}
-
-async fn commit(tx: Tx) -> Result<(), ApiError> {
-    tx.commit()
-        .await
-        .map_err(|e| internal(e, "cannot commit the account change"))
-}
-
 async fn record(
     state: &AppState,
+    tx: &mut Tx,
     action: &str,
     auth: &AuthSession,
     meta: &ReqMeta,
     target: Option<String>,
 ) -> Result<(), ApiError> {
-    state
-        .audit
-        .append(audit_ctx::entry(
+    record_with(state, tx, action, auth, meta, target, serde_json::json!({})).await
+}
+
+async fn record_with(
+    state: &AppState,
+    tx: &mut Tx,
+    action: &str,
+    auth: &AuthSession,
+    meta: &ReqMeta,
+    target: Option<String>,
+    summary: serde_json::Value,
+) -> Result<(), ApiError> {
+    audit_in(
+        state,
+        tx,
+        audit_ctx::entry(
             action,
             Some(&auth.user),
             meta,
             target,
-            serde_json::json!({}),
+            summary,
             AuditResult::Ok,
-        ))
-        .await
-        .map_err(|e| internal(e, "cannot write the account audit entry"))?;
-    Ok(())
+        ),
+    )
+    .await
+}
+
+/// Signs out the user's other sessions and audits the credential change that
+/// caused it (C16). Runs in the change's own transaction.
+async fn record_credential_change(
+    state: &AppState,
+    tx: &mut Tx,
+    action: &str,
+    auth: &AuthSession,
+    meta: &ReqMeta,
+    target: Option<String>,
+) -> Result<(), ApiError> {
+    let now = now_unix(&*state.clock);
+    let revoked = sessions::revoke_others(tx, &auth.user.id, &auth.session.id, now).await?;
+    record_with(
+        state,
+        tx,
+        action,
+        auth,
+        meta,
+        target,
+        serde_json::json!({ "other_sessions_revoked": revoked }),
+    )
+    .await
 }
 
 fn no_such(what: &str) -> ApiError {
@@ -177,14 +212,8 @@ pub(crate) async fn list_sessions(
     let live = sessions::list_for_user(&mut c, &auth.user.id, now).await?;
     live.into_iter()
         .map(|s| {
-            Ok(SessionView {
-                current: s.id == auth.session.id,
-                created_at: rfc3339(s.created_at)?,
-                last_seen_at: rfc3339(s.last_seen_at)?,
-                id: s.id,
-                ip: s.ip,
-                user_agent: s.user_agent,
-            })
+            let current = s.id == auth.session.id;
+            SessionView::of(s, current)
         })
         .collect::<Result<Vec<_>, ApiError>>()
         .map(Json)
@@ -209,18 +238,22 @@ pub(crate) async fn revoke_session(
     Path(id): Path<String>,
 ) -> Result<(CookieJar, StatusCode), ApiError> {
     let now = now_unix(&*state.clock);
-    let mut c = state
-        .db
-        .acquire()
-        .await
-        .map_err(|e| internal(e, "cannot get a database connection"))?;
-    let live = sessions::list_for_user(&mut c, &auth.user.id, now).await?;
+    let mut tx = immediate(&state).await?;
+    let live = sessions::list_for_user(&mut tx, &auth.user.id, now).await?;
     if !live.iter().any(|s| s.id == id) {
         return Err(no_such("session"));
     }
-    sessions::revoke(&mut c, &id, now).await?;
-    drop(c);
-    record(&state, "session.revoked", &auth, &meta, Some(id.clone())).await?;
+    sessions::revoke(&mut tx, &id, now).await?;
+    record(
+        &state,
+        &mut tx,
+        "session.revoked",
+        &auth,
+        &meta,
+        Some(id.clone()),
+    )
+    .await?;
+    commit(tx).await?;
     // Revoking the session in use is signing out: forget its cookie too.
     let jar = if id == auth.session.id {
         jar.add(cookies::removal())
@@ -288,15 +321,28 @@ pub(crate) async fn me_passkey_finish(
     meta: ReqMeta,
     ApiJson(body): ApiJson<PasskeyFinishBody>,
 ) -> Result<Json<PasskeyView>, ApiError> {
-    let added = flows::passkey_register_finish(&state, &auth.user.id, body).await?;
+    // The challenge is consumed in a committed step of its own, before the
+    // transaction: a rollback must not make it replayable.
+    let verified = flows::passkey_register_verify(&state, &auth.user.id, &body).await?;
+    let mut tx = immediate(&state).await?;
+    let added = flows::passkey_register_finish_in(
+        &state,
+        &mut tx,
+        &auth.user.id,
+        verified,
+        body.name.as_deref(),
+    )
+    .await?;
     record(
         &state,
+        &mut tx,
         "passkey.added",
         &auth,
         &meta,
         Some(added.id.clone()),
     )
     .await?;
+    commit(tx).await?;
     Ok(Json(added))
 }
 
@@ -315,18 +361,25 @@ pub(crate) async fn me_passkey_finish(
 pub(crate) async fn passkey_rename(
     State(state): State<AppState>,
     auth: AuthSession,
+    meta: ReqMeta,
     Path(id): Path<String>,
     ApiJson(body): ApiJson<PasskeyRename>,
 ) -> Result<Json<PasskeyView>, ApiError> {
-    let mut c = state
-        .db
-        .acquire()
-        .await
-        .map_err(|e| internal(e, "cannot get a database connection"))?;
-    let info = match passkeys::rename(&mut c, &auth.user.id, &id, &body.name).await {
+    let mut tx = immediate(&state).await?;
+    let info = match passkeys::rename(&mut tx, &auth.user.id, &id, &body.name).await {
         Err(aio_ops_auth::AuthError::NotFound) => return Err(no_such("passkey")),
         other => other?,
     };
+    record(
+        &state,
+        &mut tx,
+        "passkey.renamed",
+        &auth,
+        &meta,
+        Some(id.clone()),
+    )
+    .await?;
+    commit(tx).await?;
     Ok(Json(PasskeyView::of(&info)?))
 }
 
@@ -355,17 +408,24 @@ pub(crate) async fn passkey_delete(
     let methods = settings::auth_methods(&mut tx).await?;
     let after = guards::factors(&mut tx, &auth.user.id).await?;
     if !guards::usable(methods, after) {
-        // Dropping `tx` puts the passkey back.
+        // Dropping `tx` puts the passkey back. Adding another passkey is not the
+        // only way out: an owner can also turn on the sign-in method the
+        // account's other credentials fit (Settings). The copy is fixed and
+        // names the step any account can take on its own.
         return Err(ApiError::conflict(
             "Add another passkey before removing this one.",
         ));
     }
+    record_credential_change(&state, &mut tx, "passkey.removed", &auth, &meta, Some(id)).await?;
     commit(tx).await?;
-    record(&state, "passkey.removed", &auth, &meta, Some(id)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Sets or changes the password. Changing needs the current one.
+///
+/// A wrong current password counts toward the same lockout keys as a password
+/// sign-in (`second_factor::attempt_keys`, via `guarded`), so guessing it here
+/// locks the account and the address out of signing in too.
 #[utoipa::path(
     post,
     path = "/api/me/password",
@@ -395,6 +455,7 @@ pub(crate) async fn me_set_password(
         let keys = second_factor::attempt_keys(&auth.user.username, meta.ip);
         guarded(
             &state,
+            Some(&auth.user),
             &meta,
             &keys,
             "password_change",
@@ -410,14 +471,10 @@ pub(crate) async fn me_set_password(
         .await?;
     }
     let phc = state.passwords.hash(&body.new_password).await?;
-    let mut c = state
-        .db
-        .acquire()
-        .await
-        .map_err(|e| internal(e, "cannot get a database connection"))?;
-    users::set_password_hash(&mut c, &auth.user.id, Some(&phc)).await?;
-    drop(c);
-    record(&state, "password.set", &auth, &meta, None).await?;
+    let mut tx = immediate(&state).await?;
+    users::set_password_hash(&mut tx, &auth.user.id, Some(&phc)).await?;
+    record_credential_change(&state, &mut tx, "password.set", &auth, &meta, None).await?;
+    commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -435,7 +492,14 @@ pub(crate) async fn me_totp_start(
     State(state): State<AppState>,
     RequireSudo(auth): RequireSudo,
 ) -> Result<Json<TotpEnrolment>, ApiError> {
-    Ok(Json(flows::totp_start(&state, &auth.user.id).await?))
+    let mut c = state
+        .db
+        .acquire()
+        .await
+        .map_err(|e| internal(e, "cannot get a database connection"))?;
+    Ok(Json(
+        flows::totp_start_in(&state, &mut c, &auth.user.id).await?,
+    ))
 }
 
 /// Confirms the authenticator app with a code from it.
@@ -456,8 +520,10 @@ pub(crate) async fn me_totp_confirm(
     meta: ReqMeta,
     ApiJson(body): ApiJson<TotpConfirmBody>,
 ) -> Result<StatusCode, ApiError> {
-    flows::totp_confirm(&state, &auth.user.id, body).await?;
-    record(&state, "totp.enabled", &auth, &meta, None).await?;
+    let mut tx = immediate(&state).await?;
+    flows::totp_confirm_in(&state, &mut tx, &auth.user.id, body).await?;
+    record(&state, &mut tx, "totp.enabled", &auth, &meta, None).await?;
+    commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -494,8 +560,8 @@ pub(crate) async fn totp_delete(
         }));
     }
     users::clear_totp_and_password(&mut tx, &auth.user.id).await?;
+    record_credential_change(&state, &mut tx, "totp.disabled", &auth, &meta, None).await?;
     commit(tx).await?;
-    record(&state, "totp.disabled", &auth, &meta, None).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -516,7 +582,7 @@ pub(crate) async fn regenerate_recovery(
 ) -> Result<Json<RecoveryCodes>, ApiError> {
     let mut tx = immediate(&state).await?;
     let codes = flows::recovery_new_set_in(&state, &mut tx, &auth.user.id).await?;
+    record(&state, &mut tx, "recovery.regenerated", &auth, &meta, None).await?;
     commit(tx).await?;
-    record(&state, "recovery.regenerated", &auth, &meta, None).await?;
     Ok(Json(codes))
 }

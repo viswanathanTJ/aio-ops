@@ -59,7 +59,7 @@ async fn open_twice_is_idempotent() {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(applied, 2);
+    assert_eq!(applied, 3);
     let rows: i64 = sqlx::query("SELECT COUNT(*) FROM audit_log")
         .fetch_one(&second)
         .await
@@ -122,4 +122,46 @@ async fn deleting_owner_keeps_setup_state_row() {
         .await
         .unwrap();
     assert_eq!(row.get::<Option<String>, _>(0), None);
+}
+
+#[tokio::test]
+async fn migration_0003_creates_invites() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open(&dir.path().join("x.db")).await.unwrap();
+    let n: i64 =
+        sqlx::query("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='invites'")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            .get(0);
+    assert_eq!(n, 1);
+    let idx: i64 = sqlx::query(
+        "SELECT count(*) FROM sqlite_master WHERE type='index' AND name='invites_user'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    .get(0);
+    assert_eq!(idx, 1);
+}
+
+#[tokio::test]
+async fn invite_role_check_rejects_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open(&dir.path().join("x.db")).await.unwrap();
+    let insert = |role: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO invites (id, token_hash, role, created_by, created_at, expires_at) \
+                 VALUES (?, x'01', ?, 'u', 1, 2)",
+            )
+            .bind(role)
+            .bind(role)
+            .execute(&pool)
+            .await
+        }
+    };
+    assert!(insert("owner").await.is_err());
+    assert!(insert("viewer").await.is_ok());
 }

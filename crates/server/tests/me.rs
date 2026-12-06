@@ -6,11 +6,12 @@ mod common;
 use aio_ops_auth::{recovery, users};
 use axum::http::{Method, StatusCode, header};
 use common::acct::{
-    Env, Login, PASSWORD, add, add_passkey_via_api, call, delete, env, get_as, login, login_as,
-    login_sudo, post,
+    Acct, Env, Login, PASSWORD, add, add_passkey_via_api, call, delete, env, get_as, login,
+    login_as, login_sudo, post,
 };
 use common::post_json;
 use serde_json::{Value, json};
+use webauthn_authenticator_rs::{WebauthnAuthenticator, softpasskey::SoftPasskey};
 
 const LONG_ENOUGH: &str = "a brand new passphrase";
 
@@ -599,6 +600,9 @@ async fn credential_routes_need_sudo() {
     ];
     let sudo = login_sudo(&e, &a).await;
     for (method, uri, body) in gated {
+        // A credential change signs out the other sessions, so each route gets
+        // a fresh one without sudo.
+        let plain = login(&e, &a).await;
         let (status, _, reply) = call(&e.app, method.clone(), &uri, &plain, body.clone()).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {reply}");
         assert_eq!(reply["error"], "sudo_required", "{method} {uri}");
@@ -606,6 +610,183 @@ async fn credential_routes_need_sudo() {
         assert_ne!(reply["error"], "sudo_required", "{method} {uri}: {reply}");
         assert_ne!(status, StatusCode::FORBIDDEN, "{method} {uri}: {reply}");
     }
+}
+
+/// The with-sudo half of `credential_routes_need_sudo`: every credential route
+/// does its job (exact statuses and effects), not merely "not refused".
+#[tokio::test]
+async fn credential_routes_with_sudo_succeed() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, true, true).await;
+    let who = login_sudo(&e, &a).await;
+
+    // Passkey: start + finish add one, delete removes it again.
+    let (_key, (status, _, added)) = add_passkey_via_api(&e, &who, "Phone").await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+    assert_eq!(me(&e, &who).await["passkeys"].as_array().unwrap().len(), 2);
+    let (status, _, body) = delete(
+        &e.app,
+        &format!("/api/me/passkeys/{}", added["id"].as_str().unwrap()),
+        &who,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(me(&e, &who).await["passkeys"].as_array().unwrap().len(), 1);
+
+    // Password change.
+    let (status, _, body) = post(
+        &e.app,
+        "/api/me/password",
+        &who,
+        json!({"current_password": PASSWORD, "new_password": LONG_ENOUGH}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    // Authenticator app: re-enrol, then turn off.
+    let (status, _, start) = post(&e.app, "/api/me/totp/start", &who, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{start}");
+    let secret = aio_ops_auth::totp::TotpSecret::from_bytes(data_encoding_decode(
+        start["secret"].as_str().unwrap(),
+    ));
+    let (status, _, body) = post(
+        &e.app,
+        "/api/me/totp/confirm",
+        &who,
+        json!({
+            "enrolment_id": start["enrolment_id"],
+            "code": aio_ops_auth::totp::code_at(&secret, e.now()),
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, _, body) = delete(&e.app, "/api/me/totp", &who).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let m = me(&e, &who).await;
+    assert_eq!(m["totp_enabled"], false);
+    assert_eq!(m["has_password"], false);
+
+    // Recovery codes.
+    let (status, _, body) =
+        post(&e.app, "/api/me/recovery-codes/regenerate", &who, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["codes"].as_array().unwrap().len(), 10);
+
+    let actions = e.audit_actions().await;
+    for want in [
+        "passkey.added",
+        "passkey.removed",
+        "password.set",
+        "totp.enabled",
+        "totp.disabled",
+        "recovery.regenerated",
+    ] {
+        assert!(actions.contains(&want.to_owned()), "{want} in {actions:?}");
+    }
+}
+
+/// Sudo rotates the session. The new cookie must be able to do the work sudo
+/// was for, and the old one must be dead.
+#[tokio::test]
+async fn passkey_add_after_rotate() {
+    let e = env().await;
+    let mut a = add(&e, "alice", false, false, true, false).await;
+    let plain = login(&e, &a).await;
+    let (status, _, start) = post(&e.app, "/api/auth/sudo/start", &plain, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{start}");
+    let credential = common::acct::assertion(&e, &mut a, &start["options"]);
+    let (status, headers, granted) = post(
+        &e.app,
+        "/api/auth/sudo/finish",
+        &plain,
+        json!({"challenge_id": start["challenge_id"], "credential": credential}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{granted}");
+    let cookie = headers[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let rotated = Login {
+        cookie,
+        csrf: granted["csrf_token"].as_str().unwrap().to_owned(),
+        session_id: String::new(),
+    };
+    assert_eq!(
+        get_as(&e.app, "/api/me", &plain).await.0,
+        StatusCode::UNAUTHORIZED,
+        "the old cookie died with the rotation"
+    );
+    let (_key, (status, _, body)) = add_passkey_via_api(&e, &rotated, "Second device").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        me(&e, &rotated).await["passkeys"].as_array().unwrap().len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn sudo_start_409_when_passkey_method_off() {
+    let e = env().await;
+    // A passkey and nothing else: with passkey sign-in off there is no way to
+    // confirm, and the answer says so instead of offering a dead passkey flow.
+    let a = add(&e, "alice", false, false, true, false).await;
+    let who = login(&e, &a).await;
+    e.set_methods(false, true).await;
+    let (status, _, body) = post(&e.app, "/api/auth/sudo/start", &who, json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "conflict");
+    // Turning the method back on restores the passkey flow.
+    e.set_methods(true, true).await;
+    let (status, _, body) = post(&e.app, "/api/auth/sudo/start", &who, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["method"], "passkey");
+}
+
+#[tokio::test]
+async fn totp_confirm_and_passkey_rename_roll_back_when_the_audit_entry_fails() {
+    let e = env().await;
+    let a = add(&e, "alice", true, false, true, false).await;
+    let who = login_sudo(&e, &a).await;
+    let (_, _, list) = get_as(&e.app, "/api/me/passkeys", &who).await;
+    let pid = list[0]["id"].as_str().unwrap().to_owned();
+    let before = list[0]["name"].clone();
+    let (status, _, start) = post(&e.app, "/api/me/totp/start", &who, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{start}");
+    let secret = aio_ops_auth::totp::TotpSecret::from_bytes(data_encoding_decode(
+        start["secret"].as_str().unwrap(),
+    ));
+    let confirm = json!({
+        "enrolment_id": start["enrolment_id"],
+        "code": aio_ops_auth::totp::code_at(&secret, e.now()),
+    });
+
+    common::block_audit(&e.st.db).await;
+    let (status, _, body) = post(&e.app, "/api/me/totp/confirm", &who, confirm.clone()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    let (status, _, body) = call(
+        &e.app,
+        Method::PATCH,
+        &format!("/api/me/passkeys/{pid}"),
+        &who,
+        Some(json!({"name": "Renamed"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    common::unblock_audit(&e.st.db).await;
+
+    let m = me(&e, &who).await;
+    assert_eq!(
+        m["totp_enabled"], false,
+        "the failed confirm enabled nothing"
+    );
+    assert_eq!(m["passkeys"][0]["name"], before, "the rename did not stick");
+    // The enrolment was not consumed by the rolled-back confirm.
+    let (status, _, body) = post(&e.app, "/api/me/totp/confirm", &who, confirm).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 }
 
 #[tokio::test]
@@ -627,4 +808,189 @@ async fn read_only_routes_and_rename_need_no_sudo() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn passkey_delete_audit_failure_keeps_passkey() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, true, false).await;
+    let who = login_sudo(&e, &a).await;
+    let (_, _, list) = get_as(&e.app, "/api/me/passkeys", &who).await;
+    let id = list[0]["id"].as_str().unwrap().to_owned();
+    common::block_audit(&e.st.db).await;
+    let (status, _, body) = delete(&e.app, &format!("/api/me/passkeys/{id}"), &who).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    common::unblock_audit(&e.st.db).await;
+    assert_eq!(me(&e, &who).await["passkeys"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn passkey_finish_audit_failure_rolls_back_and_burns_the_challenge() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, true, false).await;
+    let who = login_sudo(&e, &a).await;
+    let (status, _, start) = post(&e.app, "/api/me/passkeys/start", &who, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{start}");
+    let ccr = serde_json::from_value(start["options"].clone()).unwrap();
+    let cred = SoftPasskey::new(true)
+        .do_registration(e.st.config.public_url.clone(), ccr)
+        .unwrap();
+    let body = json!({"challenge_id": start["challenge_id"], "credential": cred, "name": "New"});
+
+    common::block_audit(&e.st.db).await;
+    let (status, _, reply) = post(&e.app, "/api/me/passkeys/finish", &who, body.clone()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{reply}");
+    common::unblock_audit(&e.st.db).await;
+    assert_eq!(me(&e, &who).await["passkeys"].as_array().unwrap().len(), 1);
+
+    // The rollback must not bring the single-use challenge back.
+    let (status, _, reply) = post(&e.app, "/api/me/passkeys/finish", &who, body).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{reply}");
+    assert_eq!(me(&e, &who).await["passkeys"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn password_audit_failure_keeps_the_old_password() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, true, false).await;
+    let who = login_sudo(&e, &a).await;
+    let change = json!({"current_password": PASSWORD, "new_password": LONG_ENOUGH});
+    common::block_audit(&e.st.db).await;
+    let (status, _, body) = post(&e.app, "/api/me/password", &who, change.clone()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    common::unblock_audit(&e.st.db).await;
+    // The old password still verifies, so the same change goes through.
+    let (status, _, body) = post(&e.app, "/api/me/password", &who, change).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
+#[tokio::test]
+async fn me_changes_roll_back_when_the_audit_entry_fails() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, true, true).await;
+    let who = login_sudo(&e, &a).await;
+    let codes_before = me(&e, &who).await["recovery_codes_left"].clone();
+    common::block_audit(&e.st.db).await;
+    let (status, ..) = delete(&e.app, "/api/me/totp", &who).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let (status, ..) = post(&e.app, "/api/me/recovery-codes/regenerate", &who, json!({})).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let (status, ..) = delete(
+        &e.app,
+        &format!("/api/me/sessions/{}", who.session_id),
+        &who,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    common::unblock_audit(&e.st.db).await;
+    let m = me(&e, &who).await;
+    assert_eq!(m["totp_enabled"], true);
+    assert_eq!(m["has_password"], true);
+    assert_eq!(m["recovery_codes_left"], codes_before);
+}
+
+async fn last_summary(e: &Env, action: &str) -> Value {
+    let text: String = aio_ops_db::sqlx::query_scalar(
+        "SELECT summary FROM audit_log WHERE action = ? ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(action)
+    .fetch_one(&e.st.db)
+    .await
+    .unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+async fn two_logins(e: &Env, a: &Acct) -> (Login, Login) {
+    let here = login_sudo(e, a).await;
+    let there = login_as(e, &a.id, "192.0.2.9", "other-browser").await;
+    assert_eq!(
+        get_as(&e.app, "/api/session", &there).await.0,
+        StatusCode::OK
+    );
+    (here, there)
+}
+
+async fn assert_only_here_survives(e: &Env, here: &Login, there: &Login, action: &str) {
+    assert_eq!(
+        get_as(&e.app, "/api/session", there).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(get_as(&e.app, "/api/session", here).await.0, StatusCode::OK);
+    assert_eq!(last_summary(e, action).await["other_sessions_revoked"], 1);
+}
+
+#[tokio::test]
+async fn password_change_revokes_other_sessions() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, true, false).await;
+    let (here, there) = two_logins(&e, &a).await;
+    let (status, _, body) = post(
+        &e.app,
+        "/api/me/password",
+        &here,
+        json!({"current_password": PASSWORD, "new_password": LONG_ENOUGH}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_only_here_survives(&e, &here, &there, "password.set").await;
+}
+
+#[tokio::test]
+async fn totp_off_revokes_other_sessions() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, true, false).await;
+    let (here, there) = two_logins(&e, &a).await;
+    let (status, _, body) = delete(&e.app, "/api/me/totp", &here).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_only_here_survives(&e, &here, &there, "totp.disabled").await;
+}
+
+#[tokio::test]
+async fn passkey_removal_revokes_other_sessions() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, true, false).await;
+    let (here, there) = two_logins(&e, &a).await;
+    let (_, _, list) = get_as(&e.app, "/api/me/passkeys", &here).await;
+    let id = list[0]["id"].as_str().unwrap();
+    let (status, _, body) = delete(&e.app, &format!("/api/me/passkeys/{id}"), &here).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_only_here_survives(&e, &here, &there, "passkey.removed").await;
+}
+
+#[tokio::test]
+async fn a_refused_credential_change_keeps_other_sessions() {
+    let e = env().await;
+    let a = add(&e, "alice", false, false, true, false).await;
+    let (here, there) = two_logins(&e, &a).await;
+    let (_, _, list) = get_as(&e.app, "/api/me/passkeys", &here).await;
+    let id = list[0]["id"].as_str().unwrap();
+    // The last passkey cannot go: the guard fails after the delete, and the
+    // rollback must take any revocation with it.
+    let (status, ..) = delete(&e.app, &format!("/api/me/passkeys/{id}"), &here).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        get_as(&e.app, "/api/session", &there).await.0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn a_failed_audit_keeps_other_sessions() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, true, false).await;
+    let (here, there) = two_logins(&e, &a).await;
+    common::block_audit(&e.st.db).await;
+    let (status, ..) = post(
+        &e.app,
+        "/api/me/password",
+        &here,
+        json!({"current_password": PASSWORD, "new_password": LONG_ENOUGH}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    common::unblock_audit(&e.st.db).await;
+    assert_eq!(
+        get_as(&e.app, "/api/session", &there).await.0,
+        StatusCode::OK
+    );
 }

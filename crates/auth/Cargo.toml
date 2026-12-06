@@ -30,7 +30,8 @@ sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runti
 subtle = "2.6.1"
 thiserror = "2.0.21"
 tokio = { version = "1", features = ["sync", "rt"] }
-totp-rs = "6"
+totp-rs = { version = "6", features = ["zeroize"] }
+tracing = "0.1"
 ulid = { version = "3", features = ["uuid"] }
 url = "2"
 uuid = "1"

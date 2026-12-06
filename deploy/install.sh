@@ -233,12 +233,16 @@ UNIT_EOF
 		# The public URL becomes the passkey origin and setup link; starting
 		# with the placeholder would bake in a wrong one.
 		systemctl daemon-reload
+		# Checking the server unit alone is enough: it Wants the agent, so a
+		# running install has both, and a fresh install has neither.
 		if systemctl is-active --quiet aio-ops-server.service; then
 			# An upgrade of a running install: the new binary must run.
 			systemctl restart aio-ops-agent.service aio-ops-server.service
 			echo "Restarted the running services onto the new binary."
+			echo "Warning: public_url in $CONF_DIR/config.toml is still ops.example.com; the services were not enabled again."
+		else
+			echo "Warning: public_url in $CONF_DIR/config.toml is still ops.example.com; no services were enabled or started."
 		fi
-		echo "Warning: public_url in $CONF_DIR/config.toml is still ops.example.com; no services were enabled or started."
 		echo "Edit $CONF_DIR/config.toml, then run:"
 		echo "  systemctl enable --now aio-ops-agent.service aio-ops-server.service"
 	elif [ "$START" -eq 1 ]; then

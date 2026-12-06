@@ -52,15 +52,38 @@ ok "root can ping"
 DATA=/var/lib/aio-ops
 install -d -o aio-ops -g aio-ops -m 700 "$DATA"
 
-# Polls /api/health until its body contains $1, for at most 10 s.
+# Polls /api/health until its body contains $1, for at most 30 s. The server
+# refreshes the agent status on a 5 s keepalive, so allow several ticks.
 health_has() {
 	i=0
 	while ! curl -fsS http://localhost:8484/api/health 2>/dev/null | grep -q "$1"; do
 		i=$((i + 1))
-		[ "$i" -le 100 ] || return 1
+		[ "$i" -le 300 ] || return 1
 		sleep 0.1
 	done
 }
+
+# The break-glass CLI runs first, so it (not the server) creates the database
+# and key; the ownership check below is then about what the root CLI wrote.
+# As root it drops to aio-ops with no supplementary groups (F8).
+AIO_OPS_DATA_DIR=$DATA RUST_LOG=aio_ops_cli=debug "$AIO" allowlist list >/tmp/cli.out 2>/tmp/cli.err \
+	|| { cat /tmp/cli.err >&2; fail "root can run allowlist list"; }
+grep -Eq 'groups=(Ok\()?\[\]' /tmp/cli.err || { cat /tmp/cli.err >&2; fail "drop_privileges logged groups=[]"; }
+ok "root allowlist list exits 0 and drops all supplementary groups (groups=[])"
+
+# Every data file is aio-ops:aio-ops: a root CLI that failed to drop
+# privileges would leave root-owned files the server cannot open. $1 names
+# the step just run. -wal/-shm are checked when present (a clean close may
+# remove them).
+owned_by_aio_ops() {
+	for f in "$DATA"/aio-ops.db "$DATA"/aio-ops.db-wal "$DATA"/aio-ops.db-shm "$DATA"/local.key; do
+		[ -e "$f" ] || continue
+		[ "$(stat -c '%U:%G' "$f")" = "aio-ops:aio-ops" ] || fail "after $1: $f is aio-ops:aio-ops, got $(stat -c '%U:%G' "$f")"
+	done
+	[ -e "$DATA/aio-ops.db" ] && [ -e "$DATA/local.key" ] || fail "after $1: database and key exist"
+	ok "after $1: database, wal/shm and local.key are aio-ops:aio-ops"
+}
+owned_by_aio_ops "allowlist list"
 
 su -s /bin/sh aio-ops -c "AIO_OPS_DATA_DIR=$DATA exec $AIO server" >/tmp/server.log 2>&1 &
 health_has '"agent":"up"' || { cat /tmp/server.log >&2; fail "server reports the real agent up"; }
@@ -86,21 +109,11 @@ while pgrep -u aio-ops -f "aio-ops server" >/dev/null; do
 	sleep 0.1
 done
 
-# As root the CLI drops to aio-ops with no supplementary groups (F8).
-AIO_OPS_DATA_DIR=$DATA RUST_LOG=aio_ops_cli=debug "$AIO" allowlist add 203.0.113.7 >/tmp/cli.out 2>/tmp/cli.err \
-	|| { cat /tmp/cli.err >&2; fail "root can run allowlist add"; }
-grep -Eq 'groups=(Ok\()?\[\]' /tmp/cli.err || { cat /tmp/cli.err >&2; fail "drop_privileges logged groups=[]"; }
-ok "root allowlist add exits 0 and drops all supplementary groups (groups=[])"
-
-for f in "$DATA"/aio-ops.db "$DATA"/aio-ops.db-wal "$DATA"/aio-ops.db-shm "$DATA"/local.key; do
-	[ -e "$f" ] || continue
-	[ "$(stat -c '%U:%G' "$f")" = "aio-ops:aio-ops" ] || fail "$f is aio-ops:aio-ops, got $(stat -c '%U:%G' "$f")"
-done
-[ -e "$DATA/aio-ops.db" ] && [ -e "$DATA/local.key" ] || fail "database and key exist"
-ok "database, wal/shm and local.key are aio-ops:aio-ops"
-
+# Added only now: an entry would make the server refuse the localhost health probe.
+AIO_OPS_DATA_DIR=$DATA "$AIO" allowlist add 203.0.113.7 >/dev/null || fail "root can run allowlist add"
 AIO_OPS_DATA_DIR=$DATA "$AIO" allowlist list | grep -q '^203\.0\.113\.7/32' || fail "allowlist list shows the entry"
 ok "allowlist list shows the entry"
+owned_by_aio_ops "allowlist add (after a server run)"
 
 set +e
 out=$(AIO_OPS_DATA_DIR=$DATA "$AIO" user reset-passkeys nobody 2>&1)
@@ -109,3 +122,4 @@ set -e
 [ "$rc" -eq 1 ] || fail "reset-passkeys for an unknown user exits 1, got $rc"
 [ "$out" = "No user named nobody." ] || fail "reset-passkeys says who is missing: $out"
 ok "reset-passkeys for an unknown user exits 1 with No user named nobody."
+owned_by_aio_ops "reset-passkeys"

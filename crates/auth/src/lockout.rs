@@ -25,14 +25,17 @@ pub fn bucket_ip(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// The per-address key shared by password and second-factor attempts.
+#[must_use]
+pub fn ip_key(ip: IpAddr) -> String {
+    format!("pw:ip:{}", bucket_ip(ip))
+}
+
 /// Keys for a password or second-factor attempt. `folded_username` must already
 /// be folded, so every spelling of a name shares one key.
 #[must_use]
 pub fn password_keys(folded_username: &str, ip: IpAddr) -> Vec<String> {
-    vec![
-        format!("pw:user:{folded_username}"),
-        format!("pw:ip:{}", bucket_ip(ip)),
-    ]
+    vec![format!("pw:user:{folded_username}"), ip_key(ip)]
 }
 
 #[must_use]

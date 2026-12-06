@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::audit_ctx;
-use crate::extract::{ApiJson, ReqMeta, RequireOwner, RequireSudo};
-use crate::util::internal;
+use crate::extract::{ApiJson, ReqMeta, RequireOwner, RequireOwnerSudo};
+use crate::util::{actor_still_owner, audit_in, commit, immediate, internal};
 use crate::{ApiError, AppState, ErrorBody};
 
 /// Which sign-in methods are turned on.
@@ -69,6 +69,15 @@ impl From<AllowlistScope> for Scope {
     }
 }
 
+impl From<Scope> for AllowlistScope {
+    fn from(s: Scope) -> Self {
+        match s {
+            Scope::Panel => Self::Panel,
+            Scope::SensitiveOnly => Self::SensitiveOnly,
+        }
+    }
+}
+
 /// The current sign-in settings.
 #[utoipa::path(
     get,
@@ -109,8 +118,7 @@ pub(crate) async fn get_auth(
 )]
 pub(crate) async fn put_auth(
     State(state): State<AppState>,
-    owner: RequireOwner,
-    _sudo: RequireSudo,
+    owner: RequireOwnerSudo,
     meta: ReqMeta,
     ApiJson(body): ApiJson<AuthSettings>,
 ) -> Result<Json<AuthSettings>, ApiError> {
@@ -118,28 +126,24 @@ pub(crate) async fn put_auth(
         return Err(ApiError::validation("Turn on at least one sign-in method."));
     }
     let methods = Methods::from(body.methods);
-    let mut tx = state
-        .db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|e| internal(e, "cannot start a transaction"))?;
+    let mut tx = immediate(&state).await?;
+    actor_still_owner(&mut tx, &owner.0.user).await?;
     for user in users::list(&mut tx).await? {
         if user.role == Role::Owner
             && !guards::usable(methods, guards::factors(&mut tx, &user.id).await?)
         {
-            return Err(ApiError::conflict(
-                "This would leave an owner with no way to sign in.",
-            ));
+            return Err(ApiError::conflict(format!(
+                "This would leave the owner {} with no way to sign in.",
+                user.username
+            )));
         }
     }
     settings::set_auth_methods(&mut tx, methods).await?;
     settings::set_allowlist_scope(&mut tx, body.allowlist_scope.into()).await?;
-    tx.commit()
-        .await
-        .map_err(|e| internal(e, "cannot commit the settings"))?;
-    state
-        .audit
-        .append(audit_ctx::entry(
+    audit_in(
+        &state,
+        &mut tx,
+        audit_ctx::entry(
             "settings.auth_changed",
             Some(&owner.0.user),
             &meta,
@@ -150,8 +154,9 @@ pub(crate) async fn put_auth(
                 "allowlist_scope": body.allowlist_scope,
             }),
             AuditResult::Ok,
-        ))
-        .await
-        .map_err(|e| internal(e, "cannot write the settings audit entry"))?;
+        ),
+    )
+    .await?;
+    commit(tx).await?;
     Ok(Json(body))
 }

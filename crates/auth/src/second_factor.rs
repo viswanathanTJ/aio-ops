@@ -13,17 +13,20 @@ use crate::{
     users::{self, fold_username},
 };
 
-/// The error for a failed attempt: `Locked` if this failure tripped a lock.
-async fn fail(
-    pool: &SqlitePool,
-    keys: &[String],
-    now: i64,
-) -> Result<std::convert::Infallible, AuthError> {
-    let mut c = pool.acquire().await?;
-    Err(match lockout::record_failure(&mut c, keys, now).await? {
-        Some(until) => AuthError::Locked { until },
-        None => AuthError::Mismatch,
-    })
+/// Counts a failed attempt on `keys` and returns the error it earns: `Locked`
+/// if this failure tripped a lock, else `Mismatch`. A database fault is that
+/// fault's error instead.
+async fn fail(pool: &SqlitePool, keys: &[String], now: i64) -> AuthError {
+    let counted = async {
+        let mut c = pool.acquire().await?;
+        lockout::record_failure(&mut c, keys, now).await
+    }
+    .await;
+    match counted {
+        Ok(Some(until)) => AuthError::Locked { until },
+        Ok(None) => AuthError::Mismatch,
+        Err(e) => e,
+    }
 }
 
 /// The lockout keys a password attempt for `raw_username` counts against: the
@@ -32,7 +35,7 @@ async fn fail(
 pub fn attempt_keys(raw_username: &str, ip: IpAddr) -> Vec<String> {
     match fold_username(raw_username) {
         Ok(name) => lockout::password_keys(&name, ip),
-        Err(_) => lockout::password_keys("", ip).split_off(1),
+        Err(_) => vec![lockout::ip_key(ip)],
     }
 }
 
@@ -65,20 +68,22 @@ pub async fn verify_password(
     drop(c);
     let (Some(user), Some(hash)) = (user, hash) else {
         passwords.dummy_verify(password).await;
-        return fail(pool, &keys, now).await.map(|never| match never {});
+        return Err(fail(pool, &keys, now).await);
     };
     if passwords.verify(password, &hash).await? {
         Ok(user)
     } else {
-        fail(pool, &keys, now).await.map(|never| match never {})
+        Err(fail(pool, &keys, now).await)
     }
 }
 
 /// Checks a TOTP code for `user_id` and spends its step.
 ///
-/// A missing or disabled user, no enrolled seed, a wrong code, a replayed code
-/// and losing the race to a concurrent use of the same code are all `Mismatch`
-/// (or `Locked` on the failure that trips the lock).
+/// The address's lock is checked before the user is looked up. A missing or
+/// disabled user counts against the IP key alone; every other failure counts
+/// against the user and IP keys. A missing or disabled user, no enrolled seed,
+/// a wrong code, a replayed code and losing the race to a concurrent use of the
+/// same code are all `Mismatch` (or `Locked` on the failure that trips the lock).
 pub async fn verify_totp(
     pool: &SqlitePool,
     key: &LocalKey,
@@ -87,10 +92,15 @@ pub async fn verify_totp(
     ip: IpAddr,
     now: i64,
 ) -> Result<(), AuthError> {
+    let ip_keys = [lockout::ip_key(ip)];
     let mut c = pool.acquire().await?;
+    lockout::check(&mut c, &ip_keys, now).await?;
     let user = match users::by_id(&mut c, user_id).await? {
         Some(u) if u.disabled_at.is_none() => u,
-        _ => return Err(AuthError::Mismatch),
+        _ => {
+            drop(c);
+            return Err(fail(pool, &ip_keys, now).await);
+        }
     };
     let keys = lockout::password_keys(&user.username, ip);
     lockout::check(&mut c, &keys, now).await?;
@@ -102,33 +112,39 @@ pub async fn verify_totp(
         return Ok(());
     }
     drop(c);
-    fail(pool, &keys, now).await.map(|never| match never {})
+    Err(fail(pool, &keys, now).await)
 }
 
-/// Checks a recovery code for `candidate`, the user the caller resolved from a
-/// ticket or a username (`None` if there was none), and spends it.
+/// Whether `candidate`, the user a caller resolved from a ticket or a username
+/// (`None` if there was none), may spend a recovery code at all. A caller with
+/// no usable candidate skips the write transaction and goes straight to
+/// [`recovery_failed`].
+#[must_use]
+pub fn recovery_candidate(candidate: Option<User>) -> Option<User> {
+    candidate.filter(|u| u.disabled_at.is_none())
+}
+
+/// Spends `code` for `user` on `db` (a [`recovery_candidate`]) and says whether
+/// it was right and unused. The caller signs the user in in the same
+/// transaction. It neither checks nor counts lockouts: run `lockout::check`
+/// first, and on `false` roll back and call [`recovery_failed`].
+pub async fn spend_recovery_in(
+    db: &mut aio_ops_db::sqlx::SqliteConnection,
+    key: &LocalKey,
+    user: &User,
+    code: &str,
+    now: i64,
+) -> Result<bool, AuthError> {
+    recovery::consume(db, key, &user.id, code, now).await
+}
+
+/// Counts a failed recovery attempt from `ip` and returns the error it earns:
+/// `Locked` if this failure tripped the lock, else `Mismatch`.
 ///
 /// Failures count against the IP's recovery key only: a locked-out account must
-/// stay recoverable from another address. No user, a disabled user, a wrong or
-/// used code are all `Mismatch` (or `Locked` on the failure that trips the lock).
-pub async fn verify_recovery(
-    pool: &SqlitePool,
-    key: &LocalKey,
-    candidate: Option<User>,
-    code: &str,
-    ip: IpAddr,
-    now: i64,
-) -> Result<User, AuthError> {
-    let keys = lockout::recovery_keys(ip);
-    let mut c = pool.acquire().await?;
-    lockout::check(&mut c, &keys, now).await?;
-    if let Some(user) = candidate.filter(|u| u.disabled_at.is_none())
-        && recovery::consume(&mut c, key, &user.id, code, now).await?
-    {
-        return Ok(user);
-    }
-    drop(c);
-    fail(pool, &keys, now).await.map(|never| match never {})
+/// stay recoverable from another address.
+pub async fn recovery_failed(pool: &SqlitePool, ip: IpAddr, now: i64) -> AuthError {
+    fail(pool, &lockout::recovery_keys(ip), now).await
 }
 
 /// Forgets the username's failures after a full sign-in.

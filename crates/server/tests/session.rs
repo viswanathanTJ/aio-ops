@@ -157,6 +157,39 @@ async fn stale_cookie_skips_csrf() {
 }
 
 #[tokio::test]
+async fn head_and_options_skip_csrf() {
+    let (_d, _st, app, s) = fixture().await;
+    // A live session and no CSRF token: safe methods are never asked for one.
+    let (status, _, _) = send(
+        &app,
+        request(Method::HEAD, "/api/session", Some(&s.cookie), None, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, body) = send(
+        &app,
+        request(Method::OPTIONS, "/api/session", Some(&s.cookie), None, None),
+    )
+    .await;
+    // The route has no OPTIONS handler (405), but the CSRF layer did not answer.
+    assert_ne!(status, StatusCode::FORBIDDEN, "{body}");
+    // A state-changing method on the same session still needs the token.
+    let (status, _, body) = send(
+        &app,
+        request(
+            Method::POST,
+            "/api/auth/logout",
+            Some(&s.cookie),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"], "forbidden");
+}
+
+#[tokio::test]
 async fn require_sudo_probe() {
     let dir = tempfile::tempdir().unwrap();
     let st = state(dir.path(), URL).await;
@@ -223,4 +256,30 @@ async fn require_owner_probe() {
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn logout_audit_failure_keeps_the_session() {
+    let (_d, st, app, s) = fixture().await;
+    common::block_audit(&st.db).await;
+    let (status, headers, _) = send(
+        &app,
+        request(
+            Method::POST,
+            "/api/auth/logout",
+            Some(&s.cookie),
+            Some(&s.csrf),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!set_cookie(&headers).contains("Max-Age=0"));
+    common::unblock_audit(&st.db).await;
+    let (status, ..) = send(
+        &app,
+        request(Method::GET, "/api/session", Some(&s.cookie), None, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 }

@@ -7,7 +7,7 @@
 use aio_ops_audit::AuditResult;
 use aio_ops_auth::sessions::{self, StepUp};
 use aio_ops_auth::token::now_unix;
-use aio_ops_auth::{AuthError, csrf, guards, lockout, second_factor, settings};
+use aio_ops_auth::{AuthError, csrf, guards, second_factor, settings};
 use axum::Json;
 use axum::extract::State;
 use axum_extra::extract::CookieJar;
@@ -17,8 +17,9 @@ use webauthn_rs_proto::{PublicKeyCredential, RequestChallengeResponse};
 
 use crate::audit_ctx;
 use crate::cookies;
-use crate::extract::{ApiJson, AuthSession, ReqMeta, sensitive_ip_gate};
-use crate::util::{internal, rfc3339};
+use crate::extract::{ApiJson, AuthSession, GatedSession, ReqMeta};
+use crate::routes::auth::guarded;
+use crate::util::{audit_in, commit, immediate, internal, rfc3339};
 use crate::{ApiError, AppState, ErrorBody};
 
 /// How the user can confirm it is them.
@@ -77,16 +78,14 @@ impl Way {
     responses(
         (status = 200, description = "How to confirm", body = SudoStart),
         (status = 401, description = "Not signed in", body = ErrorBody),
-        (status = 403, description = "The allowlist guards sensitive actions and this address is not on it", body = ErrorBody),
+        (status = 403, description = "`ip_blocked`: the allowlist guards sensitive actions and this address is not on it", body = ErrorBody),
         (status = 409, description = "The account has nothing to confirm with", body = ErrorBody),
     )
 )]
 pub(crate) async fn sudo_start(
     State(state): State<AppState>,
-    auth: AuthSession,
-    meta: ReqMeta,
+    GatedSession(auth): GatedSession,
 ) -> Result<Json<SudoStart>, ApiError> {
-    sensitive_ip_gate(&state, meta.ip).await?;
     let now = now_unix(&*state.clock);
     let mut c = state
         .db
@@ -140,23 +139,45 @@ async fn confirm_password(
     second_factor::verify_totp(&state.db, &state.key, &auth.user.id, code, meta.ip, now).await
 }
 
-async fn audit(
-    state: &AppState,
+/// The audit entry for a sudo attempt: `auth.sudo` (Ok) or `auth.sudo_failed`
+/// (Denied), the same shape on both paths.
+fn sudo_entry(
     action: &str,
     auth: &AuthSession,
     meta: &ReqMeta,
     way: Way,
     result: AuditResult,
+) -> aio_ops_audit::AuditEntry {
+    audit_ctx::entry(
+        action,
+        Some(&auth.user),
+        meta,
+        None,
+        serde_json::json!({ "method": way.as_str() }),
+        result,
+    )
+}
+
+/// Writes `auth.sudo_failed`, unless this address already used its share of
+/// failure rows for the minute.
+async fn audit_failed(
+    state: &AppState,
+    auth: &AuthSession,
+    meta: &ReqMeta,
+    way: Way,
+    now: i64,
 ) -> Result<(), ApiError> {
+    if !state.failed_auth_log.admit_ip(meta.ip, now) {
+        return Ok(());
+    }
     state
         .audit
-        .append(audit_ctx::entry(
-            action,
-            Some(&auth.user),
+        .append(sudo_entry(
+            "auth.sudo_failed",
+            auth,
             meta,
-            None,
-            serde_json::json!({ "method": way.as_str() }),
-            result,
+            way,
+            AuditResult::Denied,
         ))
         .await
         .map_err(|e| internal(e, "cannot write the sudo audit entry"))?;
@@ -172,18 +193,17 @@ async fn audit(
         (status = 200, description = "Sudo granted; the new session cookie is set", body = SudoGranted),
         (status = 400, description = "Neither a passkey answer nor a password and code", body = ErrorBody),
         (status = 401, description = "That didn't match", body = ErrorBody),
-        (status = 403, description = "The allowlist guards sensitive actions and this address is not on it", body = ErrorBody),
+        (status = 403, description = "`ip_blocked` (the allowlist guards sensitive actions and this address is not on it) or `forbidden` (that method is turned off, or a passkey is required)", body = ErrorBody),
         (status = 429, description = "Locked out", body = ErrorBody),
     )
 )]
 pub(crate) async fn sudo_finish(
     State(state): State<AppState>,
-    auth: AuthSession,
+    GatedSession(auth): GatedSession,
     meta: ReqMeta,
     jar: CookieJar,
     ApiJson(body): ApiJson<SudoFinish>,
 ) -> Result<(CookieJar, Json<SudoGranted>), ApiError> {
-    sensitive_ip_gate(&state, meta.ip).await?;
     let now = now_unix(&*state.clock);
     let user_id = auth.user.id.as_str();
     let methods = {
@@ -194,7 +214,8 @@ pub(crate) async fn sudo_finish(
             .map_err(|e| internal(e, "cannot get a database connection"))?;
         settings::auth_methods(&mut c).await?
     };
-    let (way, attempt) = match body {
+    // `failed`: a credential was checked and did not match (or tripped the lock).
+    let (way, attempt, failed) = match body {
         SudoFinish {
             challenge_id: Some(_),
             credential: Some(_),
@@ -206,13 +227,18 @@ pub(crate) async fn sudo_finish(
             challenge_id: Some(challenge_id),
             credential: Some(credential),
             ..
-        } => (
-            Way::Passkey,
-            state
+        } => {
+            let result = state
                 .passkeys
                 .finish_reauth(&state.db, &challenge_id, user_id, &credential, now)
-                .await,
-        ),
+                .await;
+            let failed = matches!(result, Err(AuthError::Mismatch));
+            (
+                Way::Passkey,
+                result.map_err(|e| ApiError::from_auth(e, now)),
+                failed,
+            )
+        }
         SudoFinish {
             password: Some(_),
             code: Some(_),
@@ -236,21 +262,17 @@ pub(crate) async fn sudo_finish(
             if methods.passkey && factors.passkeys > 0 {
                 return Err(ApiError::forbidden("Confirm with your passkey instead."));
             }
-            // A locked account is refused before anything is checked or audited.
+            // `guarded` refuses a locked account before anything is checked
+            // or audited, and audits the attempt that trips the lock.
             let keys = second_factor::attempt_keys(&auth.user.username, meta.ip);
-            let mut c = state
-                .db
-                .acquire()
-                .await
-                .map_err(|e| internal(e, "cannot get a database connection"))?;
-            lockout::check(&mut c, &keys, now)
-                .await
-                .map_err(|e| ApiError::from_auth(e, now))?;
-            drop(c);
-            (
-                Way::Password,
-                confirm_password(&state, &auth, &meta, &password, &code, now).await,
-            )
+            let mut failed = false;
+            let result = guarded(&state, Some(&auth.user), &meta, &keys, "sudo", async {
+                let result = confirm_password(&state, &auth, &meta, &password, &code, now).await;
+                failed = matches!(result, Err(AuthError::Mismatch | AuthError::Locked { .. }));
+                result
+            })
+            .await;
+            (Way::Password, result, failed)
         }
         _ => {
             return Err(ApiError::validation(
@@ -258,42 +280,12 @@ pub(crate) async fn sudo_finish(
             ));
         }
     };
-    match attempt {
-        Ok(()) => {}
-        Err(e @ (AuthError::Mismatch | AuthError::Locked { .. })) => {
-            audit(
-                &state,
-                "auth.sudo_failed",
-                &auth,
-                &meta,
-                way,
-                AuditResult::Denied,
-            )
-            .await?;
-            if matches!(e, AuthError::Locked { .. }) {
-                state
-                    .audit
-                    .append(audit_ctx::entry(
-                        "auth.locked",
-                        Some(&auth.user),
-                        &meta,
-                        None,
-                        serde_json::json!({ "scope": "sudo" }),
-                        AuditResult::Denied,
-                    ))
-                    .await
-                    .map_err(|e| internal(e, "cannot write the lockout audit entry"))?;
-            }
-            return Err(ApiError::from_auth(e, now));
-        }
-        Err(e) => return Err(e.into()),
+    if failed {
+        audit_failed(&state, &auth, &meta, way, now).await?;
     }
+    attempt?;
 
-    let mut tx = state
-        .db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|e| internal(e, "cannot start the sudo transaction"))?;
+    let mut tx = immediate(&state).await?;
     // The session was revoked while the user was confirming: nothing to elevate.
     let (token, session) = sessions::rotate(
         &mut tx,
@@ -311,10 +303,13 @@ pub(crate) async fn sudo_finish(
     if matches!(way, Way::Password) {
         second_factor::clear_user_lock(&mut tx, &auth.user.username).await?;
     }
-    tx.commit()
-        .await
-        .map_err(|e| internal(e, "cannot commit the sudo grant"))?;
-    audit(&state, "auth.sudo", &auth, &meta, way, AuditResult::Ok).await?;
+    audit_in(
+        &state,
+        &mut tx,
+        sudo_entry("auth.sudo", &auth, &meta, way, AuditResult::Ok),
+    )
+    .await?;
+    commit(tx).await?;
     Ok((
         jar.add(cookies::session_cookie(&token)),
         Json(SudoGranted {
