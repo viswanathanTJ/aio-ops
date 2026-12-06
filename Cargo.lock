@@ -157,6 +157,7 @@ dependencies = [
  "aio-ops-server",
  "anyhow",
  "clap",
+ "futures-util",
  "nix",
  "serde_json",
  "tempfile",

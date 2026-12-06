@@ -17,7 +17,7 @@ use nix::unistd::{Group, User, geteuid, getgid, getgroups, getuid, setgid, setgr
 pub struct CliDb {
     pub pool: SqlitePool,
     pub key: Arc<LocalKey>,
-    pub audit: Audit,
+    pub audit: Arc<Audit>,
     /// Who is running the command: `SUDO_USER`, else the invoking user.
     pub actor: String,
     pub clock: Arc<dyn Clock>,
@@ -40,6 +40,8 @@ impl CliDb {
 pub enum Outcome {
     /// Printed to stdout; exit 0.
     Done(String),
+    /// The command already wrote its output to stdout; exit 0, nothing more.
+    Written,
     /// The input was not acceptable; printed to stderr, exit 2.
     Usage(String),
     /// The command could not do what was asked; printed to stderr, exit 1.
@@ -83,6 +85,7 @@ where
             println!("{text}");
             ExitCode::SUCCESS
         }
+        Ok(Outcome::Written) => ExitCode::SUCCESS,
         Ok(Outcome::Usage(msg)) => {
             eprintln!("{msg}");
             ExitCode::from(2)
@@ -222,7 +225,7 @@ pub async fn open_as(config: Config, actor: String) -> anyhow::Result<CliDb> {
     ));
     #[cfg(not(feature = "e2e-test-hooks"))]
     let clock: Arc<dyn Clock> = Arc::new(aio_ops_core::SystemClock);
-    let audit = Audit::new(pool.clone(), key.clone(), clock.clone());
+    let audit = Arc::new(Audit::new(pool.clone(), key.clone(), clock.clone()));
     Ok(CliDb {
         pool,
         key,

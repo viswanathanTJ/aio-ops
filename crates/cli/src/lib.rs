@@ -10,6 +10,7 @@ use clap::{Parser, Subcommand};
 
 mod agent_cmd;
 mod allowlist_cmd;
+mod audit_cmd;
 pub mod db_cmd;
 mod server_cmd;
 mod setup_cmd;
@@ -66,6 +67,13 @@ pub enum Command {
         #[command(subcommand)]
         command: user_cmd::UserCmd,
     },
+    /// Verify or export the audit log (break-glass).
+    ///
+    /// Break-glass: run as root over SSH. Works while the server runs.
+    Audit {
+        #[command(subcommand)]
+        command: audit_cmd::AuditCmd,
+    },
     /// Print the OpenAPI document.
     #[command(hide = true)]
     Openapi,
@@ -96,6 +104,7 @@ pub fn run(cli: Cli) -> ExitCode {
         Command::SetupToken { config } => setup_cmd::run_setup_token(config),
         Command::Allowlist { command } => allowlist_cmd::run(command),
         Command::User { command } => user_cmd::run(command),
+        Command::Audit { command } => audit_cmd::run(command),
         Command::Server { config } => server_cmd::run_server(config),
     }
 }
