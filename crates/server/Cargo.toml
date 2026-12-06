@@ -18,10 +18,13 @@ workspace = true
 e2e-test-hooks = []
 
 [dependencies]
+aio-ops-apps-api = { path = "../apps-api" }
 aio-ops-audit = { path = "../audit" }
 aio-ops-auth = { path = "../auth" }
+aio-ops-backup-api = { path = "../backup-api" }
 aio-ops-core = { path = "../core" }
 aio-ops-db = { path = "../db" }
+aio-ops-deploy-api = { path = "../deploy-api" }
 aio-ops-hub = { path = "../hub" }
 aio-ops-observe-api = { path = "../observe-api" }
 aio-ops-proto = { path = "../proto" }
@@ -46,6 +49,7 @@ utoipa = "6.0.0"
 [dev-dependencies]
 aio-ops-agent = { path = "../agent" }
 aio-ops-proto = { path = "../proto" }
+async-trait.workspace = true
 http-body-util = "0.1.5"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }
