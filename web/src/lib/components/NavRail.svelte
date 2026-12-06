@@ -5,12 +5,14 @@
   import Icon from './Icon.svelte';
 
   // Items for later modules are added here when their routes exist; none are shown disabled.
-  const items: { href: '/'; label: MessageKey; icon: string }[] = [
-    { href: '/', label: 'nav.dashboard', icon: 'dashboard' }
+  const items: { href: '/(app)'; label: MessageKey; icon: string }[] = [
+    { href: '/(app)', label: 'nav.dashboard', icon: 'dashboard' }
   ];
 
-  const isActive = (href: string) =>
-    href === '/' ? page.url.pathname === '/' : page.url.pathname.startsWith(href);
+  const isActive = (href: string) => {
+    const path = resolve(href as '/(app)');
+    return path === '/' ? page.url.pathname === '/' : page.url.pathname.startsWith(path);
+  };
 </script>
 
 <nav class="rail" aria-label={t('nav.label')}>

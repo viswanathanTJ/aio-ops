@@ -50,5 +50,8 @@
     "openapi-typescript": {
       "typescript": "$typescript"
     }
+  },
+  "dependencies": {
+    "@simplewebauthn/browser": "^14.0.0"
   }
 }

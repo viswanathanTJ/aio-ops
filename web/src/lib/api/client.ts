@@ -1,4 +1,6 @@
+import { requestSudo, session } from '#lib/auth/session.svelte.ts';
 import type { components } from './schema';
+export type { components };
 
 export type Health = components['schemas']['HealthResponse'];
 export type HostInfo = components['schemas']['HostInfoResponse'];
@@ -20,4 +22,71 @@ export async function getHost(): Promise<HostInfo | null> {
   if (res.status === 503) return null;
   if (!res.ok) throw new Error(`GET /api/host failed: ${res.status}`);
   return (await res.json()) as HostInfo;
+}
+
+/** A non-2xx answer. `code` and `serverMessage` come from the `{ error, message }` body. */
+export class ApiFailure extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly serverMessage: string;
+
+  constructor(status: number, code: string, serverMessage = '') {
+    super(`${code} (${status})${serverMessage ? `: ${serverMessage}` : ''}`);
+    this.name = 'ApiFailure';
+    this.status = status;
+    this.code = code;
+    this.serverMessage = serverMessage;
+  }
+}
+
+export interface ApiOptions {
+  headers?: Record<string, string>;
+  /** Fail on `403 sudo_required` instead of asking the user to confirm and retrying. */
+  noSudoRetry?: boolean;
+}
+
+async function send(method: string, path: string, body: unknown, extra?: Record<string, string>): Promise<Response> {
+  const headers: Record<string, string> = { accept: 'application/json', ...extra };
+  if (method !== 'GET' && session.csrf) headers['x-csrf-token'] = session.csrf;
+  const init: RequestInit = { method, headers };
+  if (body !== undefined) {
+    headers['content-type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+  return fetch(path, init);
+}
+
+async function failureOf(res: Response): Promise<ApiFailure> {
+  let code = 'unknown';
+  let message = '';
+  try {
+    const parsed = (await res.json()) as { error?: unknown; message?: unknown };
+    if (typeof parsed.error === 'string') code = parsed.error;
+    if (typeof parsed.message === 'string') message = parsed.message;
+  } catch {
+    // not JSON: keep the generic code
+  }
+  return new ApiFailure(res.status, code, message);
+}
+
+/**
+ * JSON call to the server. Non-GET calls carry the CSRF token. A `403 sudo_required` asks the user
+ * to confirm (see `requestSudo`) and retries once; if they cancel, the original failure is thrown.
+ */
+export async function api<T>(method: string, path: string, body?: unknown, opts: ApiOptions = {}): Promise<T> {
+  let res = await send(method, path, body, opts.headers);
+  if (res.status === 403 && !opts.noSudoRetry) {
+    const failure = await failureOf(res.clone());
+    if (failure.code === 'sudo_required') {
+      try {
+        await requestSudo();
+      } catch {
+        throw failure;
+      }
+      res = await send(method, path, body, opts.headers);
+    }
+  }
+  if (!res.ok) throw await failureOf(res);
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
 }
