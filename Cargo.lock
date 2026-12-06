@@ -94,6 +94,7 @@ dependencies = [
 name = "aio-ops-audit"
 version = "0.0.2"
 dependencies = [
+ "aes-gcm",
  "aio-ops-core",
  "aio-ops-db",
  "futures-util",
@@ -117,7 +118,6 @@ dependencies = [
 name = "aio-ops-auth"
 version = "0.0.2"
 dependencies = [
- "aes-gcm",
  "aio-ops-audit",
  "aio-ops-core",
  "aio-ops-db",
@@ -197,6 +197,22 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "aio-ops-secrets"
+version = "0.0.2"
+dependencies = [
+ "aio-ops-audit",
+ "aio-ops-db",
+ "async-trait",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

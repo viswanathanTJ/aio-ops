@@ -59,7 +59,7 @@ async fn open_twice_is_idempotent() {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(applied, 3);
+    assert_eq!(applied, 4);
     let rows: i64 = sqlx::query("SELECT COUNT(*) FROM audit_log")
         .fetch_one(&second)
         .await

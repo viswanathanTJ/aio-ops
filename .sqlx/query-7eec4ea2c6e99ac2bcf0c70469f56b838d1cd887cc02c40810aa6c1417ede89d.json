@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM sealed_secrets WHERE owner_kind = ? AND owner_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "7eec4ea2c6e99ac2bcf0c70469f56b838d1cd887cc02c40810aa6c1417ede89d"
+}

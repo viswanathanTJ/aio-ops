@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO sealed_secrets\n                 (owner_kind, owner_id, field, version, sealed, format, created_at, created_by)\n             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "cfc9f13357845d179996c874afac2e1196b0f40cbc56d3e74eb908f2b3d9b94c"
+}
