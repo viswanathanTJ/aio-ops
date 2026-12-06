@@ -14,7 +14,7 @@ async fn pool() -> (tempfile::TempDir, aio_ops_db::sqlx::SqlitePool) {
 fn fold_username_cases() {
     assert_eq!(fold_username(" Owner ").unwrap(), "owner");
     assert_eq!(fold_username("a.b-c_9").unwrap(), "a.b-c_9");
-    for bad in ["a", "-x", "has space", "é", &"a".repeat(33)] {
+    for bad in ["a", "-x", "has space", "é", "\u{212a}x", &"a".repeat(33)] {
         assert!(
             matches!(fold_username(bad), Err(AuthError::Validation(_))),
             "{bad}"
@@ -45,9 +45,17 @@ async fn duplicate_username_case_insensitive() {
 #[test]
 fn user_handle_roundtrip() {
     let id = ulid::Ulid::generate().to_string();
-    let handle = users::user_handle(&id);
+    let handle = users::user_handle(&id).unwrap();
     assert_eq!(handle.as_bytes().len(), 16);
     assert_eq!(users::id_from_handle(handle), id);
+}
+
+#[test]
+fn user_handle_rejects_non_ulid() {
+    assert!(matches!(
+        users::user_handle("nope"),
+        Err(AuthError::Validation(_))
+    ));
 }
 
 #[tokio::test]

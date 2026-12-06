@@ -63,7 +63,7 @@ CREATE TABLE auth_failures (
 CREATE TABLE setup_state (
     id                    INTEGER PRIMARY KEY CHECK (id = 1),
     completed_at          INTEGER,
-    owner_user_id         TEXT REFERENCES users(id) ON DELETE CASCADE,
+    owner_user_id         TEXT REFERENCES users(id) ON DELETE SET NULL,
     allowlist_decision    TEXT CHECK (allowlist_decision IN ('allow_current', 'ranges', 'skipped')),
     recovery_generated_at INTEGER,
     recovery_ack_at       INTEGER,

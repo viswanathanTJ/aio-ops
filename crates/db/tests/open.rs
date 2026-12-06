@@ -100,3 +100,26 @@ async fn migration_0002_creates_auth_tables() {
         .get(0);
     assert_eq!(seeded, 1);
 }
+
+#[tokio::test]
+async fn deleting_owner_keeps_setup_state_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open(&dir.path().join("x.db")).await.unwrap();
+    sqlx::query("INSERT INTO users (id, username, display_name, role, created_at) VALUES ('u1', 'owner', 'Owner', 'owner', 1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE setup_state SET owner_user_id = 'u1' WHERE id = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM users WHERE id = 'u1'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let row = sqlx::query("SELECT owner_user_id FROM setup_state WHERE id = 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(row.get::<Option<String>, _>(0), None);
+}

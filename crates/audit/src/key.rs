@@ -5,6 +5,7 @@ use std::{
     io::{self, Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use hmac::{Hmac, KeyInit, Mac};
@@ -69,8 +70,9 @@ impl LocalKey {
         }
     }
 
-    /// Removes `.<name>.*.tmp` files a crashed earlier creation left beside
-    /// `path`. Best effort: a file that cannot be removed is ignored.
+    /// Removes `.<name>.<pid>.tmp` files a crashed earlier creation left beside
+    /// `path`. A file is stale when its PID is not alive or it is older than
+    /// 60 s; a concurrent starter's fresh temp file is left alone. Best effort.
     fn sweep_stray_temps(path: &Path) {
         let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
         let dir = dir.unwrap_or(Path::new("."));
@@ -84,7 +86,21 @@ impl LocalKey {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with(&prefix) && name.ends_with(".tmp") {
+            let Some(pid) = name
+                .strip_prefix(&prefix)
+                .and_then(|r| r.strip_suffix(".tmp"))
+                .and_then(|p| p.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let alive = Path::new(&format!("/proc/{pid}")).exists();
+            let old = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > Duration::from_secs(60));
+            if !alive || old {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
@@ -251,5 +267,17 @@ mod tests {
         assert!(path.exists());
         assert!(!stray.exists());
         assert!(other.exists(), "only this key's temp files are swept");
+    }
+
+    #[test]
+    fn live_fresh_tmp_survives_sweep() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("local.key");
+        let mine = dir
+            .path()
+            .join(format!(".local.key.{}.tmp", std::process::id()));
+        fs::write(&mine, b"in flight").unwrap();
+        LocalKey::sweep_stray_temps(&path);
+        assert!(mine.exists());
     }
 }

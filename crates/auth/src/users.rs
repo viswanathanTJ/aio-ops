@@ -60,7 +60,7 @@ const USERNAME_RULE: &str =
 
 /// Trims and lowercases `raw`, then checks `^[a-z0-9][a-z0-9._-]{1,31}$`.
 pub fn fold_username(raw: &str) -> Result<String, AuthError> {
-    let name = raw.trim().to_lowercase();
+    let name = raw.trim().to_ascii_lowercase();
     let mut chars = name.chars();
     let first_ok = chars
         .next()
@@ -76,10 +76,11 @@ pub fn fold_username(raw: &str) -> Result<String, AuthError> {
 
 /// The WebAuthn user handle: the ULID's 16 bytes as a UUID.
 ///
-/// An `id` that is not a ULID (never produced by this crate) maps to the nil UUID.
-#[must_use]
-pub fn user_handle(id: &str) -> Uuid {
-    Ulid::from_string(id).map(Uuid::from).unwrap_or_default()
+/// An `id` that is not a ULID is a `Validation` error.
+pub fn user_handle(id: &str) -> Result<Uuid, AuthError> {
+    Ulid::from_string(id)
+        .map(Uuid::from)
+        .map_err(|_| AuthError::Validation(format!("{id:?} is not a user id")))
 }
 
 #[must_use]
@@ -109,7 +110,11 @@ impl TryFrom<Row> for User {
             username: r.username,
             email: r.email,
             display_name: r.display_name,
-            role: r.role.parse()?,
+            role: r.role.parse().map_err(|_| {
+                AuthError::Db(sqlx::Error::Decode(
+                    format!("users.role holds {:?}", r.role).into(),
+                ))
+            })?,
             has_password: r.has_password,
             totp_enabled: r.totp_enabled,
             totp_last_step: r.totp_last_step,
@@ -156,6 +161,8 @@ pub async fn create(
     by_id(db, &id).await?.ok_or(AuthError::NotFound)
 }
 
+// Keep this column list in sync with the other user SELECTs below; `Row` and
+// `make sqlx-prepare` (the macros are checked at compile time) catch drift.
 pub async fn by_id(db: &mut SqliteConnection, id: &str) -> Result<Option<User>, AuthError> {
     sqlx::query_as!(
         Row,
@@ -172,6 +179,8 @@ pub async fn by_id(db: &mut SqliteConnection, id: &str) -> Result<Option<User>, 
     .transpose()
 }
 
+// Keep this column list in sync with the other user SELECTs below; `Row` and
+// `make sqlx-prepare` (the macros are checked at compile time) catch drift.
 /// Looks `raw` up after folding; a name that cannot be a username finds nothing.
 pub async fn by_username(db: &mut SqliteConnection, raw: &str) -> Result<Option<User>, AuthError> {
     let Ok(username) = fold_username(raw) else {
@@ -218,6 +227,8 @@ pub async fn set_profile(
     by_id(db, id).await?.ok_or(AuthError::NotFound)
 }
 
+// Keep this column list in sync with the other user SELECTs below; `Row` and
+// `make sqlx-prepare` (the macros are checked at compile time) catch drift.
 pub async fn list(db: &mut SqliteConnection) -> Result<Vec<User>, AuthError> {
     sqlx::query_as!(
         Row,
