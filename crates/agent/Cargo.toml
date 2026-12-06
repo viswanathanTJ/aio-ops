@@ -18,14 +18,15 @@ unsafe_code = "deny"
 [dependencies]
 aio-ops-core = { path = "../core" }
 aio-ops-proto = { path = "../proto" }
-nix = { version = "0.32", features = ["fs", "socket", "user"] }
+nix = { version = "0.32", features = ["fs", "socket", "user", "process", "signal", "mount"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 serde = "1.0.229"
 serde_json = "1"
 thiserror = "2.0.21"
-tokio = { version = "1", features = ["net", "io-util", "rt", "macros", "time", "signal", "sync"] }
+tokio = { version = "1", features = ["net", "io-util", "rt", "macros", "time", "signal", "sync", "process", "fs"] }
 tracing = "0.1"
 
 [dev-dependencies]
 tempfile = "3"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "test-util"] }

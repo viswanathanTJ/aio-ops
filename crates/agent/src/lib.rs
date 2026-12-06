@@ -3,12 +3,20 @@
 
 use std::path::PathBuf;
 
+pub mod backup;
 pub mod client;
+pub mod ctx;
+pub mod deploy;
 mod framing;
 pub mod handlers;
 pub mod listener;
+pub mod observe;
+pub mod ratelimit;
+pub mod rooted;
+pub mod vault;
 
-pub use handlers::handle;
+pub use ctx::{AgentCtx, AgentRoots};
+pub use handlers::{Peer, handle};
 pub use listener::{Limits, bind, peer_allowed, serve, serve_with};
 
 /// Runtime settings of the agent.

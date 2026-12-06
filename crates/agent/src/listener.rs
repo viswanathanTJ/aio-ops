@@ -16,8 +16,9 @@ use tokio::time::sleep;
 use tracing::{debug, info, warn};
 
 use crate::AgentConfig;
+use crate::ctx::{AgentCtx, AgentRoots};
 use crate::framing::{FRAME_TIMEOUT, read_frame, write_frame};
-use crate::handlers::handle;
+use crate::handlers::{Peer, handle};
 
 /// Only root and the configured server uid may talk to the agent.
 pub fn peer_allowed(uid: u32, allowed_uid: u32) -> bool {
@@ -156,6 +157,7 @@ async fn serve_loop<A: Acceptor>(
 ) -> io::Result<()> {
     tokio::pin!(shutdown);
     let permits = Arc::new(Semaphore::new(limits.max_connections));
+    let ctx = Arc::new(AgentCtx::new(AgentRoots::default()));
     let mut backoff = limits.accept_backoff_min;
     let result = loop {
         let permit = tokio::select! {
@@ -172,8 +174,9 @@ async fn serve_loop<A: Acceptor>(
                     backoff = limits.accept_backoff_min;
                     let allowed_uid = cfg.allowed_uid;
                     let idle = limits.idle_timeout;
+                    let ctx = ctx.clone();
                     tokio::spawn(async move {
-                        if let Err(e) = connection(stream, allowed_uid, idle).await {
+                        if let Err(e) = connection(stream, &ctx, allowed_uid, idle).await {
                             debug!(error = %e, "connection closed");
                         }
                         drop(permit);
@@ -197,6 +200,7 @@ async fn serve_loop<A: Acceptor>(
 
 async fn connection(
     mut stream: UnixStream,
+    ctx: &AgentCtx,
     allowed_uid: u32,
     idle_timeout: Duration,
 ) -> io::Result<()> {
@@ -209,6 +213,8 @@ async fn connection(
         );
         return Ok(());
     }
+
+    let peer = Peer { uid: cred.uid() };
 
     // Hello: the whole first frame is time-bounded.
     let first = read_frame(&mut stream, Some(FRAME_TIMEOUT)).await?;
@@ -243,7 +249,7 @@ async fn connection(
         let response = match parse_request(&body) {
             Ok(req) => Response {
                 id: req.id,
-                outcome: match handle(req.op) {
+                outcome: match handle(ctx, peer, req.op).await {
                     Ok(r) => Outcome::Ok(r),
                     Err(e) => Outcome::Err(e),
                 },
