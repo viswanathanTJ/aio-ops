@@ -28,6 +28,9 @@ confidence-threshold = 0.9
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true  # workspace crates are publish = false
+# systemd is LGPL, bollard talks to Docker (the agent shells out instead), and
+# rustic_backend bundles backends we do not ship (contracts §g.3).
+deny = [{ name = "systemd" }, { name = "bollard" }, { name = "rustic_backend" }]
 
 [sources]
 unknown-registry = "deny"

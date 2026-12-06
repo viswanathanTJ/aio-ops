@@ -45,6 +45,16 @@ tokio = { version = "1.54.1", features = ["net", "io-util", "rt", "macros", "tim
 tower = "0.5.3"
 tracing = "0.1.44"
 utoipa = "6.0.0"
+# >>> M0d deps (lane-owned block; single-lane deps only)
+# <<< M0d deps
+# >>> M1 deps (lane-owned block; single-lane deps only)
+# <<< M1 deps
+# >>> M2 deps (lane-owned block; single-lane deps only)
+# <<< M2 deps
+# >>> M3 deps (lane-owned block; single-lane deps only)
+# <<< M3 deps
+# >>> M4 deps (lane-owned block; single-lane deps only)
+# <<< M4 deps
 
 [dev-dependencies]
 aio-ops-agent = { path = "../agent" }

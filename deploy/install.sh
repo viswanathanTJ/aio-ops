@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # AIO Ops installer. Run as root:
 #   sudo bash install.sh [--version vX.Y.Z] [--from-file TARBALL] [--no-start]
+#   sudo bash install.sh --uninstall
 # Safe to re-run: it never overwrites an existing config or data directory.
 set -euo pipefail
 
@@ -15,11 +16,14 @@ TMP=""
 usage() {
 	cat <<USAGE
 Usage: install.sh [--version vX.Y.Z] [--from-file TARBALL] [--no-start]
+       install.sh --uninstall
 
   --version vX.Y.Z   Release tag to install (default: the latest release).
   --from-file FILE   Install a local aio-ops-<ver>-<arch>-linux-musl.tar.gz;
                      a SHA256SUMS file must sit next to it. Nothing is downloaded.
   --no-start         Install files, user and units but do not enable or start them.
+  --uninstall        Stop and disable the services, remove the units and the binary.
+                     /etc/aio-ops and /var/lib/aio-ops are kept.
 
 Downloads come from https://github.com/$REPO/releases.
 While the repository is private, set GITHUB_TOKEN to a token that can read it;
@@ -54,19 +58,60 @@ api_get() { # api_get URL DEST [ACCEPT]
 	curl -fsSL ${auth[@]+"${auth[@]}"} -H "Accept: ${3:-application/vnd.github+json}" -o "$2" "$1"
 }
 
+# Per-lane install and uninstall hooks (contracts §f.2). Each lane edits only
+# the body of its own two functions, between its own markers.
+# >>> M0d install
+install_m0d() { :; }
+# <<< M0d install
+# >>> M1 install
+install_m1() { :; }
+# <<< M1 install
+# >>> M2 install
+install_m2() { :; }
+# <<< M2 install
+# >>> M3 install
+install_m3() { :; }
+# <<< M3 install
+# >>> M4 install
+install_m4() { :; }
+# <<< M4 install
+
+# >>> M0d uninstall
+uninstall_m0d() { :; }
+# <<< M0d uninstall
+# >>> M1 uninstall
+uninstall_m1() { :; }
+# <<< M1 uninstall
+# >>> M2 uninstall
+uninstall_m2() { :; }
+# <<< M2 uninstall
+# >>> M3 uninstall
+uninstall_m3() { :; }
+# <<< M3 uninstall
+# >>> M4 uninstall
+uninstall_m4() { :; }
+# <<< M4 uninstall
+
 main() {
-	local VERSION="" FROM_FILE="" START=1
+	local VERSION="" FROM_FILE="" START=1 UNINSTALL=0
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--version) [ $# -ge 2 ] || die "--version needs a value"; VERSION=$2; shift 2 ;;
 		--from-file) [ $# -ge 2 ] || die "--from-file needs a value"; FROM_FILE=$2; shift 2 ;;
 		--no-start) START=0; shift ;;
+		--uninstall) UNINSTALL=1; shift ;;
 		-h | --help) usage; exit 0 ;;
 		*) usage >&2; die "unknown argument: $1" ;;
 		esac
 	done
 
 	[ "$(id -u)" -eq 0 ] || die "must run as root (try: sudo bash install.sh)"
+
+	if [ "$UNINSTALL" -eq 1 ]; then
+		[ -z "$VERSION" ] && [ -z "$FROM_FILE" ] || die "--uninstall cannot be combined with --version or --from-file"
+		uninstall
+		return 0
+	fi
 
 	local ARCH
 	case "$(uname -m)" in
@@ -175,10 +220,42 @@ server_user = "aio-ops"
 
 # Addresses of reverse proxies whose X-Forwarded-For header is trusted.
 trusted_proxies = ["127.0.0.1/32"]
+
+# Let the root agent deploy process apps that run as root. The agent also needs
+# the owner's sudo confirmation on each request.
+# allow_root_apps = false
+
+# Directories the root agent may touch. Anything outside is refused. Edit this
+# file as root and restart the agent to change them.
+# [agent]
+# Where log files may be read from.
+# log_roots = ["/var/log"]
+# Where an env file may be imported from.
+# env_import_roots = ["/opt", "/srv"]
+# Where a backup source may live.
+# backup_roots = ["/srv", "/opt", "/home", "/var/www", "/var/backups", "/etc/nginx", "/etc/letsencrypt", "/var/lib/docker/volumes"]
+# The only places a local backup destination may live.
+# local_repo_roots = ["/var/backups/aio-ops"]
+# Containers the agent never execs into or restores into.
+# backup_protected_containers = []
+
+# [vault]
+# File holding the 32-byte key that unlocks the vault at start. Keep it outside
+# data_dir, readable by its owner only.
+# unlock_key_file = "/etc/aio-ops/vault.key"
 CONFIG_EOF
 		chmod 0644 "$CONF_DIR/config.toml"
 	fi
 	install -d -m 0700 -o "$SVC_USER" -g "$SVC_USER" "$DATA_DIR"
+
+	# Lane steps run after the M0 steps and before the units are written; the
+	# drop-in directories exist first so a lane can write into them.
+	install -d -m 0755 -o root -g root "$UNIT_DIR/aio-ops-agent.service.d" "$UNIT_DIR/aio-ops-server.service.d"
+	install_m0d
+	install_m1
+	install_m2
+	install_m3
+	install_m4
 
 	# Units (kept identical to deploy/systemd/ by deploy/test/install-test.sh).
 	cat >"$UNIT_DIR/aio-ops-agent.service" <<'UNIT_EOF'
@@ -256,6 +333,30 @@ UNIT_EOF
 
 	echo "Installed $BIN"
 	echo "Find your setup link with: journalctl -u aio-ops-server -n 50"
+}
+
+# --uninstall: lane hooks first (any failure aborts, nothing else is touched),
+# then stop and disable the units and remove the units and the binary. The
+# config and data directories and the service user stay.
+uninstall() {
+	uninstall_m0d || die "uninstall_m0d failed; nothing was removed"
+	uninstall_m1 || die "uninstall_m1 failed; nothing was removed"
+	uninstall_m2 || die "uninstall_m2 failed; nothing was removed"
+	uninstall_m3 || die "uninstall_m3 failed; nothing was removed"
+	uninstall_m4 || die "uninstall_m4 failed; nothing was removed"
+
+	if command -v systemctl >/dev/null 2>&1; then
+		# The server first: it Wants the agent. A unit that was never loaded is not an error.
+		systemctl disable --now aio-ops-server.service aio-ops-agent.service >/dev/null 2>&1 || true
+	fi
+	rm -f "$UNIT_DIR/aio-ops-agent.service" "$UNIT_DIR/aio-ops-server.service" "$BIN"
+	# Drop-in directories go only when the lane hooks left them empty.
+	rmdir "$UNIT_DIR/aio-ops-agent.service.d" "$UNIT_DIR/aio-ops-server.service.d" 2>/dev/null || true
+	if command -v systemctl >/dev/null 2>&1; then
+		systemctl daemon-reload >/dev/null 2>&1 || true
+	fi
+	echo "Removed the units and $BIN."
+	echo "Kept $CONF_DIR and $DATA_DIR (and the $SVC_USER user); delete them by hand if you no longer need them."
 }
 
 # True when the config's public_url is still the shipped placeholder host.

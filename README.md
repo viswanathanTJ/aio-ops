@@ -525,6 +525,21 @@ make fmt lint test
 cargo run -p aio-ops -- version
 ```
 
+<!-- >>> M0d -->
+<!-- <<< M0d -->
+
+<!-- >>> M1 -->
+<!-- <<< M1 -->
+
+<!-- >>> M2 -->
+<!-- <<< M2 -->
+
+<!-- >>> M3 -->
+<!-- <<< M3 -->
+
+<!-- >>> M4 -->
+<!-- <<< M4 -->
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Security reports: [SECURITY.md](SECURITY.md).

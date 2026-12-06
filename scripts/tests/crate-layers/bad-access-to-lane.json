@@ -1,0 +1,475 @@
+{
+ "packages": [
+  {
+   "id": "aio-ops-db",
+   "name": "aio-ops-db",
+   "source": null,
+   "metadata": null
+  },
+  {
+   "id": "ext-sqlx",
+   "name": "ext-sqlx",
+   "source": "registry+https://github.com/rust-lang/crates.io-index",
+   "metadata": null
+  },
+  {
+   "id": "aio-ops-audit",
+   "name": "aio-ops-audit",
+   "source": null,
+   "metadata": null
+  },
+  {
+   "id": "aio-ops-core",
+   "name": "aio-ops-core",
+   "source": null,
+   "metadata": null
+  },
+  {
+   "id": "aio-ops-auth",
+   "name": "aio-ops-auth",
+   "source": null,
+   "metadata": null
+  },
+  {
+   "id": "aio-ops-secrets",
+   "name": "aio-ops-secrets",
+   "source": null,
+   "metadata": null
+  },
+  {
+   "id": "aio-ops-observe-api",
+   "name": "aio-ops-observe-api",
+   "source": null,
+   "metadata": null
+  },
+  {
+   "id": "ext-serde",
+   "name": "ext-serde",
+   "source": "registry+https://github.com/rust-lang/crates.io-index",
+   "metadata": null
+  },
+  {
+   "id": "aio-ops-hub",
+   "name": "aio-ops-hub",
+   "source": null,
+   "metadata": null
+  },
+  {
+   "id": "aio-ops-agent",
+   "name": "aio-ops-agent",
+   "source": null,
+   "metadata": null
+  },
+  {
+   "id": "aio-ops-proto",
+   "name": "aio-ops-proto",
+   "source": null,
+   "metadata": null
+  },
+  {
+   "id": "ext-nix",
+   "name": "ext-nix",
+   "source": "registry+https://github.com/rust-lang/crates.io-index",
+   "metadata": null
+  },
+  {
+   "id": "aio-ops-metrics",
+   "name": "aio-ops-metrics",
+   "source": null,
+   "metadata": {
+    "aio-ops": {
+     "lane": "m1"
+    }
+   }
+  },
+  {
+   "id": "aio-ops-deploy",
+   "name": "aio-ops-deploy",
+   "source": null,
+   "metadata": {
+    "aio-ops": {
+     "lane": "m2"
+    }
+   }
+  },
+  {
+   "id": "aio-ops-apps-api",
+   "name": "aio-ops-apps-api",
+   "source": null,
+   "metadata": null
+  },
+  {
+   "id": "aio-ops-server",
+   "name": "aio-ops-server",
+   "source": null,
+   "metadata": null
+  },
+  {
+   "id": "aio-ops-cli",
+   "name": "aio-ops-cli",
+   "source": null,
+   "metadata": null
+  },
+  {
+   "id": "aio-ops-aio-ops",
+   "name": "aio-ops-aio-ops",
+   "source": null,
+   "metadata": null
+  },
+  {
+   "id": "aio-ops-access",
+   "name": "aio-ops-access",
+   "source": null,
+   "metadata": {
+    "aio-ops": {
+     "lane": "access"
+    }
+   }
+  }
+ ],
+ "resolve": {
+  "nodes": [
+   {
+    "id": "aio-ops-db",
+    "deps": [
+     {
+      "name": "ext-sqlx",
+      "pkg": "ext-sqlx",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "ext-sqlx",
+    "deps": []
+   },
+   {
+    "id": "aio-ops-audit",
+    "deps": [
+     {
+      "name": "aio-ops-db",
+      "pkg": "aio-ops-db",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     },
+     {
+      "name": "aio-ops-core",
+      "pkg": "aio-ops-core",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "aio-ops-core",
+    "deps": []
+   },
+   {
+    "id": "aio-ops-auth",
+    "deps": [
+     {
+      "name": "aio-ops-audit",
+      "pkg": "aio-ops-audit",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     },
+     {
+      "name": "aio-ops-db",
+      "pkg": "aio-ops-db",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "aio-ops-secrets",
+    "deps": [
+     {
+      "name": "aio-ops-audit",
+      "pkg": "aio-ops-audit",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "aio-ops-observe-api",
+    "deps": [
+     {
+      "name": "ext-serde",
+      "pkg": "ext-serde",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "ext-serde",
+    "deps": []
+   },
+   {
+    "id": "aio-ops-hub",
+    "deps": [
+     {
+      "name": "aio-ops-secrets",
+      "pkg": "aio-ops-secrets",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     },
+     {
+      "name": "aio-ops-observe-api",
+      "pkg": "aio-ops-observe-api",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     },
+     {
+      "name": "aio-ops-audit",
+      "pkg": "aio-ops-audit",
+      "dep_kinds": [
+       {
+        "kind": "dev",
+        "target": null
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "aio-ops-agent",
+    "deps": [
+     {
+      "name": "aio-ops-core",
+      "pkg": "aio-ops-core",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     },
+     {
+      "name": "aio-ops-proto",
+      "pkg": "aio-ops-proto",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     },
+     {
+      "name": "ext-nix",
+      "pkg": "ext-nix",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "aio-ops-proto",
+    "deps": []
+   },
+   {
+    "id": "ext-nix",
+    "deps": []
+   },
+   {
+    "id": "aio-ops-metrics",
+    "deps": [
+     {
+      "name": "aio-ops-hub",
+      "pkg": "aio-ops-hub",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     },
+     {
+      "name": "aio-ops-observe-api",
+      "pkg": "aio-ops-observe-api",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     },
+     {
+      "name": "aio-ops-core",
+      "pkg": "aio-ops-core",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "aio-ops-deploy",
+    "deps": [
+     {
+      "name": "aio-ops-hub",
+      "pkg": "aio-ops-hub",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     },
+     {
+      "name": "aio-ops-apps-api",
+      "pkg": "aio-ops-apps-api",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "aio-ops-apps-api",
+    "deps": [
+     {
+      "name": "aio-ops-audit",
+      "pkg": "aio-ops-audit",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "aio-ops-server",
+    "deps": [
+     {
+      "name": "aio-ops-metrics",
+      "pkg": "aio-ops-metrics",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     },
+     {
+      "name": "aio-ops-deploy",
+      "pkg": "aio-ops-deploy",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     },
+     {
+      "name": "aio-ops-hub",
+      "pkg": "aio-ops-hub",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "aio-ops-cli",
+    "deps": [
+     {
+      "name": "aio-ops-server",
+      "pkg": "aio-ops-server",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "aio-ops-aio-ops",
+    "deps": [
+     {
+      "name": "aio-ops-cli",
+      "pkg": "aio-ops-cli",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "aio-ops-access",
+    "deps": [
+     {
+      "name": "aio-ops-metrics",
+      "pkg": "aio-ops-metrics",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "root": null
+ }
+}

@@ -51,3 +51,6 @@ sqlx-prepare:
 	sqlx migrate run --source crates/db/migrations && \
 	cargo sqlx prepare --workspace; \
 	status=$$?; rm -f "$$db" "$$db-wal" "$$db-shm"; exit $$status
+
+# Lane targets (prefixed with the lane name) live in mk/<lane>.mk.
+-include mk/*.mk

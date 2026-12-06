@@ -74,12 +74,20 @@ ok "/var/lib/aio-ops is 700 aio-ops:aio-ops"
 [ -f /etc/aio-ops/config.toml ] || fail "config exists"
 ok "config exists"
 
-# Embedded copies must match the files in deploy/.
+# Embedded copies must match the files in deploy/. Every file under
+# deploy/systemd/** counts (units and lane drop-ins); .gitkeep only keeps a
+# directory in git.
 cmp "$D/config.example.toml" /etc/aio-ops/config.toml || fail "installed config equals config.example.toml"
+n=0
+while IFS= read -r rel; do
+	cmp "$D/systemd/$rel" "/etc/systemd/system/$rel" || fail "installed $rel equals deploy/systemd copy"
+	n=$((n + 1))
+done < <(cd "$D/systemd" && find . -type f ! -name .gitkeep | sed 's|^\./||' | sort)
+[ "$n" -ge 2 ] || fail "compared the base units ($n files)"
 for u in aio-ops-agent aio-ops-server; do
-	cmp "$D/systemd/$u.service" "/etc/systemd/system/$u.service" || fail "installed $u.service equals deploy/systemd copy"
+	[ -d "/etc/systemd/system/$u.service.d" ] || fail "drop-in directory for $u.service exists"
 done
-ok "installed config and units match deploy/ files"
+ok "installed config and $n systemd files match deploy/ files"
 
 # The example config parses (agent exits 2 on a bad config; timeout 124 = it started).
 rc=0
@@ -87,8 +95,34 @@ AIO_OPS_AGENT_SOCKET=/tmp/example-check.sock timeout 2 /usr/local/bin/aio-ops ag
 [ "$rc" -eq 124 ] || fail "example config loads (agent exit $rc)"
 ok "example config loads"
 
-systemd-analyze verify /etc/systemd/system/aio-ops-*.service || fail "systemd-analyze verify"
-ok "systemd-analyze verify passes"
+# Verify every shipped unit together with a dummy Docker pair shaped like the
+# real one (contracts §f.3), so an ordering cycle through docker.service fails here.
+cat >/etc/systemd/system/docker.service <<'DUMMY'
+[Unit]
+After=network-online.target docker.socket containerd.service
+Requires=docker.socket
+
+[Service]
+ExecStart=/bin/true
+DUMMY
+cat >/etc/systemd/system/docker.socket <<'DUMMY'
+[Socket]
+ListenStream=/run/docker-dummy.sock
+
+[Install]
+WantedBy=sockets.target
+DUMMY
+cat >/etc/systemd/system/containerd.service <<'DUMMY'
+[Service]
+ExecStart=/bin/true
+DUMMY
+units=()
+while IFS= read -r u; do units+=("/etc/systemd/system/$u"); done < <(cd "$D/systemd" && find . -maxdepth 1 -type f \( -name '*.service' -o -name '*.socket' -o -name '*.timer' \) | sed 's|^\./||' | sort)
+systemd-analyze verify "${units[@]}" /etc/systemd/system/docker.service /etc/systemd/system/docker.socket /etc/systemd/system/containerd.service || fail "systemd-analyze verify"
+ok "systemd-analyze verify passes over ${#units[@]} shipped units plus a dummy docker pair"
+bash "$D/test/no-docker-ordering.sh" /etc/systemd/system >/dev/null || fail "installed agent unit and drop-ins do not order against docker"
+ok "installed agent unit and drop-ins never order against docker or containerd"
+rm -f /etc/systemd/system/docker.service /etc/systemd/system/docker.socket /etc/systemd/system/containerd.service
 
 # Idempotence: re-run keeps edited config and succeeds with existing user.
 echo '# local edit' >>/etc/aio-ops/config.toml
@@ -132,3 +166,35 @@ sed -i 's|^public_url = .*|public_url = "https://panel.example.net"|' /etc/aio-o
 PATH="$W/fakebin:$PATH" bash "$D/install.sh" --from-file "$W/rel/$T" >"$W/real.out" 2>&1 || { cat "$W/real.out" >&2; fail "install with real url succeeds"; }
 grep -q 'restart aio-ops-agent.service aio-ops-server.service' "$SYSTEMCTL_LOG" || fail "real url: services restarted ($(cat "$SYSTEMCTL_LOG"))"
 ok "edited public_url: services are started"
+
+# --uninstall. Non-root is refused, and it cannot be combined with an install source.
+if out=$(su -s /bin/sh nobody -c "bash $D/install.sh --uninstall" 2>&1); then fail "--uninstall refuses non-root"; fi
+case "$out" in *"must run as root"*) ;; *) fail "--uninstall non-root refusal says why: $out" ;; esac
+if bash "$D/install.sh" --uninstall --from-file "$W/rel/$T" >/dev/null 2>&1; then fail "--uninstall rejects --from-file"; fi
+[ -x /usr/local/bin/aio-ops ] || fail "rejected --uninstall removed nothing"
+
+# A failing lane hook aborts before anything is removed.
+if (uninstall_m2() { return 1; }; uninstall) >"$W/abort.out" 2>&1; then fail "a failing uninstall hook aborts"; fi
+[ -x /usr/local/bin/aio-ops ] && [ -f /etc/systemd/system/aio-ops-agent.service ] || fail "aborted uninstall removed nothing"
+grep -q 'uninstall_m2 failed' "$W/abort.out" || fail "aborted uninstall names the hook"
+ok "--uninstall refuses non-root and aborts on a failing lane hook"
+
+: >"$SYSTEMCTL_LOG"
+PATH="$W/fakebin:$PATH" bash "$D/install.sh" --uninstall >"$W/un.out" 2>&1 || { cat "$W/un.out" >&2; fail "--uninstall succeeds"; }
+grep -q 'disable --now aio-ops-server.service aio-ops-agent.service' "$SYSTEMCTL_LOG" || fail "uninstall stops and disables both units ($(cat "$SYSTEMCTL_LOG"))"
+[ ! -e /usr/local/bin/aio-ops ] || fail "uninstall removes the binary"
+for u in aio-ops-agent aio-ops-server; do
+	[ ! -e "/etc/systemd/system/$u.service" ] || fail "uninstall removes $u.service"
+	[ ! -e "/etc/systemd/system/$u.service.d" ] || fail "uninstall removes the empty $u.service.d"
+done
+[ -f /etc/aio-ops/config.toml ] || fail "uninstall keeps /etc/aio-ops"
+[ -d /var/lib/aio-ops ] || fail "uninstall keeps /var/lib/aio-ops"
+getent passwd aio-ops >/dev/null || fail "uninstall keeps the aio-ops user"
+# Running it again on a removed install still succeeds.
+PATH="$W/fakebin:$PATH" bash "$D/install.sh" --uninstall >/dev/null 2>&1 || fail "--uninstall is idempotent"
+ok "--uninstall removes units and binary, keeps config, data and user, and is idempotent"
+
+# The install that follows an uninstall works again.
+bash "$D/install.sh" --from-file "$W/rel/$T" --no-start >/dev/null 2>&1 || fail "reinstall after uninstall"
+[ -x /usr/local/bin/aio-ops ] && [ -f /etc/systemd/system/aio-ops-server.service ] || fail "reinstall restores binary and units"
+ok "reinstall after uninstall"
