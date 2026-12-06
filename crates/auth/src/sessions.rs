@@ -15,7 +15,14 @@ pub const IDLE_S: i64 = 43_200;
 pub const ABSOLUTE_S: i64 = 604_800;
 /// `last_seen_at` is written at most this often.
 pub const TOUCH_S: i64 = 60;
-const USER_AGENT_MAX: usize = 256;
+/// The longest user agent kept, in characters, in sessions and audit rows.
+pub const USER_AGENT_MAX: usize = 256;
+
+/// `ua` cut to [`USER_AGENT_MAX`] characters (never inside a character).
+#[must_use]
+pub fn cap_user_agent(ua: &str) -> String {
+    ua.chars().take(USER_AGENT_MAX).collect()
+}
 
 /// A re-authentication level that unlocks sensitive actions for a while.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,7 +78,7 @@ pub async fn create(
     let hash = hash.to_vec();
     let id = Ulid::generate().to_string();
     let expires_at = now + ABSOLUTE_S;
-    let user_agent: Option<String> = user_agent.map(|ua| ua.chars().take(USER_AGENT_MAX).collect());
+    let user_agent: Option<String> = user_agent.map(cap_user_agent);
     sqlx::query!(
         "INSERT INTO sessions (id, token_hash, user_id, created_at, last_seen_at, expires_at, ip, user_agent) \
          VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7)",
@@ -150,6 +157,8 @@ pub async fn lookup(
 pub async fn rotate(
     db: &mut SqliteConnection,
     old_id: &str,
+    ip: Option<&str>,
+    user_agent: Option<&str>,
     now: i64,
 ) -> Result<(String, Session), AuthError> {
     let old = by_id(db, old_id).await?.ok_or(AuthError::NotFound)?;
@@ -164,14 +173,7 @@ pub async fn rotate(
     if revoked == 0 {
         return Err(AuthError::NotFound);
     }
-    create(
-        db,
-        &old.user_id,
-        old.ip.as_deref(),
-        old.user_agent.as_deref(),
-        now,
-    )
-    .await
+    create(db, &old.user_id, ip, user_agent, now).await
 }
 
 pub async fn revoke(db: &mut SqliteConnection, id: &str, now: i64) -> Result<(), AuthError> {

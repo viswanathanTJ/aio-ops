@@ -203,10 +203,17 @@ async fn rotate_kills_old_token_and_drops_step_up() {
     sessions::grant(&mut c, &s.id, StepUp::Sudo, NOW)
         .await
         .unwrap();
-    let (new, s2) = sessions::rotate(&mut c, &s.id, NOW + 1).await.unwrap();
+    let (new, s2) = sessions::rotate(&mut c, &s.id, Some("198.51.100.7"), Some("new-ua"), NOW + 1)
+        .await
+        .unwrap();
     assert_ne!(s2.id, s.id);
     assert_ne!(new, old);
-    assert_eq!(s2.ip.as_deref(), Some("192.0.2.1"));
+    assert_eq!(
+        s2.ip.as_deref(),
+        Some("198.51.100.7"),
+        "the new session records the current network"
+    );
+    assert_eq!(s2.user_agent.as_deref(), Some("new-ua"));
     assert!(s2.sudo_until.is_none());
     assert!(
         sessions::lookup(&mut c, &old, NOW + 2)
@@ -607,7 +614,9 @@ async fn rotate_revoked_or_missing_mints_nothing() {
         .unwrap();
     sessions::revoke(&mut c, &s.id, NOW + 1).await.unwrap();
     for id in [s.id.as_str(), "missing"] {
-        let err = sessions::rotate(&mut c, id, NOW + 2).await.unwrap_err();
+        let err = sessions::rotate(&mut c, id, None, None, NOW + 2)
+            .await
+            .unwrap_err();
         assert!(matches!(err, AuthError::NotFound));
     }
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
@@ -624,7 +633,9 @@ async fn rotate_resets_expiry() {
     let (_t, s) = sessions::create(&mut c, &uid, None, None, NOW)
         .await
         .unwrap();
-    let (_t2, s2) = sessions::rotate(&mut c, &s.id, NOW + 1000).await.unwrap();
+    let (_t2, s2) = sessions::rotate(&mut c, &s.id, None, None, NOW + 1000)
+        .await
+        .unwrap();
     assert_eq!(s2.created_at, NOW + 1000);
     assert_eq!(s2.expires_at, NOW + 1000 + ABSOLUTE_S);
 }

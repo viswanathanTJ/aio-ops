@@ -65,19 +65,23 @@ impl Passwords {
         }
     }
 
-    async fn run<T, F>(&self, f: F) -> Result<T, AuthError>
+    pub(crate) async fn run<T, F>(&self, f: F) -> Result<T, AuthError>
     where
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        let _permit = self
-            .permits
-            .acquire()
+        // The permit moves into the blocking closure: a dropped caller (client
+        // hang-up) must not free it while the 64 MiB hash is still running.
+        let permit = Arc::clone(&self.permits)
+            .acquire_owned()
             .await
             .map_err(|e| AuthError::Crypto(e.to_string()))?;
-        task::spawn_blocking(f)
-            .await
-            .map_err(|e| AuthError::Crypto(format!("hashing task failed: {e}")))
+        task::spawn_blocking(move || {
+            let _permit = permit;
+            f()
+        })
+        .await
+        .map_err(|e| AuthError::Crypto(format!("hashing task failed: {e}")))
     }
 
     /// The PHC string for `pw` under a fresh random salt.
@@ -110,6 +114,51 @@ impl Passwords {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn permit_is_held_until_the_blocking_work_ends_even_if_the_caller_is_dropped() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let pw = Passwords::new();
+        let running = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+
+        // Six callers; each is dropped as soon as its work has started.
+        for _ in 0..6 {
+            let (pw, running, peak, rx) = (
+                pw.clone(),
+                running.clone(),
+                peak.clone(),
+                release_rx.clone(),
+            );
+            let fut = pw.run(move || {
+                let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                let _ = rx.lock().unwrap().recv();
+                running.fetch_sub(1, Ordering::SeqCst);
+            });
+            let _ = tokio::time::timeout(Duration::from_millis(100), fut).await;
+        }
+        assert_eq!(pw.permits.available_permits(), 0, "both permits still held");
+        assert_eq!(running.load(Ordering::SeqCst), 2);
+        for _ in 0..6 {
+            let _ = release_tx.send(());
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while pw.permits.available_permits() < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("permits come back once the work ends");
+        assert!(
+            peak.load(Ordering::SeqCst) <= 2,
+            "never more than two at once"
+        );
+    }
 
     #[test]
     fn dummy_phc_parses_and_costs_the_same() {

@@ -345,3 +345,18 @@ fn usable_truth_table() {
     // Recovery codes never count: there is no field for them.
     assert!(!guards::usable(both, none));
 }
+
+#[test]
+fn lockout_ip_keys_share_one_key_per_ipv6_slash_64() {
+    let a: std::net::IpAddr = "2001:db8:1:2::1".parse().unwrap();
+    let b: std::net::IpAddr = "2001:db8:1:2:ffff::9".parse().unwrap();
+    let other: std::net::IpAddr = "2001:db8:1:3::1".parse().unwrap();
+    assert_eq!(lockout::recovery_keys(a), lockout::recovery_keys(b));
+    assert_eq!(
+        lockout::password_keys("owner", a),
+        lockout::password_keys("owner", b)
+    );
+    assert_ne!(lockout::recovery_keys(a), lockout::recovery_keys(other));
+    let mapped: std::net::IpAddr = "::ffff:192.0.2.9".parse().unwrap();
+    assert_eq!(lockout::recovery_keys(mapped), ["rc:ip:192.0.2.9"]);
+}

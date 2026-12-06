@@ -1,6 +1,6 @@
 //! Failure counting and lockout, keyed by username and by IP.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 
 use aio_ops_db::sqlx::{self, SqliteConnection};
 
@@ -10,16 +10,34 @@ pub const MAX_FAILURES: i64 = 5;
 pub const WINDOW_S: i64 = 900;
 pub const LOCK_S: i64 = 900;
 
+/// One address per client: IPv6 clients collapse to their /64, because a single
+/// host can use any address in its prefix, and `::ffff:a.b.c.d` is the IPv4
+/// client of a dual-stack socket. The lockout keys and the rate limiter share it.
+#[must_use]
+pub fn bucket_ip(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        ip @ IpAddr::V4(_) => ip,
+        IpAddr::V6(v6) => {
+            let mut o = v6.octets();
+            o[8..].fill(0);
+            IpAddr::V6(Ipv6Addr::from(o))
+        }
+    }
+}
+
 /// Keys for a password or second-factor attempt. `folded_username` must already
 /// be folded, so every spelling of a name shares one key.
 #[must_use]
 pub fn password_keys(folded_username: &str, ip: IpAddr) -> Vec<String> {
-    vec![format!("pw:user:{folded_username}"), format!("pw:ip:{ip}")]
+    vec![
+        format!("pw:user:{folded_username}"),
+        format!("pw:ip:{}", bucket_ip(ip)),
+    ]
 }
 
 #[must_use]
 pub fn recovery_keys(ip: IpAddr) -> Vec<String> {
-    vec![format!("rc:ip:{ip}")]
+    vec![format!("rc:ip:{}", bucket_ip(ip))]
 }
 
 /// `Locked { until }` (the latest) if any key is locked at `now`.
