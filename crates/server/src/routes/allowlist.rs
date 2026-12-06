@@ -20,7 +20,7 @@ use crate::audit_ctx;
 use crate::extract::{ApiJson, ReqMeta, RequireOwner, RequireSudo};
 use crate::flows::EntryView;
 use crate::routes::settings::AllowlistScope;
-use crate::util::internal;
+use crate::util::{internal, looks_like_proxy};
 use crate::{ApiError, AppState, ErrorBody};
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -28,6 +28,9 @@ pub struct AllowlistView {
     pub entries: Vec<EntryView>,
     /// The address this request came from, as the server sees it.
     pub your_ip: String,
+    /// True when `your_ip` is loopback or a trusted proxy: the proxy is not
+    /// passing visitors' addresses on, so one entry would allow everyone.
+    pub your_ip_is_proxy: bool,
     /// What was chosen in setup: `allow_current`, `ranges` or `skipped`; null before then.
     pub decision: Option<String>,
     pub scope: AllowlistScope,
@@ -113,6 +116,7 @@ pub(crate) async fn list(
     Ok(Json(AllowlistView {
         entries: EntryView::all(&entries)?,
         your_ip: meta.ip.to_string(),
+        your_ip_is_proxy: looks_like_proxy(&state.config.trusted_proxies, meta.ip),
         decision: decision.map(|d| d.as_str().to_owned()),
         scope: scope.into(),
     }))

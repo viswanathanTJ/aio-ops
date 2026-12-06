@@ -17,11 +17,19 @@ pub fn run_setup_token(config: Option<PathBuf>) -> ExitCode {
         Err(code) => return code,
     };
     init_tracing();
+    // Drop root before any worker thread exists (see `db_cmd::run_command`).
+    let actor = match db_cmd::prepare(&cfg) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("setup-token: {e:#}");
+            return ExitCode::from(1);
+        }
+    };
     let result = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(anyhow::Error::from)
-        .and_then(|rt| rt.block_on(issue(cfg)));
+        .and_then(|rt| rt.block_on(issue(cfg, actor)));
     match result {
         Ok(Outcome::Issued(line)) => {
             println!("{line}");
@@ -43,8 +51,8 @@ enum Outcome {
     AlreadyComplete,
 }
 
-async fn issue(config: Config) -> anyhow::Result<Outcome> {
-    let db = db_cmd::open(config).await?;
+async fn issue(config: Config, actor: String) -> anyhow::Result<Outcome> {
+    let db = db_cmd::open_as(config, actor).await?;
     let now = now_unix(&*db.clock);
     // One IMMEDIATE transaction: it checks that setup is open, retires every
     // earlier link and stores the new one.

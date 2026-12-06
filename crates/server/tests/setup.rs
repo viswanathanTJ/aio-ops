@@ -207,7 +207,7 @@ async fn finish_rejected_until_each_condition() {
     let mut expect_missing = async |e: &Env| {
         let (status, _, body) = finish(e).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
-        assert_eq!(body["error"], "validation");
+        assert_eq!(body["error"], "conflict");
         let msg = body["message"].as_str().unwrap().to_owned();
         assert!(!seen.contains(&msg), "{msg} repeated");
         seen.push(msg);
@@ -345,6 +345,7 @@ async fn restart_resumes_progress() {
     assert_eq!(s["recovery_generated"], true);
     assert_eq!(s["recovery_acknowledged"], false);
     assert_eq!(s["client_ip"], CLIENT);
+    assert_eq!(s["client_ip_is_proxy"], false);
 }
 
 #[tokio::test]

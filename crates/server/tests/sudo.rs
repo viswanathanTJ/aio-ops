@@ -206,6 +206,21 @@ async fn sudo_password_path_for_user_without_passkeys() {
 }
 
 #[tokio::test]
+async fn sudo_password_path_is_refused_for_a_user_with_a_usable_passkey() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, true, false).await;
+    let who = login(&e, &a).await;
+    let (status, _, body) = sudo_password(&e, &who, PASSWORD, &a.code(&e)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], "forbidden");
+    assert_eq!(
+        probe_status(&e, &who.cookie).await.0,
+        StatusCode::FORBIDDEN,
+        "still not in sudo (sudo_required)"
+    );
+}
+
+#[tokio::test]
 async fn sudo_password_path_needs_both_fields() {
     let e = env().await;
     let a = add(&e, "alice", true, true, false, false).await;

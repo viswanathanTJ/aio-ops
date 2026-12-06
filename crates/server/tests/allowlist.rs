@@ -202,6 +202,7 @@ async fn allowlist_view_add_and_remove() {
     let (status, _, view) = get_as(&e.app, "/api/allowlist", &who).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(view["your_ip"], "203.0.113.5");
+    assert_eq!(view["your_ip_is_proxy"], false);
     assert_eq!(view["scope"], "panel");
     assert_eq!(view["entries"], json!([]));
 

@@ -98,9 +98,25 @@ pub(crate) async fn enrol_passkey_start(
 pub(crate) async fn enrol_passkey_finish(
     State(state): State<AppState>,
     token: EnrolToken,
+    meta: ReqMeta,
     ApiJson(body): ApiJson<PasskeyFinishBody>,
 ) -> Result<Json<EnrolPasskeys>, ApiError> {
-    flows::passkey_register_finish(&state, &token.user_id, body).await?;
+    let user = user_for(&state, &token).await?;
+    let added = flows::passkey_register_finish(&state, &token.user_id, body).await?;
+    // The passkey signs in at once, before Finish spends the link, so it is
+    // audited when it is added.
+    state
+        .audit
+        .append(audit_ctx::entry(
+            "user.passkey_enrolled",
+            Some(&user),
+            &meta,
+            Some(added.id.clone()),
+            serde_json::json!({ "via": "enrolment_link", "link_id": token.link_id }),
+            AuditResult::Ok,
+        ))
+        .await
+        .map_err(|e| internal(e, "cannot write the passkey audit entry"))?;
     let mut c = conn(&state).await?;
     let list = passkeys::list(&mut c, &token.user_id).await?;
     Ok(Json(EnrolPasskeys {

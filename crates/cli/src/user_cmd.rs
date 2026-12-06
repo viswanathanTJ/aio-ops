@@ -100,14 +100,53 @@ async fn reset_passkeys(db: CliDb, username: String) -> anyhow::Result<Outcome> 
     };
     let now = now_unix(&*db.clock);
     let token = breakglass::reset_passkeys(&db.pool, &user.id, &db.actor, now).await?;
-    db.record(
-        "user.passkeys_reset",
-        Some(user.id.clone()),
-        serde_json::json!({ "username": user.username }),
-    )
-    .await?;
+    // The reset has committed: a failed audit must not hide the only copy of the
+    // link, so it is reported on stderr and the link is still printed.
+    if let Err(e) = db
+        .record(
+            "user.passkeys_reset",
+            Some(user.id.clone()),
+            serde_json::json!({ "username": user.username }),
+        )
+        .await
+    {
+        eprintln!("warning: the reset is done but its audit entry was not written: {e:#}");
+    }
     let url = enrol::link(&db.config.public_url, &token);
     Ok(Outcome::Done(format!(
         "Enrolment link (valid 30 minutes, single use): {url}"
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aio_ops_auth::Role;
+    use aio_ops_core::Config;
+
+    #[tokio::test]
+    async fn reset_prints_the_link_even_when_the_audit_entry_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            data_dir: dir.path().join("data"),
+            ..Config::default()
+        };
+        let db = crate::db_cmd::open(config).await.unwrap();
+        let now = now_unix(&*db.clock);
+        {
+            let mut c = db.pool.acquire().await.unwrap();
+            users::create(&mut c, "alice", "Alice", None, Role::Owner, now)
+                .await
+                .unwrap();
+            // Make the audit append fail after the reset has committed.
+            aio_ops_db::sqlx::query("DROP TABLE audit_log")
+                .execute(&mut *c)
+                .await
+                .unwrap();
+        }
+        match reset_passkeys(db, "alice".to_owned()).await.unwrap() {
+            Outcome::Done(text) => assert!(text.contains("Enrolment link"), "{text}"),
+            _ => panic!("the link must still be printed"),
+        }
+    }
 }

@@ -1,9 +1,10 @@
 //! In-house token-bucket rate limiting driven by the injectable [`Clock`].
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
+use aio_ops_auth::lockout::bucket_ip;
 use aio_ops_core::Clock;
 use axum::extract::{Request, State};
 use axum::middleware::Next;
@@ -58,20 +59,6 @@ struct Buckets {
 pub struct RateLimiter {
     clock: Arc<dyn Clock>,
     buckets: Mutex<Buckets>,
-}
-
-/// One bucket per client: IPv6 clients share a bucket per /64, because a
-/// single host can use any address in its prefix.
-fn bucket_ip(ip: IpAddr) -> IpAddr {
-    // `::ffff:a.b.c.d` is an IPv4 client on a dual-stack socket, not a /64.
-    match ip.to_canonical() {
-        ip @ IpAddr::V4(_) => ip,
-        IpAddr::V6(v6) => {
-            let mut o = v6.octets();
-            o[8..].fill(0);
-            IpAddr::V6(Ipv6Addr::from(o))
-        }
-    }
 }
 
 /// Whole seconds (at least 1) until `missing` micro-tokens refill at `rate` tokens/s.

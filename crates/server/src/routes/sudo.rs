@@ -225,6 +225,17 @@ pub(crate) async fn sudo_finish(
             code: Some(code),
             ..
         } => {
+            // Spec 9.5: password and code are for users without a usable passkey.
+            let mut c = state
+                .db
+                .acquire()
+                .await
+                .map_err(|e| internal(e, "cannot get a database connection"))?;
+            let factors = guards::factors(&mut c, user_id).await?;
+            drop(c);
+            if methods.passkey && factors.passkeys > 0 {
+                return Err(ApiError::forbidden("Confirm with your passkey instead."));
+            }
             // A locked account is refused before anything is checked or audited.
             let keys = second_factor::attempt_keys(&auth.user.username, meta.ip);
             let mut c = state
@@ -284,12 +295,18 @@ pub(crate) async fn sudo_finish(
         .await
         .map_err(|e| internal(e, "cannot start the sudo transaction"))?;
     // The session was revoked while the user was confirming: nothing to elevate.
-    let (token, session) = sessions::rotate(&mut tx, &auth.session.id, now)
-        .await
-        .map_err(|e| match e {
-            AuthError::NotFound => ApiError::unauthorized(),
-            other => other.into(),
-        })?;
+    let (token, session) = sessions::rotate(
+        &mut tx,
+        &auth.session.id,
+        Some(&meta.ip.to_string()),
+        meta.user_agent.as_deref(),
+        now,
+    )
+    .await
+    .map_err(|e| match e {
+        AuthError::NotFound => ApiError::unauthorized(),
+        other => other.into(),
+    })?;
     let until = sessions::grant(&mut tx, &session.id, StepUp::Sudo, now).await?;
     if matches!(way, Way::Password) {
         second_factor::clear_user_lock(&mut tx, &auth.user.username).await?;

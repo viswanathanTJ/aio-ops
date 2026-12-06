@@ -58,13 +58,23 @@ where
         Err(code) => return code,
     };
     init_tracing();
+    // Drop root before any worker thread exists: setgroups, setgid and setuid
+    // must reach every thread of the process, and libc is not trusted to
+    // broadcast them (musl).
+    let actor = match prepare(&cfg) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{name}: {e:#}");
+            return ExitCode::from(1);
+        }
+    };
     let result = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(anyhow::Error::from)
         .and_then(|rt| {
             rt.block_on(async {
-                let db = open(cfg).await?;
+                let db = open_as(cfg, actor).await?;
                 f(db).await
             })
         });
@@ -178,11 +188,23 @@ fn create_data_dir(path: &std::path::Path) -> std::io::Result<()> {
         .create(path)
 }
 
-/// Resolves the actor, drops root, then opens the key and database in the
-/// data directory as the server user.
-pub async fn open(config: Config) -> anyhow::Result<CliDb> {
+/// Resolves the actor, then drops root. Call it before starting a runtime, so
+/// no other thread exists while the credentials change.
+pub fn prepare(config: &Config) -> anyhow::Result<String> {
     let actor = invoking_actor();
     drop_privileges(&config.server_user)?;
+    Ok(actor)
+}
+
+/// [`prepare`] and [`open_as`] in one step, for callers already in a runtime.
+pub async fn open(config: Config) -> anyhow::Result<CliDb> {
+    let actor = prepare(&config)?;
+    open_as(config, actor).await
+}
+
+/// Opens the key and database in the data directory as the server user (root
+/// already dropped by [`prepare`]).
+pub async fn open_as(config: Config, actor: String) -> anyhow::Result<CliDb> {
     create_data_dir(&config.data_dir)
         .with_context(|| format!("cannot create data dir {}", config.data_dir.display()))?;
     let key_path = config.data_dir.join("local.key");

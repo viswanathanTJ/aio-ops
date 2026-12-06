@@ -57,7 +57,7 @@ impl PasskeyView {
 }
 
 /// A started authenticator-app enrolment. The secret is shown once.
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Serialize, ToSchema)]
 pub struct TotpEnrolment {
     pub enrolment_id: String,
     /// Base32 seed for manual entry.
@@ -67,6 +67,14 @@ pub struct TotpEnrolment {
     pub qr_svg: String,
 }
 
+impl std::fmt::Debug for TotpEnrolment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TotpEnrolment")
+            .field("enrolment_id", &self.enrolment_id)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Deserialize, ToSchema)]
 pub struct TotpConfirmBody {
     pub enrolment_id: String,
@@ -74,10 +82,39 @@ pub struct TotpConfirmBody {
 }
 
 /// A fresh set of recovery codes. Shown once.
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Serialize, ToSchema)]
 pub struct RecoveryCodes {
     /// Ten codes, `XXXXX-XXXXX`.
     pub codes: Vec<String>,
+}
+
+impl std::fmt::Debug for RecoveryCodes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecoveryCodes")
+            .field("codes", &format_args!("[{} redacted]", self.codes.len()))
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_output_never_shows_secrets() {
+        let codes = RecoveryCodes {
+            codes: vec!["ABCDE-FGHIJ".to_owned()],
+        };
+        assert!(!format!("{codes:?}").contains("ABCDE"));
+        let totp = TotpEnrolment {
+            enrolment_id: "id1".to_owned(),
+            secret: "JBSWY3DPEHPK3PXP".to_owned(),
+            otpauth_uri: "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP".to_owned(),
+            qr_svg: "<svg/>".to_owned(),
+        };
+        let shown = format!("{totp:?}");
+        assert!(!shown.contains("JBSWY3") && shown.contains("id1"));
+    }
 }
 
 /// An allowlist entry as the API shows it.

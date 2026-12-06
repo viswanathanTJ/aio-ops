@@ -21,7 +21,7 @@ use crate::flows::{
     TotpConfirmBody, TotpEnrolment,
 };
 use crate::routes::session::{SignedIn, sign_in};
-use crate::util::internal;
+use crate::util::{internal, looks_like_proxy};
 use crate::{ApiError, AppState, ErrorBody};
 
 /// Who the setup entries in the allowlist are attributed to.
@@ -58,6 +58,9 @@ pub struct SetupStateResponse {
     pub totp_enabled: bool,
     /// The address this request came from, as the server sees it.
     pub client_ip: String,
+    /// True when `client_ip` is loopback or a trusted proxy: the proxy is not
+    /// passing the visitor's address on, so "allow my address" would allow everyone.
+    pub client_ip_is_proxy: bool,
     pub can_finish: bool,
 }
 
@@ -95,7 +98,7 @@ pub struct PasswordBody {
 }
 
 fn incomplete(msg: &str) -> ApiError {
-    ApiError::new(StatusCode::CONFLICT, "validation", msg)
+    ApiError::conflict(msg)
 }
 
 async fn conn(
@@ -184,6 +187,7 @@ pub(crate) async fn get_state(
         password_set: owner.as_ref().is_some_and(|u| u.has_password),
         totp_enabled: owner.as_ref().is_some_and(|u| u.totp_enabled),
         client_ip: meta.ip.to_string(),
+        client_ip_is_proxy: looks_like_proxy(&state.config.trusted_proxies, meta.ip),
         can_finish,
     }))
 }
@@ -613,7 +617,7 @@ pub(crate) async fn totp_confirm(
     path = "/api/setup/finish",
     responses(
         (status = 200, description = "Signed in as the owner", body = SignedIn),
-        (status = 409, description = "A step is missing (code `validation`)", body = ErrorBody),
+        (status = 409, description = "A step is missing (code `conflict`)", body = ErrorBody),
         (status = 404, description = "Setup is closed or the token is wrong", body = ErrorBody),
     )
 )]
@@ -623,14 +627,22 @@ pub(crate) async fn finish(
     meta: ReqMeta,
     jar: CookieJar,
 ) -> Result<(CookieJar, Json<SignedIn>), ApiError> {
-    let mut c = conn(&state).await?;
-    let st = setup::state(&mut c).await?;
-    let owner = current_owner(&state).await?;
+    let (st, owner) = {
+        let mut c = conn(&state).await?;
+        let st = setup::state(&mut c).await?;
+        let owner = match &st.owner_user_id {
+            Some(id) => users::by_id(&mut c, id).await?,
+            None => None,
+        };
+        (st, owner)
+    };
     let count = match &owner {
-        Some(u) => passkeys::count(&mut c, &u.id).await?,
+        Some(u) => {
+            let mut c = conn(&state).await?;
+            passkeys::count(&mut c, &u.id).await?
+        }
         None => 0,
     };
-    drop(c);
     if let Some(msg) = setup::missing_step(&st, count) {
         return Err(incomplete(msg));
     }

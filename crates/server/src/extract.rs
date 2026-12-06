@@ -41,11 +41,21 @@ impl<S: Send + Sync> FromRequestParts<S> for ReqMeta {
 }
 
 /// A signed-in user: the live session, its user and the cookie's token.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AuthSession {
     pub session: Session,
     pub user: User,
     pub token: String,
+}
+
+impl std::fmt::Debug for AuthSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthSession")
+            .field("session", &self.session)
+            .field("user", &self.user)
+            .field("token", &"<redacted>")
+            .finish()
+    }
 }
 
 /// The live session for the request's cookie, if any.
@@ -216,8 +226,15 @@ where
         match axum::Json::<T>::from_request(req, state).await {
             Ok(axum::Json(v)) => Ok(Self(v)),
             Err(rej) => {
-                // The detail names fields, never values; keep it out of the reply anyway.
-                tracing::debug!(reason = %rej, "request body rejected");
+                // Only the kind is logged: serde's message can echo the value.
+                let kind = match &rej {
+                    JsonRejection::MissingJsonContentType(_) => "missing_content_type",
+                    JsonRejection::BytesRejection(_) => "unreadable_body",
+                    JsonRejection::JsonSyntaxError(_) => "syntax_error",
+                    JsonRejection::JsonDataError(_) => "data_error",
+                    _ => "other",
+                };
+                tracing::debug!(kind, status = %rej.status(), "request body rejected");
                 Err(ApiError::validation(match rej {
                     JsonRejection::MissingJsonContentType(_) => {
                         "The request must be JSON (Content-Type: application/json)."

@@ -310,3 +310,25 @@ async fn enrol_routes_follow_the_allowlist() {
     );
     assert_eq!(finish(&e, &link.token).await.0, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn enrol_passkey_is_audited_when_added_not_only_at_finish() {
+    let e = acct::env().await;
+    let (link, _old) = reset(&e).await;
+    let (_, _, reply) = enrol_passkey(&e, &link.token, "Laptop").await;
+    assert_eq!(reply.0, StatusCode::OK, "{}", reply.2);
+    // Finish was never pressed, yet the new credential has a row.
+    let (action, actor): (String, Option<String>) = aio_ops_db::sqlx::query_as(
+        "SELECT action, actor_id FROM audit_log WHERE action = 'user.passkey_enrolled'",
+    )
+    .fetch_one(&e.st.db)
+    .await
+    .unwrap();
+    assert_eq!(action, "user.passkey_enrolled");
+    assert_eq!(actor.as_deref(), Some(link.user_id.as_str()));
+    assert!(
+        !e.audit_actions()
+            .await
+            .contains(&"user.passkeys_reenrolled".to_owned())
+    );
+}
