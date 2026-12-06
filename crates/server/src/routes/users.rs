@@ -198,6 +198,31 @@ async fn record(
     .await
 }
 
+/// Revokes the open invites of someone who just stopped being an enabled
+/// owner (demoted, disabled or removed), each with its own audit row, so a
+/// departed owner's links cannot still mint accounts.
+async fn revoke_invites_of(
+    state: &AppState,
+    tx: &mut Tx,
+    auth: &AuthSession,
+    meta: &ReqMeta,
+    creator_id: &str,
+) -> Result<(), ApiError> {
+    for id in invites::revoke_created_by(tx, creator_id).await? {
+        record(
+            state,
+            tx,
+            "invite.revoked",
+            auth,
+            meta,
+            &id,
+            serde_json::json!({ "reason": "creator_removed" }),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 async fn overview_of(
     tx: &mut Tx,
     id: &str,
@@ -243,7 +268,9 @@ pub(crate) async fn list_users(
 /// Changes a user's role and/or disables or enables them. Another user whose
 /// role changes or who is disabled is signed out everywhere. Changing your own
 /// role signs out your other sessions and replaces this one (the response sets
-/// the new cookie; the sudo window does not carry over).
+/// the new cookie; the sudo window does not carry over). A new owner must be
+/// able to sign in with the methods turned on. An owner who is demoted or
+/// disabled loses their open invites.
 #[utoipa::path(
     patch,
     path = "/api/users/{id}",
@@ -255,7 +282,7 @@ pub(crate) async fn list_users(
         (status = 401, description = "Not signed in", body = ErrorBody),
         (status = 403, description = "Not an owner (`forbidden`), or sudo needed (`sudo_required`)", body = ErrorBody),
         (status = 404, description = "No such user", body = ErrorBody),
-        (status = 409, description = "The last owner, yourself, or an unfinished invite", body = ErrorBody),
+        (status = 409, description = "The last owner, yourself, an unfinished invite, or a new owner with no usable sign-in method", body = ErrorBody),
     )
 )]
 pub(crate) async fn patch_user(
@@ -290,6 +317,9 @@ pub(crate) async fn patch_user(
                 serde_json::json!({ "from": change.from.as_str(), "to": change.to.as_str() }),
             )
             .await?;
+            if change.from == Role::Owner {
+                revoke_invites_of(&state, &mut tx, &auth, &meta, &id).await?;
+            }
             if id == auth.user.id {
                 let ip = meta.ip.to_string();
                 let (token, fresh) = sessions::rotate(
@@ -324,6 +354,9 @@ pub(crate) async fn patch_user(
             serde_json::json!({}),
         )
         .await?;
+        if disabled {
+            revoke_invites_of(&state, &mut tx, &auth, &meta, &id).await?;
+        }
     }
     let view = overview_of(&mut tx, &id, &auth.user.id, now).await?;
     commit(tx).await?;
@@ -335,7 +368,8 @@ pub(crate) async fn patch_user(
     Ok((jar, Json(view)))
 }
 
-/// Removes a user. Not yourself, and not the last owner.
+/// Removes a user. Not yourself, and not the last owner. Their open invites
+/// are revoked.
 #[utoipa::path(
     delete,
     path = "/api/users/{id}",
@@ -369,6 +403,7 @@ pub(crate) async fn delete_user(
         serde_json::json!({ "username": gone.username }),
     )
     .await?;
+    revoke_invites_of(&state, &mut tx, &auth, &meta, &id).await?;
     commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }

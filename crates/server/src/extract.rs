@@ -272,9 +272,7 @@ impl FromRequestParts<AppState> for InviteToken {
         })?;
         match invites::lookup(&mut c, token, now).await? {
             Lookup::Live(invite) => Ok(Self { invite }),
-            Lookup::Expired(_) => Err(ApiError::expired(
-                "This invite has expired. Ask for a new one.",
-            )),
+            Lookup::Expired(_) => Err(ApiError::expired(invites::EXPIRED)),
             Lookup::Unknown => Err(ApiError::not_found()),
         }
     }

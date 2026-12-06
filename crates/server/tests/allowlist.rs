@@ -446,7 +446,7 @@ async fn settings_cannot_disable_passkey_when_owner_lacks_password() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(
         body["message"],
-        "This would leave an owner with no way to sign in."
+        "This would leave the owner alice with no way to sign in."
     );
 }
 

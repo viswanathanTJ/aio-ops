@@ -1,6 +1,7 @@
 use aio_ops_auth::{
     AuthError, Role, User, invites,
     sessions::{self, IDLE_S},
+    settings::{self, AuthMethods},
     user_admin::{self, LAST_OWNER, NOT_SELF, PENDING},
     users,
 };
@@ -357,4 +358,76 @@ async fn a_disabled_owner_can_be_demoted_and_removed_while_another_owner_is_enab
     let gone = user_admin::remove(&mut c, &a, &c2.id).await.unwrap();
     assert_eq!(gone.id, c2.id);
     assert_eq!(users::enabled_owner_count(&mut c).await.unwrap(), 1);
+}
+
+async fn set_methods(pool: &SqlitePool, passkey: bool, password_totp: bool) {
+    let mut c = pool.acquire().await.unwrap();
+    settings::set_auth_methods(
+        &mut c,
+        AuthMethods {
+            passkey,
+            password_totp,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// Gives `u` a password and an authenticator app (placeholder values: only
+/// their presence matters to the guard).
+async fn password_and_totp(pool: &SqlitePool, u: &User) {
+    sqlx::query("UPDATE users SET password_hash = 'x', totp_secret = X'00' WHERE id = ?")
+        .bind(&u.id)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn promotion_to_owner_needs_a_usable_sign_in_method() {
+    let (_d, pool) = setup().await;
+    let a = user(&pool, "alice", Role::Owner).await;
+    let t = user(&pool, "tom", Role::Operator).await;
+    let mut c = pool.acquire().await.unwrap();
+    let both = AuthMethods {
+        passkey: true,
+        password_totp: true,
+    };
+    let r = user_admin::change_role(&mut c, &a, &t.id, Role::Owner, NOW).await;
+    assert!(is_conflict(&r, user_admin::no_sign_in(both)), "{r:?}");
+
+    password_and_totp(&pool, &t).await;
+    set_methods(&pool, true, false).await;
+    let passkey_only = AuthMethods {
+        passkey: true,
+        password_totp: false,
+    };
+    let r = user_admin::change_role(&mut c, &a, &t.id, Role::Owner, NOW).await;
+    assert!(
+        is_conflict(&r, user_admin::no_sign_in(passkey_only)),
+        "{r:?}"
+    );
+    assert_eq!(
+        users::by_id(&mut c, &t.id).await.unwrap().unwrap().role,
+        Role::Operator
+    );
+
+    set_methods(&pool, true, true).await;
+    let ch = user_admin::change_role(&mut c, &a, &t.id, Role::Owner, NOW)
+        .await
+        .unwrap();
+    assert_eq!((ch.from, ch.to), (Role::Operator, Role::Owner));
+}
+
+#[test]
+fn no_sign_in_copy_names_the_reason() {
+    let m = |passkey, password_totp| {
+        user_admin::no_sign_in(AuthMethods {
+            passkey,
+            password_totp,
+        })
+    };
+    assert!(m(true, false).contains("Passkeys are the only sign-in method"));
+    assert!(m(false, true).contains("password and an authenticator app"));
+    assert!(m(true, true).contains("a passkey, or a password"));
 }

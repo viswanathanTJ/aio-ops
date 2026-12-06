@@ -6,8 +6,9 @@
 
 use aio_ops_audit::AuditResult;
 use aio_ops_auth::guards::{self, Factors};
+use aio_ops_auth::invites::{self, ClaimState};
 use aio_ops_auth::token::now_unix;
-use aio_ops_auth::{invites, passkeys, password, settings, users};
+use aio_ops_auth::{passkeys, password, settings, users};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -113,6 +114,22 @@ async fn claimed_view(
         has_password: user.has_password,
         totp_enabled: user.totp_enabled,
     })
+}
+
+/// The extractor read the invite on its own connection. Inside the write
+/// transaction, check it is still claimed by this user, unused and in date:
+/// it may have been revoked, finished or run out while this request waited.
+async fn still_claimed(
+    state: &AppState,
+    tx: &mut Tx,
+    claimed: &ClaimedInvite,
+) -> Result<(), ApiError> {
+    let now = now_unix(&*state.clock);
+    match invites::claim_state(tx, &claimed.invite.id, &claimed.user_id, now).await? {
+        ClaimState::Live => Ok(()),
+        ClaimState::Expired => Err(ApiError::expired(invites::EXPIRED)),
+        ClaimState::Gone => Err(ApiError::not_found()),
+    }
 }
 
 /// Invite credential rows are anonymous (the link is the credential) and
@@ -271,6 +288,7 @@ pub(crate) async fn invite_passkey_finish(
     // transaction: a rollback must not make it replayable.
     let verified = flows::passkey_register_verify(&state, &claimed.user_id, &body).await?;
     let mut tx = immediate(&state).await?;
+    still_claimed(&state, &mut tx, &claimed).await?;
     let added = flows::passkey_register_finish_in(
         &state,
         &mut tx,
@@ -306,6 +324,7 @@ pub(crate) async fn invite_set_password(
     password::validate(&body.password)?;
     let phc = state.passwords.hash(&body.password).await?;
     let mut tx = immediate(&state).await?;
+    still_claimed(&state, &mut tx, &claimed).await?;
     users::set_password_hash(&mut tx, &claimed.user_id, Some(&phc)).await?;
     record_credential(&state, &mut tx, "password.set", &meta, &claimed.user_id).await?;
     commit(tx).await?;
@@ -328,6 +347,7 @@ pub(crate) async fn invite_totp_start(
     claimed: ClaimedInvite,
 ) -> Result<Json<TotpEnrolment>, ApiError> {
     let mut tx = immediate(&state).await?;
+    still_claimed(&state, &mut tx, &claimed).await?;
     let started = flows::totp_start_in(&state, &mut tx, &claimed.user_id).await?;
     commit(tx).await?;
     Ok(Json(started))
@@ -353,6 +373,7 @@ pub(crate) async fn invite_totp_confirm(
     ApiJson(body): ApiJson<TotpConfirmBody>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = immediate(&state).await?;
+    still_claimed(&state, &mut tx, &claimed).await?;
     flows::totp_confirm_in(&state, &mut tx, &claimed.user_id, body).await?;
     record_credential(&state, &mut tx, "totp.enabled", &meta, &claimed.user_id).await?;
     commit(tx).await?;
@@ -379,8 +400,10 @@ pub(crate) async fn invite_finish(
     meta: ReqMeta,
     jar: CookieJar,
 ) -> Result<(CookieJar, Json<InviteFinished>), ApiError> {
-    let now = now_unix(&*state.clock);
     let mut tx = immediate(&state).await?;
+    still_claimed(&state, &mut tx, &claimed).await?;
+    // Read after the lock: the wait may have been long.
+    let now = now_unix(&*state.clock);
     let methods = settings::auth_methods(&mut tx).await?;
     let factors: Factors = guards::factors(&mut tx, &claimed.user_id).await?;
     if !guards::usable(methods, factors) {

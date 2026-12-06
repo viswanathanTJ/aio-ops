@@ -132,9 +132,10 @@ pub(crate) async fn put_auth(
         if user.role == Role::Owner
             && !guards::usable(methods, guards::factors(&mut tx, &user.id).await?)
         {
-            return Err(ApiError::conflict(
-                "This would leave an owner with no way to sign in.",
-            ));
+            return Err(ApiError::conflict(format!(
+                "This would leave the owner {} with no way to sign in.",
+                user.username
+            )));
         }
     }
     settings::set_auth_methods(&mut tx, methods).await?;

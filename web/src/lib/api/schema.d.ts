@@ -1011,7 +1011,10 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Removes a user. Not yourself, and not the last owner. */
+        /**
+         * Removes a user. Not yourself, and not the last owner. Their open invites
+         *     are revoked.
+         */
         delete: operations["delete_user"];
         options?: never;
         head?: never;
@@ -1019,7 +1022,9 @@ export interface paths {
          * Changes a user's role and/or disables or enables them. Another user whose
          *     role changes or who is disabled is signed out everywhere. Changing your own
          *     role signs out your other sessions and replaces this one (the response sets
-         *     the new cookie; the sudo window does not carry over).
+         *     the new cookie; the sudo window does not carry over). A new owner must be
+         *     able to sign in with the methods turned on. An owner who is demoted or
+         *     disabled loses their open invites.
          */
         patch: operations["patch_user"];
         trace?: never;
@@ -4179,7 +4184,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The last owner, yourself, or an unfinished invite */
+            /** @description The last owner, yourself, an unfinished invite, or a new owner with no usable sign-in method */
             409: {
                 headers: {
                     [name: string]: unknown;

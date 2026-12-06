@@ -9,14 +9,32 @@
 use aio_ops_db::sqlx::{self, SqliteConnection};
 
 use crate::{
-    AuthError, Role, User,
+    AuthError, Role, User, guards,
     sessions::{self, IDLE_S},
+    settings::{self, AuthMethods},
     users,
 };
 
 pub const LAST_OWNER: &str = "There must be at least one owner.";
 pub const NOT_SELF: &str = "You can't disable or remove your own account.";
 pub const PENDING: &str = "This person hasn't finished accepting their invite.";
+
+/// Why a user cannot be made an owner: they could not sign in with the
+/// methods that are turned on, and every owner must be able to.
+#[must_use]
+pub fn no_sign_in(methods: AuthMethods) -> &'static str {
+    match (methods.passkey, methods.password_totp) {
+        (true, false) => {
+            "They can't be an owner until they add a passkey. Passkeys are the only sign-in method turned on."
+        }
+        (false, true) => {
+            "They can't be an owner until they add a password and an authenticator app. That is the only sign-in method turned on."
+        }
+        _ => {
+            "They can't be an owner until they add a passkey, or a password and an authenticator app."
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RoleChange {
@@ -42,6 +60,7 @@ async fn would_orphan(db: &mut SqliteConnection, user: &User) -> Result<bool, Au
 }
 
 /// Changes `target_id`'s role. The same role is a no-op (`from == to`).
+/// A new owner must be able to sign in with the methods turned on.
 /// Another user's changed role ends all their sessions; for the actor's own
 /// change the caller rotates the session and revokes the others.
 pub async fn change_role(
@@ -64,6 +83,12 @@ pub async fn change_role(
     }
     if role != Role::Owner && would_orphan(db, &user).await? {
         return Err(conflict(LAST_OWNER));
+    }
+    if role == Role::Owner {
+        let methods = settings::auth_methods(db).await?;
+        if !guards::usable(methods, guards::factors(db, &user.id).await?) {
+            return Err(conflict(no_sign_in(methods)));
+        }
     }
     users::set_role(db, &user.id, role).await?;
     if user.id != actor.id {

@@ -19,6 +19,9 @@ pub const INVITE_TTL_S: i64 = 172_800;
 
 const EMAIL_RULE: &str = "Enter a valid email address or leave it empty.";
 
+/// What an invitee is told when their invite ran out.
+pub const EXPIRED: &str = "This invite has expired. Ask for a new one.";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invite {
     pub id: String,
@@ -152,11 +155,13 @@ pub async fn create(
     Ok((token, invite))
 }
 
-/// The link a person opens: `public_url` + `/invite?token=…`.
+/// The link a person opens: `public_url` + `/invite?token=…`. A sub-path in
+/// `public_url` (`https://ops.example.com/panel`) is kept.
 #[must_use]
 pub fn link(public_url: &Url, token: &str) -> Url {
     let mut url = public_url.clone();
-    url.set_path("/invite");
+    let path = format!("{}/invite", public_url.path().trim_end_matches('/'));
+    url.set_path(&path);
     url.set_query(Some(&format!("token={token}")));
     url.set_fragment(None);
     url
@@ -298,6 +303,59 @@ pub async fn revoke(db: &mut SqliteConnection, id: &str) -> Result<bool, AuthErr
         .execute(db)
         .await?;
     Ok(true)
+}
+
+/// Where a claimed invite stands, read inside the caller's transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimState {
+    /// Still bound to the user, unused and in date.
+    Live,
+    /// Bound to the user and unused, but past its expiry.
+    Expired,
+    /// Revoked, used, or bound to someone else.
+    Gone,
+}
+
+/// Re-reads the invite inside the caller's IMMEDIATE transaction, so a
+/// credential step cannot land after the invite was revoked, finished or ran
+/// out while the request waited for the write lock.
+pub async fn claim_state(
+    db: &mut SqliteConnection,
+    invite_id: &str,
+    user_id: &str,
+    now: i64,
+) -> Result<ClaimState, AuthError> {
+    let expires_at = sqlx::query_scalar!(
+        "SELECT expires_at FROM invites WHERE id = ? AND user_id = ? AND used_at IS NULL",
+        invite_id,
+        user_id
+    )
+    .fetch_optional(db)
+    .await?;
+    Ok(match expires_at {
+        None => ClaimState::Gone,
+        Some(at) if now >= at => ClaimState::Expired,
+        Some(_) => ClaimState::Live,
+    })
+}
+
+/// Revokes every unused invite `creator_id` made, with [`revoke`]'s clean-up
+/// of half-made accounts, and returns their ids. Run it in the transaction
+/// that takes `creator_id` out of the enabled owners.
+pub async fn revoke_created_by(
+    db: &mut SqliteConnection,
+    creator_id: &str,
+) -> Result<Vec<String>, AuthError> {
+    let ids = sqlx::query_scalar!(
+        r#"SELECT id AS "id!" FROM invites WHERE created_by = ? AND used_at IS NULL ORDER BY id"#,
+        creator_id
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    for id in &ids {
+        revoke(db, id).await?;
+    }
+    Ok(ids)
 }
 
 /// Whether the user claimed an invite and has not finished enrolling.

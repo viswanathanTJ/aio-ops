@@ -649,3 +649,156 @@ async fn invite_routes_and_page_stay_reachable_from_an_unlisted_ip_under_sensiti
     let (status, _, b) = call(&e, "finish", &inv.token, json!({})).await;
     assert_eq!(status, StatusCode::OK, "{b}");
 }
+
+/// Usernames other than the inviting owner's.
+async fn invitees(e: &Env) -> Vec<String> {
+    sqlx::query_scalar::<_, String>("SELECT username FROM users WHERE username != 'owner'")
+        .fetch_all(&e.st.db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn concurrent_http_claims_one_wins() {
+    let e = acct::env().await;
+    let inv = invite_as(&e, "operator").await;
+    let (a, b) = tokio::join!(
+        claim(&e, &inv.token, "first"),
+        claim(&e, &inv.token, "second")
+    );
+    let mut statuses = [a.0, b.0];
+    statuses.sort();
+    assert_eq!(
+        statuses,
+        [StatusCode::CREATED, StatusCode::CONFLICT],
+        "{a:?} {b:?}"
+    );
+    let winner = if a.0 == StatusCode::CREATED { &a } else { &b };
+    assert_eq!(invitees(&e).await, [winner.2["username"].as_str().unwrap()]);
+    assert_eq!(audit_count(&e, "invite.claimed").await, 1);
+}
+
+/// Runs a credential step that reads the invite as live, then waits for the
+/// write lock held here. `change` runs while the step waits, inside the held
+/// transaction, and commits before the step gets the lock.
+async fn race_with<F>(e: &Env, uri: &'static str, token: &str, body: Value, change: F) -> Reply
+where
+    F: AsyncFnOnce(&mut sqlx::SqliteConnection),
+{
+    let mut tx = e.st.db.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let racer = {
+        let (app, token) = (e.app.clone(), token.to_owned());
+        tokio::spawn(async move {
+            send(
+                &app,
+                with_token(
+                    Method::POST,
+                    &format!("/api/invite/{uri}"),
+                    &token,
+                    Some(&body),
+                ),
+            )
+            .await
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    change(&mut tx).await;
+    tx.commit().await.unwrap();
+    racer.await.unwrap()
+}
+
+#[tokio::test]
+async fn credential_step_after_a_finish_won_the_lock_is_refused() {
+    let e = acct::env().await;
+    let inv = invite_as(&e, "operator").await;
+    claim(&e, &inv.token, "newbie").await;
+    register(&e, &inv.token).await;
+    let now = e.now();
+    let id = inv.id.clone();
+    let (status, _, b) = race_with(
+        &e,
+        "password",
+        &inv.token,
+        json!({"password": acct::PASSWORD}),
+        async move |tx| {
+            invites::complete(tx, &id, now).await.unwrap();
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{b}");
+    let uid = user_id(&e, "newbie").await;
+    let mut c = e.st.db.acquire().await.unwrap();
+    assert!(users::password_hash(&mut c, &uid).await.unwrap().is_none());
+    assert_eq!(audit_count(&e, "password.set").await, 0);
+}
+
+#[tokio::test]
+async fn credential_step_after_a_revoke_won_the_lock_is_refused() {
+    let e = acct::env().await;
+    let inv = invite_as(&e, "operator").await;
+    claim(&e, &inv.token, "newbie").await;
+    let (status, _, start) = call(&e, "passkey/start", &inv.token, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{start}");
+    let ccr = serde_json::from_value(start["options"].clone()).unwrap();
+    let cred = SoftPasskey::new(true)
+        .do_registration(e.st.config.public_url.clone(), ccr)
+        .unwrap();
+    let id = inv.id.clone();
+    let (status, _, b) = race_with(
+        &e,
+        "passkey/finish",
+        &inv.token,
+        json!({"challenge_id": start["challenge_id"], "credential": cred}),
+        async move |tx| {
+            assert!(invites::revoke(tx, &id).await.unwrap());
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{b}");
+    assert!(invitees(&e).await.is_empty());
+    assert_eq!(audit_count(&e, "passkey.added").await, 0);
+}
+
+#[tokio::test]
+async fn finish_after_a_revoke_won_the_lock_is_refused() {
+    let e = acct::env().await;
+    let inv = invite_as(&e, "operator").await;
+    claim(&e, &inv.token, "newbie").await;
+    register(&e, &inv.token).await;
+    let id = inv.id.clone();
+    let (status, _, b) = race_with(&e, "finish", &inv.token, json!({}), async move |tx| {
+        assert!(invites::revoke(tx, &id).await.unwrap());
+    })
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{b}");
+    assert!(invitees(&e).await.is_empty());
+    assert_eq!(audit_count(&e, "invite.accepted").await, 0);
+}
+
+#[tokio::test]
+async fn credential_step_that_waited_past_expiry_is_410() {
+    let e = acct::env().await;
+    let inv = invite_as(&e, "operator").await;
+    claim(&e, &inv.token, "newbie").await;
+    let clock = e.clock.clone();
+    let (status, _, b) = race_with(
+        &e,
+        "password",
+        &inv.token,
+        json!({"password": acct::PASSWORD}),
+        async move |_| {
+            clock.advance(172_801);
+        },
+    )
+    .await;
+    assert_eq!(
+        (status, b["error"].as_str(), b["message"].as_str()),
+        (
+            StatusCode::GONE,
+            Some("expired"),
+            Some("This invite has expired. Ask for a new one.")
+        ),
+        "{b}"
+    );
+    assert_eq!(audit_count(&e, "password.set").await, 0);
+}

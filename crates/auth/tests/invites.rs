@@ -1,6 +1,6 @@
 use aio_ops_auth::{
     AuthError, Role,
-    invites::{self, INVITE_TTL_S, InviteStatus, Lookup},
+    invites::{self, ClaimState, INVITE_TTL_S, InviteStatus, Lookup},
     token::hash_token,
     users,
 };
@@ -303,4 +303,101 @@ async fn removing_a_pending_user_cascades_to_its_invite() {
         invites::lookup(&mut c, &token, NOW).await.unwrap(),
         Lookup::Unknown
     ));
+}
+
+#[test]
+fn link_keeps_a_public_url_sub_path() {
+    for base in [
+        "https://ops.example.com/panel",
+        "https://ops.example.com/panel/",
+    ] {
+        let base = Url::parse(base).unwrap();
+        assert_eq!(
+            invites::link(&base, "t0k").as_str(),
+            "https://ops.example.com/panel/invite?token=t0k"
+        );
+    }
+    let base = Url::parse("https://ops.example.com/").unwrap();
+    assert_eq!(
+        invites::link(&base, "t0k").as_str(),
+        "https://ops.example.com/invite?token=t0k"
+    );
+}
+
+#[tokio::test]
+async fn claim_state_follows_the_invite() {
+    let (_d, pool, by) = setup().await;
+    let (_, inv) = make(&pool, &by, Role::Operator).await;
+    let mut c = pool.acquire().await.unwrap();
+    let u = invites::claim(&mut c, &inv.id, "newbie", "Newbie", None, NOW + 1)
+        .await
+        .unwrap();
+    let state = async |c: &mut sqlx::SqliteConnection, user: &str, now: i64| {
+        invites::claim_state(c, &inv.id, user, now).await.unwrap()
+    };
+    assert_eq!(state(&mut c, &u.id, NOW + 2).await, ClaimState::Live);
+    assert_eq!(state(&mut c, &by, NOW + 2).await, ClaimState::Gone);
+    assert_eq!(
+        state(&mut c, &u.id, inv.expires_at).await,
+        ClaimState::Expired
+    );
+    invites::complete(&mut c, &inv.id, NOW + 3).await.unwrap();
+    assert_eq!(state(&mut c, &u.id, NOW + 4).await, ClaimState::Gone);
+
+    let (_, other) = make(&pool, &by, Role::Viewer).await;
+    let v = invites::claim(&mut c, &other.id, "vera", "Vera", None, NOW + 1)
+        .await
+        .unwrap();
+    assert!(invites::revoke(&mut c, &other.id).await.unwrap());
+    assert_eq!(
+        invites::claim_state(&mut c, &other.id, &v.id, NOW + 2)
+            .await
+            .unwrap(),
+        ClaimState::Gone
+    );
+}
+
+#[tokio::test]
+async fn revoke_created_by_takes_only_that_creators_open_invites() {
+    let (_d, pool, by) = setup().await;
+    let mut c = pool.acquire().await.unwrap();
+    let other = users::create(&mut c, "olga", "Olga", None, Role::Owner, 1)
+        .await
+        .unwrap();
+    drop(c);
+    let (_, unclaimed) = make(&pool, &by, Role::Operator).await;
+    let (_, claimed) = make(&pool, &by, Role::Viewer).await;
+    let (_, accepted) = make(&pool, &by, Role::Viewer).await;
+    let (_, theirs) = make(&pool, &other.id, Role::Viewer).await;
+    let mut c = pool.acquire().await.unwrap();
+    let pending = invites::claim(&mut c, &claimed.id, "pat", "Pat", None, NOW + 1)
+        .await
+        .unwrap();
+    let done = invites::claim(&mut c, &accepted.id, "ada", "Ada", None, NOW + 1)
+        .await
+        .unwrap();
+    invites::complete(&mut c, &accepted.id, NOW + 2)
+        .await
+        .unwrap();
+
+    let mut gone = invites::revoke_created_by(&mut c, &by).await.unwrap();
+    gone.sort();
+    let mut want = vec![unclaimed.id.clone(), claimed.id.clone()];
+    want.sort();
+    assert_eq!(gone, want);
+    assert!(users::by_id(&mut c, &pending.id).await.unwrap().is_none());
+    assert!(users::by_id(&mut c, &done.id).await.unwrap().is_some());
+    let open: Vec<String> = invites::list_open(&mut c)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|i| i.id)
+        .collect();
+    assert_eq!(open, [theirs.id]);
+    assert!(
+        invites::revoke_created_by(&mut c, &by)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }

@@ -3,7 +3,8 @@
 mod common;
 
 use aio_ops_auth::Role;
-use aio_ops_auth::user_admin::{LAST_OWNER, NOT_SELF, PENDING};
+use aio_ops_auth::settings::AuthMethods;
+use aio_ops_auth::user_admin::{self, LAST_OWNER, NOT_SELF, PENDING};
 use aio_ops_auth::{invites, users};
 use aio_ops_db::sqlx;
 use axum::http::{HeaderMap, Method, StatusCode, header};
@@ -590,7 +591,6 @@ async fn invite_list_names_come_from_one_lookup() {
 async fn owner_demoted_while_waiting_for_the_write_lock_is_refused() {
     let e = env().await;
     let (_, who, op, _) = team(&e).await;
-    let second = add(&e, "ola", false, false, false, false).await;
     let mut tx = e.st.db.begin_with("BEGIN IMMEDIATE").await.unwrap();
     users::set_role(&mut tx, &who_user(&e, &who).await, Role::Viewer)
         .await
@@ -618,7 +618,6 @@ async fn owner_demoted_while_waiting_for_the_write_lock_is_refused() {
     let mut c = e.st.db.acquire().await.unwrap();
     let still = users::by_id(&mut c, &op.id).await.unwrap().unwrap();
     assert_eq!(still.role, Role::Operator);
-    drop(second);
     assert!(audit_rows(&e, "user.role_changed").await.is_empty());
 }
 
@@ -628,4 +627,136 @@ async fn who_user(e: &Env, who: &Login) -> String {
         .fetch_one(&e.st.db)
         .await
         .unwrap()
+}
+
+/// A second owner with two open invites: one unclaimed, one claimed by a
+/// pending user. Returns the owner, the invite ids and the pending user's id.
+async fn owner_with_invites(e: &Env, name: &str) -> (Acct, Vec<String>, String) {
+    let owner = add(e, name, false, false, false, false).await;
+    let unclaimed = {
+        let mut c = e.st.db.acquire().await.unwrap();
+        invites::create(&mut c, Role::Operator, None, &owner.id, e.now())
+            .await
+            .unwrap()
+            .1
+            .id
+    };
+    let (claimed, pending) = pending_user(e, &owner, &format!("{name}-invitee")).await;
+    let mut ids = vec![unclaimed, claimed];
+    ids.sort();
+    (owner, ids, pending)
+}
+
+/// The invites were revoked with their pending user, one audit row each.
+async fn assert_invites_revoked(e: &Env, ids: &[String], pending: &str) {
+    let mut c = e.st.db.acquire().await.unwrap();
+    assert!(users::by_id(&mut c, pending).await.unwrap().is_none());
+    let open: Vec<String> = invites::list_open(&mut c)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|i| i.id)
+        .collect();
+    assert!(open.iter().all(|id| !ids.contains(id)), "{open:?}");
+    drop(c);
+    let mut rows = audit_rows(e, "invite.revoked").await;
+    rows.sort();
+    let want: Vec<(Option<String>, String)> = ids
+        .iter()
+        .map(|id| {
+            (
+                Some(id.clone()),
+                r#"{"reason":"creator_removed"}"#.to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(rows, want);
+}
+
+#[tokio::test]
+async fn demoting_an_owner_revokes_their_invites() {
+    let e = env().await;
+    let (_, who, ..) = team(&e).await;
+    let (ola, ids, pending) = owner_with_invites(&e, "ola").await;
+    let (status, _, b) = patch(&e, &ola.id, &who, json!({"role": "operator"})).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_invites_revoked(&e, &ids, &pending).await;
+}
+
+#[tokio::test]
+async fn demoting_yourself_revokes_your_invites() {
+    let e = env().await;
+    // olga stays an owner, so ola may step down.
+    team(&e).await;
+    let (ola, ids, pending) = owner_with_invites(&e, "ola").await;
+    let me = login_sudo(&e, &ola).await;
+    let (status, _, b) = patch(&e, &ola.id, &me, json!({"role": "viewer"})).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_invites_revoked(&e, &ids, &pending).await;
+}
+
+#[tokio::test]
+async fn disabling_an_owner_revokes_their_invites() {
+    let e = env().await;
+    let (_, who, ..) = team(&e).await;
+    let (ola, ids, pending) = owner_with_invites(&e, "ola").await;
+    let (status, _, b) = patch(&e, &ola.id, &who, json!({"disabled": true})).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_invites_revoked(&e, &ids, &pending).await;
+    // Disabling again changes nothing and writes nothing more.
+    let (status, _, b) = patch(&e, &ola.id, &who, json!({"disabled": true})).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(audit_rows(&e, "invite.revoked").await.len(), 2);
+}
+
+#[tokio::test]
+async fn removing_an_owner_revokes_their_invites() {
+    let e = env().await;
+    let (_, who, ..) = team(&e).await;
+    let (ola, ids, pending) = owner_with_invites(&e, "ola").await;
+    let (status, _, b) = delete(&e.app, &format!("/api/users/{}", ola.id), &who).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{b}");
+    assert_invites_revoked(&e, &ids, &pending).await;
+}
+
+#[tokio::test]
+async fn an_owner_kept_as_owner_keeps_their_invites() {
+    let e = env().await;
+    let (_, who, ..) = team(&e).await;
+    let (ola, ids, _) = owner_with_invites(&e, "ola").await;
+    let (status, _, b) = patch(&e, &ola.id, &who, json!({"role": "owner"})).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    let mut c = e.st.db.acquire().await.unwrap();
+    assert_eq!(invites::list_open(&mut c).await.unwrap().len(), ids.len());
+    drop(c);
+    assert!(audit_rows(&e, "invite.revoked").await.is_empty());
+}
+
+#[tokio::test]
+async fn promoting_someone_who_cannot_sign_in_is_409() {
+    let e = env().await;
+    let (_, who, op, _) = team(&e).await;
+    let (status, _, b) = patch(&e, &op.id, &who, json!({"role": "owner"})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["error"], "conflict");
+    assert_eq!(
+        b["message"],
+        user_admin::no_sign_in(AuthMethods {
+            passkey: true,
+            password_totp: true,
+        })
+    );
+    let mut c = e.st.db.acquire().await.unwrap();
+    let u = users::by_id(&mut c, &op.id).await.unwrap().unwrap();
+    assert_eq!(u.role, Role::Operator);
+    drop(c);
+    assert!(audit_rows(&e, "user.role_changed").await.is_empty());
+
+    let able = add_with_role(&e, "pia", Role::Operator, true, true, false, false).await;
+    let (status, _, b) = patch(&e, &able.id, &who, json!({"role": "owner"})).await;
+    assert_eq!(
+        (status, b["role"].as_str()),
+        (StatusCode::OK, Some("owner")),
+        "{b}"
+    );
 }
