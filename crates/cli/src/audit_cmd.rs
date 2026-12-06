@@ -75,7 +75,9 @@ async fn verify(db: CliDb) -> anyhow::Result<Outcome> {
         .await
         .context("cannot verify the audit log")?;
     if !r.ok {
-        let seq = r.first_bad_seq.unwrap_or_default();
+        let seq = r
+            .first_bad_seq
+            .context("a broken audit report names no entry")?;
         return Ok(Outcome::Failed(format!(
             "Audit chain broken at entry #{seq} ({} entries checked). Entries from there on can't be trusted.",
             r.checked
@@ -90,8 +92,15 @@ async fn verify(db: CliDb) -> anyhow::Result<Outcome> {
     Ok(Outcome::Done(text))
 }
 
-/// Streams the whole log to `out`, then records `audit.exported`.
+/// Records `audit.exported`, then streams the whole log to `out`. The record
+/// comes first so a failed or cut-off export (broken pipe) is still audited.
 async fn export_to(db: &CliDb, format: ExportFormat, out: &mut impl Write) -> anyhow::Result<()> {
+    db.record(
+        "audit.exported",
+        None,
+        serde_json::json!({ "format": format.as_str(), "filters": {} }),
+    )
+    .await?;
     let werr = "cannot write the export";
     let mut entries = db.audit.stream(AuditFilter::default());
     let mut json = JsonArrayWriter::default();
@@ -111,12 +120,7 @@ async fn export_to(db: &CliDb, format: ExportFormat, out: &mut impl Write) -> an
         out.write_all(json.close().as_bytes()).context(werr)?;
     }
     out.flush().context(werr)?;
-    db.record(
-        "audit.exported",
-        None,
-        serde_json::json!({ "format": format.as_str(), "filters": {} }),
-    )
-    .await
+    Ok(())
 }
 
 #[cfg(test)]
@@ -172,6 +176,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn verify_writes_no_audit_row() {
+        let (_d, db) = open_db().await;
+        add(&db, "a.one").await;
+        let count = |db: &CliDb| {
+            let pool = db.pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM audit_log")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        let before = count(&db).await;
+        let pool = db.pool.clone();
+        verify(db).await.unwrap();
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_log")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(before, n);
+    }
+
+    #[tokio::test]
     async fn verify_broken_fails_with_seq() {
         let (_d, db) = open_db().await;
         for a in ["a.one", "a.two", "a.three"] {
@@ -223,7 +250,8 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         let lines: Vec<&str> = text.split("\r\n").filter(|l| !l.is_empty()).collect();
         assert_eq!(format!("{}\r\n", lines[0]), CSV_HEADER);
-        assert_eq!(lines.len(), 3);
+        assert_eq!(lines.len(), 4);
+        assert!(lines[3].contains(",audit.exported,"));
         assert!(lines[1].starts_with("1,") && lines[1].contains(",a.one,"));
         assert!(lines[2].starts_with("2,") && lines[2].contains(",a.two,"));
     }
@@ -236,8 +264,9 @@ mod tests {
         export_to(&db, ExportFormat::Json, &mut out).await.unwrap();
         let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
         let rows = v.as_array().unwrap();
-        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["action"], "a.one");
+        assert_eq!(rows[1]["action"], "audit.exported");
         let (action, kind, summary): (String, String, String) = sqlx::query_as(
             "SELECT action, actor_kind, summary FROM audit_log ORDER BY seq DESC LIMIT 1",
         )
