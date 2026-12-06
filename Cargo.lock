@@ -91,6 +91,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aio-ops-apps-api"
+version = "0.0.2"
+dependencies = [
+ "aio-ops-audit",
+ "async-trait",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "aio-ops-audit"
 version = "0.0.2"
 dependencies = [
@@ -146,6 +158,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aio-ops-backup-api"
+version = "0.0.2"
+dependencies = [
+ "aio-ops-apps-api",
+ "async-trait",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "aio-ops-cli"
 version = "0.0.2"
 dependencies = [
@@ -185,6 +209,38 @@ name = "aio-ops-db"
 version = "0.0.2"
 dependencies = [
  "sqlx",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "aio-ops-deploy-api"
+version = "0.0.2"
+dependencies = [
+ "aio-ops-apps-api",
+ "aio-ops-audit",
+ "aio-ops-secrets",
+ "async-trait",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "aio-ops-hub"
+version = "0.0.2"
+dependencies = [
+ "aio-ops-apps-api",
+ "aio-ops-audit",
+ "aio-ops-backup-api",
+ "aio-ops-db",
+ "aio-ops-deploy-api",
+ "aio-ops-observe-api",
+ "aio-ops-secrets",
+ "async-trait",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
