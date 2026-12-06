@@ -1,0 +1,283 @@
+<script lang="ts">
+  import type { components } from '#lib/api/client.ts';
+  import { formatDateTime } from '#lib/format.ts';
+  import { t } from '#lib/i18n/en.ts';
+  import { tick } from 'svelte';
+  import Icon from './Icon.svelte';
+  import TypedConfirm from './TypedConfirm.svelte';
+
+  type UserView = components['schemas']['UserView'];
+  type RoleName = components['schemas']['RoleName'];
+
+  let {
+    user,
+    busy,
+    onrole,
+    ondisabled,
+    onsignout,
+    onremove,
+    onsessions
+  }: {
+    user: UserView;
+    busy: boolean;
+    onrole: (role: RoleName) => Promise<boolean>;
+    ondisabled: (disabled: boolean) => void;
+    onsignout: () => void;
+    onremove: () => void;
+    onsessions: () => void;
+  } = $props();
+
+  const roles: RoleName[] = ['owner', 'operator', 'viewer'];
+  const pending = $derived(user.status === 'pending');
+  const disabled = $derived(user.status === 'disabled');
+
+  let menuOpen = $state(false);
+  let menuButton = $state<HTMLButtonElement>();
+  let removeDialog = $state<HTMLDialogElement>();
+  let removing = $state(false);
+
+  const initials = $derived(
+    (user.display_name.trim() || user.username)
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((w) => w.charAt(0))
+      .join('')
+      .toUpperCase()
+  );
+  const methods = $derived.by(() => {
+    const passkey = user.passkey_count > 0;
+    const password = user.has_password && user.totp_enabled;
+    if (passkey && password) return t('users.methods.both');
+    if (passkey) return t('users.methods.passkey');
+    if (password) return t('users.methods.password');
+    return t('users.methods.none');
+  });
+
+  async function changeRole(event: Event & { currentTarget: HTMLSelectElement }) {
+    const select = event.currentTarget;
+    const ok = await onrole(select.value as RoleName);
+    // A refusal puts the select back to what the server has.
+    if (!ok) select.value = user.role;
+  }
+
+  function closeMenu(refocus = false) {
+    menuOpen = false;
+    if (refocus) void tick().then(() => menuButton?.focus());
+  }
+  function pick(action: () => void) {
+    closeMenu(true);
+    action();
+  }
+  function onMenuKey(event: KeyboardEvent) {
+    if (event.key === 'Escape' && menuOpen) {
+      event.stopPropagation();
+      closeMenu(true);
+    }
+  }
+  function onWindowClick(event: MouseEvent) {
+    if (menuOpen && !(event.target as Element | null)?.closest('.menu-wrap')) menuOpen = false;
+  }
+  function openRemove() {
+    removing = true;
+    removeDialog?.showModal();
+  }
+  function confirmRemove() {
+    removeDialog?.close();
+    onremove();
+  }
+</script>
+
+<svelte:window onclick={onWindowClick} />
+
+<tr class:muted-row={disabled}>
+  <td>
+    <div class="who">
+      <span class="avatar" aria-hidden="true">{initials}</span>
+      <span class="names">
+        <strong>{user.display_name}</strong>
+        <span class="muted mono">{user.username}</span>
+      </span>
+    </div>
+  </td>
+  <td>{user.email || ''}</td>
+  <td>
+    <select
+      aria-label={t('users.role.label', { name: user.display_name })}
+      value={user.role}
+      disabled={pending || busy}
+      onchange={changeRole}
+    >
+      {#each roles as r (r)}
+        <option value={r} selected={user.role === r}>{t(`users.role.${r}`)}</option>
+      {/each}
+    </select>
+  </td>
+  <td>{methods}</td>
+  <td>{user.last_active_at ? formatDateTime(user.last_active_at) : t('users.lastActive.never')}</td>
+  <td>
+    {#if user.live_sessions > 0}
+      <button type="button" class="link" aria-label={t('users.sessions.view', { name: user.display_name })} onclick={onsessions}>
+        {user.live_sessions}
+      </button>
+    {:else}
+      {user.live_sessions}
+    {/if}
+  </td>
+  <td>
+    {#if user.you}
+      <span class="tag">{t('users.status.you')}</span>
+    {:else if pending}
+      <span class="tag">{t('users.status.pending')}</span>
+    {:else if disabled}
+      <span class="tag">{t('users.status.disabled')}</span>
+    {/if}
+  </td>
+  <td class="actions-cell">
+    <div class="menu-wrap" onkeydown={onMenuKey} role="presentation">
+      <button
+        type="button"
+        class="icon-btn"
+        bind:this={menuButton}
+        aria-label={t('users.menu.open', { name: user.display_name })}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        onclick={() => (menuOpen = !menuOpen)}
+      >
+        <Icon name="more_vert" />
+      </button>
+      {#if menuOpen}
+        <div class="menu" role="menu">
+          {#if !user.you}
+            <button type="button" role="menuitem" disabled={busy} onclick={() => pick(onsignout)}>
+              <Icon name="logout" />{t('users.action.signOut')}
+            </button>
+            {#if !pending}
+              {#if disabled}
+                <button type="button" role="menuitem" disabled={busy} onclick={() => pick(() => ondisabled(false))}>
+                  <Icon name="check_circle" />{t('users.action.enable')}
+                </button>
+              {:else}
+                <button type="button" role="menuitem" disabled={busy} onclick={() => pick(() => ondisabled(true))}>
+                  <Icon name="block" />{t('users.action.disable')}
+                </button>
+              {/if}
+            {/if}
+            <button type="button" role="menuitem" disabled={busy} onclick={() => pick(openRemove)}>
+              <Icon name="delete" />{t('users.action.remove')}
+            </button>
+          {/if}
+        </div>
+      {/if}
+    </div>
+    {#if !user.you}
+      <dialog class="modal" bind:this={removeDialog} aria-labelledby="remove-{user.id}" onclose={() => (removing = false)}>
+        <h2 id="remove-{user.id}">{t('users.remove.title', { name: user.display_name })}</h2>
+        <p class="muted">{t('users.remove.body')}</p>
+        {#if removing}
+          <TypedConfirm expected={user.username} label={t('users.remove.label', { username: user.username })} onconfirm={confirmRemove} />
+        {/if}
+        <div class="actions">
+          <button type="button" class="btn text" onclick={() => removeDialog?.close()}>{t('users.remove.cancel')}</button>
+        </div>
+      </dialog>
+    {/if}
+  </td>
+</tr>
+
+<style>
+  td {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--outline-variant);
+    vertical-align: middle;
+    text-align: left;
+  }
+  .muted-row {
+    color: var(--on-surface-variant);
+  }
+  .who {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .avatar {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    flex: none;
+    background: var(--primary-container);
+    color: var(--on-primary-container);
+    font-size: var(--fs-label);
+    font-weight: 500;
+  }
+  .names {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  select {
+    height: 40px;
+    padding: 0 8px;
+    border-radius: var(--r-s);
+    border: 1px solid var(--outline);
+    background: transparent;
+    color: var(--on-surface);
+    font: inherit;
+  }
+  select:disabled {
+    opacity: 0.6;
+  }
+  .link {
+    background: none;
+    border: 0;
+    padding: 4px 8px;
+    color: var(--primary);
+    font: inherit;
+    cursor: pointer;
+    text-decoration: underline;
+  }
+  .actions-cell {
+    text-align: right;
+  }
+  .menu-wrap {
+    position: relative;
+    display: inline-block;
+  }
+  .menu {
+    position: absolute;
+    right: 0;
+    top: 100%;
+    z-index: 5;
+    min-width: 200px;
+    padding: 8px 0;
+    display: flex;
+    flex-direction: column;
+    border-radius: var(--r-m);
+    background: var(--surface-c-high);
+    box-shadow: var(--shadow);
+    text-align: left;
+  }
+  .menu button {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 44px;
+    padding: 0 16px;
+    border: 0;
+    background: none;
+    color: var(--on-surface);
+    font: inherit;
+    cursor: pointer;
+  }
+  .menu button:hover {
+    background: var(--surface-c-highest);
+  }
+  .menu button:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+  dialog {
+    text-align: left;
+  }
+</style>

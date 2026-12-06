@@ -1,13 +1,21 @@
 [
   "account_circle",
+  "block",
+  "check_circle",
   "close",
+  "content_copy",
   "dark_mode",
   "dashboard",
+  "delete",
   "deployed_code",
   "error",
+  "group",
   "info",
   "light_mode",
+  "logout",
+  "more_vert",
   "passkey",
+  "person_add",
   "shield_lock",
   "warning"
 ]

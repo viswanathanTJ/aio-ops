@@ -8,6 +8,7 @@ const byCode: Record<string, MessageKey> = {
   sudo_required: 'error.sudoRequired',
   forbidden: 'error.forbidden',
   unauthorized: 'error.unauthorized',
+  expired: 'error.expired',
   internal: 'error.internal'
 };
 

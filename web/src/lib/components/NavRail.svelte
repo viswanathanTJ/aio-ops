@@ -6,9 +6,10 @@
   import Icon from './Icon.svelte';
 
   // Items for later modules are added here when their routes exist; none are shown disabled.
-  type Item = { href: '/(app)' | '/(app)/security'; label: MessageKey; icon: string; ownerOnly?: boolean };
+  type Item = { href: '/(app)' | '/(app)/users' | '/(app)/security'; label: MessageKey; icon: string; ownerOnly?: boolean };
   const all: Item[] = [
     { href: '/(app)', label: 'nav.dashboard', icon: 'dashboard' },
+    { href: '/(app)/users', label: 'nav.users', icon: 'group', ownerOnly: true },
     { href: '/(app)/security', label: 'nav.security', icon: 'shield_lock', ownerOnly: true }
   ];
   const items = $derived(all.filter((i) => !i.ownerOnly || session.value?.user.role === 'owner'));
