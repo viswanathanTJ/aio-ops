@@ -133,6 +133,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         "listening on {listen}, public URL {}",
         state.config.public_url
     );
+    crate::retention::spawn(state.clone());
     axum::serve(
         listener,
         app_router(state).into_make_service_with_connect_info::<SocketAddr>(),

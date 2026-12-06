@@ -43,7 +43,8 @@ async fn chain_of_three_verifies() {
         VerifyReport {
             ok: true,
             checked: 0,
-            first_bad_seq: None
+            first_bad_seq: None,
+            anchor_seq: None
         }
     );
     append3(&audit).await;
@@ -52,7 +53,8 @@ async fn chain_of_three_verifies() {
         VerifyReport {
             ok: true,
             checked: 3,
-            first_bad_seq: None
+            first_bad_seq: None,
+            anchor_seq: None
         }
     );
 }
@@ -157,7 +159,8 @@ async fn wrong_key_fails_at_seq_1() {
         VerifyReport {
             ok: false,
             checked: 1,
-            first_bad_seq: Some(1)
+            first_bad_seq: Some(1),
+            anchor_seq: None
         }
     );
 }
@@ -212,7 +215,8 @@ async fn concurrent_appends_keep_chain() {
         VerifyReport {
             ok: true,
             checked: 20,
-            first_bad_seq: None
+            first_bad_seq: None,
+            anchor_seq: None
         }
     );
 }
@@ -223,7 +227,8 @@ async fn assert_bad_at(audit: &Audit, seq: i64) {
         VerifyReport {
             ok: false,
             checked: seq as u64,
-            first_bad_seq: Some(seq)
+            first_bad_seq: Some(seq),
+            anchor_seq: None
         }
     );
 }
@@ -296,7 +301,8 @@ async fn null_and_wrong_typed_fields_are_bad_rows() {
         VerifyReport {
             ok: false,
             checked: 2,
-            first_bad_seq: Some(3)
+            first_bad_seq: Some(3),
+            anchor_seq: None
         }
     );
 }

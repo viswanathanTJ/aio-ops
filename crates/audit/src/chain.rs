@@ -71,6 +71,9 @@ pub struct VerifyReport {
     /// Rows examined, including the first bad one when verification stops.
     pub checked: u64,
     pub first_bad_seq: Option<i64>,
+    /// The `seq` the walk started from after pruning, `None` for a log that
+    /// has never been pruned.
+    pub anchor_seq: Option<i64>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -227,28 +230,56 @@ impl Audit {
         Ok(seq)
     }
 
-    /// Recomputes the whole chain in `seq` order, stopping at the first bad row.
+    /// Recomputes the chain in `seq` order, stopping at the first bad row.
+    ///
+    /// Without an `audit.pruned` row the first row must have `seq` 1 and a
+    /// zero `prev_hash`. Otherwise the newest `audit.pruned` row names the
+    /// anchor: the first remaining row must have exactly that `seq` and hash.
     ///
     /// A row that cannot even be decoded (NULL or wrongly typed column, bad
     /// JSON in `summary`) is a tampered row like any other: the report has
     /// `ok: false` and `first_bad_seq` set. `Err` is for database failures.
     pub async fn verify(&self) -> Result<VerifyReport, AuditError> {
+        let anchor = match self.newest_anchor().await? {
+            Ok(a) => a,
+            Err(bad_seq) => {
+                return Ok(VerifyReport {
+                    ok: false,
+                    checked: 0,
+                    first_bad_seq: Some(bad_seq),
+                    anchor_seq: None,
+                });
+            }
+        };
+        let anchor_seq = anchor.as_ref().map(|a| a.seq);
         let mut rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {COLUMNS} FROM audit_log ORDER BY seq"
         )))
         .fetch(&self.pool);
-        let mut expected_prev = ZERO_HASH.to_vec();
+        // `None` until the first row: an anchored walk trusts the stored
+        // `prev_hash` of its first row, which is pinned by the anchor hash.
+        let mut expected_prev = anchor.is_none().then(|| ZERO_HASH.to_vec());
         let mut checked = 0u64;
         while let Some(row) = rows.try_next().await? {
             checked += 1;
             let seq: i64 = row.try_get("seq")?;
+            let first = checked == 1;
             let good = match StoredEntry::decode(&row) {
                 Some(r) => {
-                    let ok = r.prev_hash == expected_prev
+                    let placed = if !first {
+                        true
+                    } else {
+                        match &anchor {
+                            Some(a) => r.seq == a.seq && r.hash == a.hash,
+                            None => r.seq == 1,
+                        }
+                    };
+                    let ok = placed
+                        && expected_prev.as_ref().is_none_or(|p| *p == r.prev_hash)
                         && r.hash.len() == 32
                         && RowFields::from(&r).hash(&self.key).as_slice() == r.hash;
                     if ok {
-                        expected_prev = r.hash;
+                        expected_prev = Some(r.hash);
                     }
                     ok
                 }
@@ -259,15 +290,52 @@ impl Audit {
                     ok: false,
                     checked,
                     first_bad_seq: Some(seq),
+                    anchor_seq,
                 });
             }
+        }
+        // An anchor whose row is gone entirely leaves nothing to walk.
+        if anchor.is_some() && checked == 0 {
+            return Ok(VerifyReport {
+                ok: false,
+                checked,
+                first_bad_seq: anchor_seq,
+                anchor_seq,
+            });
         }
         Ok(VerifyReport {
             ok: true,
             checked,
             first_bad_seq: None,
+            anchor_seq,
         })
     }
+
+    /// The anchor in the newest `audit.pruned` row, `Ok(None)` when the log was
+    /// never pruned, or `Err(seq)` when that row is unreadable.
+    async fn newest_anchor(&self) -> Result<Result<Option<Anchor>, i64>, AuditError> {
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {COLUMNS} FROM audit_log WHERE action = 'audit.pruned' \
+             ORDER BY seq DESC LIMIT 1"
+        )))
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else { return Ok(Ok(None)) };
+        let seq: i64 = row.try_get("seq")?;
+        let anchor = StoredEntry::decode(&row).and_then(|r| {
+            let hash = hex::decode(r.summary.get("anchor_hash")?.as_str()?).ok()?;
+            Some(Anchor {
+                seq: r.summary.get("anchor_seq")?.as_i64()?,
+                hash,
+            })
+        });
+        Ok(anchor.map(Some).ok_or(seq))
+    }
+}
+
+struct Anchor {
+    seq: i64,
+    hash: Vec<u8>,
 }
 
 /// Column list every reader of `audit_log` selects, in `StoredEntry` order.

@@ -7,6 +7,8 @@ use crate::AuthError;
 
 const METHODS_KEY: &str = "auth.methods";
 const SCOPE_KEY: &str = "allowlist.scope";
+const RETENTION_KEY: &str = "audit_retention_days";
+const DEFAULT_RETENTION_DAYS: i64 = 365;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthMethods {
@@ -86,4 +88,56 @@ pub async fn set_allowlist_scope(
     s: AllowlistScope,
 ) -> Result<(), AuthError> {
     set(db, SCOPE_KEY, &s).await
+}
+
+/// How many days of audit rows to keep. Missing, malformed or below 1 reads as
+/// 365, so a bad value can never make the daily job delete everything.
+pub async fn audit_retention_days(db: &mut SqliteConnection) -> Result<i64, AuthError> {
+    let raw = sqlx::query_scalar!("SELECT value FROM settings WHERE key = ?", RETENTION_KEY)
+        .fetch_optional(db)
+        .await?;
+    Ok(raw
+        .and_then(|raw| serde_json::from_str::<i64>(&raw).ok())
+        .filter(|days| *days >= 1)
+        .unwrap_or(DEFAULT_RETENTION_DAYS))
+}
+
+pub async fn set_audit_retention_days(
+    db: &mut SqliteConnection,
+    days: i64,
+) -> Result<(), AuthError> {
+    set(db, RETENTION_KEY, &days).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn conn() -> (tempfile::TempDir, aio_ops_db::sqlx::SqlitePool) {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = aio_ops_db::open(&dir.path().join("t.db")).await.unwrap();
+        (dir, pool)
+    }
+
+    async fn put_raw(db: &mut SqliteConnection, raw: &str) {
+        sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
+            .bind(RETENTION_KEY)
+            .bind(raw.to_owned())
+            .execute(db)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn retention_days_default_and_malformed() {
+        let (_d, pool) = conn().await;
+        let mut c = pool.acquire().await.unwrap();
+        assert_eq!(audit_retention_days(&mut c).await.unwrap(), 365);
+        for raw in ["0", "-5", "\"abc\"", "not json", "1.5", "null"] {
+            put_raw(&mut c, raw).await;
+            assert_eq!(audit_retention_days(&mut c).await.unwrap(), 365, "{raw}");
+        }
+        set_audit_retention_days(&mut c, 30).await.unwrap();
+        assert_eq!(audit_retention_days(&mut c).await.unwrap(), 30);
+    }
 }
