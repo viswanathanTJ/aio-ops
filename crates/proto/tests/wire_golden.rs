@@ -4,6 +4,7 @@
 
 use aio_ops_proto::{
     AgentError, HostInfo, Op, OpResult, Outcome, PROTOCOL_VERSION, Refusal, Request, Response,
+    backup, deploy, observe, vault,
 };
 
 fn host_info() -> HostInfo {
@@ -104,6 +105,11 @@ fn scaffold_errors() {
 }
 
 #[test]
-fn protocol_version_is_two() {
-    assert_eq!(PROTOCOL_VERSION, 2);
+fn protocol_version_is_core_rev_plus_lane_revs() {
+    // Pins CORE_REV at 2 and the value as a sum, and survives a lane bumping
+    // its own REV, so this frozen file never needs a lane edit.
+    assert_eq!(
+        PROTOCOL_VERSION,
+        2 + observe::REV + deploy::REV + vault::REV + backup::REV
+    );
 }

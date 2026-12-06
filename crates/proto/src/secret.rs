@@ -3,7 +3,9 @@
 //! redacted, the buffer is zeroized on drop, and `SecretBytes` travels as
 //! standard base64. They are `Clone` and `PartialEq` because they cross the
 //! wire inside `Op` values; equality is not constant-time, so never compare
-//! them to authenticate anything.
+//! them to authenticate anything. Serde's intermediate buffers (for example
+//! the base64 `String` while decoding on the wire) are outside the zeroize
+//! guarantee.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
