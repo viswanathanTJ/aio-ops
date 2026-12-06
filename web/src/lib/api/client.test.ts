@@ -111,3 +111,11 @@ describe('session csrf', () => {
     expect(session.value).toBeNull();
   });
 });
+
+describe('fixed copy', () => {
+  it('matches the spec wording verbatim', () => {
+    expect(en['error.locked']).toBe('Too many attempts. Try again in 15 minutes.');
+    expect(en['error.ipBlocked']).toBe("Access from this network isn't allowed.");
+    expect(en['error.mismatch']).toBe("That didn't match. Try again.");
+  });
+});

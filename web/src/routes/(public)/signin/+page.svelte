@@ -10,6 +10,7 @@
   import Icon from '#lib/components/Icon.svelte';
   import TextField from '#lib/components/TextField.svelte';
   import { t } from '#lib/i18n/en.ts';
+  import { tick } from 'svelte';
 
   type PasswordStep = components['schemas']['PasswordStep'];
   type PasskeyChallenge = components['schemas']['PasskeySigninChallenge'];
@@ -23,6 +24,16 @@
   let error = $state<string | null>(null);
   let busy = $state(false);
 
+  class PasskeyCancelled extends Error {}
+
+  async function askPasskey(options: object) {
+    try {
+      return await usePasskey(options);
+    } catch {
+      throw new PasskeyCancelled();
+    }
+  }
+
   /** Runs one action: busy while it runs, any failure shown as text. */
   async function run(action: () => Promise<void>) {
     busy = true;
@@ -30,7 +41,12 @@
     try {
       await action();
     } catch (e) {
-      error = e instanceof ApiFailure ? errorText(e, 'signin') : t('error.passkeyFailed');
+      error =
+        e instanceof ApiFailure
+          ? errorText(e, 'signin')
+          : e instanceof PasskeyCancelled
+            ? t('error.passkeyFailed')
+            : t('error.network');
     } finally {
       busy = false;
     }
@@ -42,10 +58,14 @@
     await goto(resolve('/(app)'));
   }
 
+  let heading = $state<HTMLHeadingElement>();
+
   function go(next: typeof step) {
     step = next;
     error = null;
     code = '';
+    // The heading is re-rendered for the new step; focus it once it exists.
+    void tick().then(() => heading?.focus());
   }
 
   function submitPassword(event: SubmitEvent) {
@@ -55,7 +75,7 @@
       ticket = res.ticket;
       methods = res.methods;
       password = '';
-      go(res.methods.includes('totp') ? 'second' : res.methods.includes('recovery') ? 'recovery' : 'second');
+      go(!res.methods.includes('totp') && res.methods.includes('recovery') ? 'recovery' : 'second');
     });
   }
 
@@ -75,7 +95,7 @@
   function signInWithPasskey() {
     void run(async () => {
       const start = await api<PasskeyChallenge>('POST', '/api/auth/passkey/start', {});
-      const credential = await usePasskey(start.options);
+      const credential = await askPasskey(start.options);
       await done(await api<SignedIn>('POST', '/api/auth/passkey/finish', { challenge_id: start.challenge_id, credential }));
     });
   }
@@ -84,7 +104,7 @@
 {#if step === 'choose'}
   <div class="step">
     <div>
-      <h1>{t('signin.title')}</h1>
+      <h1 tabindex="-1" bind:this={heading}>{t('signin.title')}</h1>
       <p class="muted">{t('signin.subtitle')}</p>
     </div>
     {#if error}<Banner kind="error" message={error} />{/if}
@@ -98,9 +118,9 @@
   </div>
 {:else if step === 'password'}
   <form class="step" onsubmit={submitPassword}>
-    <h1>{t('signin.title')}</h1>
+    <h1 tabindex="-1" bind:this={heading}>{t('signin.title')}</h1>
     {#if error}<Banner kind="error" message={error} />{/if}
-    <TextField label={t('signin.username')} autocomplete="username" bind:value={username} focusOnMount />
+    <TextField label={t('signin.username')} autocomplete="username" bind:value={username} />
     <TextField label={t('signin.password')} type="password" autocomplete="current-password" bind:value={password} />
     <button type="submit" class="btn filled big" disabled={busy}>{t('signin.continue')}</button>
     <div class="links">
@@ -110,13 +130,13 @@
 {:else if step === 'second'}
   <div class="step">
     <div>
-      <h1>{t('signin.totp.title')}</h1>
+      <h1 tabindex="-1" bind:this={heading}>{t('signin.totp.title')}</h1>
       {#if methods.includes('totp')}<p class="muted">{t('signin.totp.hint')}</p>{/if}
     </div>
     {#if error}<Banner kind="error" message={error} />{/if}
     {#if methods.includes('totp')}
       <form class="step" onsubmit={submitTotp}>
-        <TextField label={t('signin.totp.code')} autocomplete="one-time-code" inputmode="numeric" bind:value={code} focusOnMount />
+        <TextField label={t('signin.totp.code')} autocomplete="one-time-code" inputmode="numeric" bind:value={code} />
         <button type="submit" class="btn filled big" disabled={busy}>{t('signin.verify')}</button>
       </form>
     {/if}
@@ -133,14 +153,14 @@
 {:else}
   <form class="step" onsubmit={submitRecovery}>
     <div>
-      <h1>{t('signin.recovery.title')}</h1>
+      <h1 tabindex="-1" bind:this={heading}>{t('signin.recovery.title')}</h1>
       <p class="muted">{t('signin.recovery.hint')}</p>
     </div>
     {#if error}<Banner kind="error" message={error} />{/if}
     {#if !ticket}
-      <TextField label={t('signin.username')} autocomplete="username" bind:value={username} focusOnMount />
+      <TextField label={t('signin.username')} autocomplete="username" bind:value={username} />
     {/if}
-    <TextField label={t('signin.recovery.code')} autocomplete="off" bind:value={code} focusOnMount={!!ticket} />
+    <TextField label={t('signin.recovery.code')} autocomplete="off" bind:value={code} />
     <button type="submit" class="btn filled big" disabled={busy}>{t('signin.verify')}</button>
     <div class="links">
       <button type="button" class="btn text" onclick={() => go(ticket ? 'second' : 'choose')}>{t('signin.back')}</button>

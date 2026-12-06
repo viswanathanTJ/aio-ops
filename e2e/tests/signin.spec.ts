@@ -10,7 +10,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await expect(page.getByRole('button', { name: en['signin.passkey'] })).toBeVisible();
     await expect(page.getByRole('button', { name: en['signin.recovery.link'] })).toBeVisible();
     await page.getByRole('button', { name: en['signin.password.link'] }).click();
-    await expect(page.getByLabel(en['signin.username'])).toBeFocused();
+    await expect(page.getByRole('heading', { name: en['signin.title'] })).toBeFocused();
     await page.waitForLoadState('networkidle');
     const { violations } = await new AxeBuilder({ page }).analyze();
     const blocking = violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');

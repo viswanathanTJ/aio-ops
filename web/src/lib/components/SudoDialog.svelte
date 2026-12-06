@@ -24,7 +24,14 @@
 
   const titleId = $props.id();
 
-  onMount(() => registerSudoHandler(open));
+  onMount(() => {
+    const unregister = registerSudoHandler(open);
+    return () => {
+      unregister();
+      settle?.reject(new Error(t('sudo.cancelled')));
+      settle = null;
+    };
+  });
 
   function open(): Promise<void> {
     return new Promise<void>((resolve, reject) => {
@@ -48,7 +55,7 @@
       else if (start.method === 'password_totp') phase = 'password';
       else fail(t('error.internal'));
     } catch (e) {
-      fail(e instanceof ApiFailure ? errorText(e, 'signin') : t('error.internal'));
+      fail(e instanceof ApiFailure ? errorText(e) : t('error.network'));
     }
   }
 
@@ -67,7 +74,7 @@
       settle?.resolve();
       settle = null;
     } catch (e) {
-      error = e instanceof ApiFailure ? errorText(e, 'signin') : t('error.passkeyFailed');
+      error = e instanceof ApiFailure ? errorText(e, 'signin') : t('error.network');
     } finally {
       busy = false;
     }

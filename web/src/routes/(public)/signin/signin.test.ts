@@ -126,4 +126,17 @@ describe('sign-in page', () => {
     await fireEvent.click(screen.getByRole('button', { name: en['signin.passkey'] }));
     expect(await screen.findByRole('alert')).toHaveTextContent(en['error.forbidden']);
   });
+
+  it('shows the network copy when a password submit cannot reach the server', async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    render(Page);
+    await submitPassword();
+    expect(await screen.findByRole('alert')).toHaveTextContent(en['error.network']);
+  });
+
+  it('moves focus to the new step heading', async () => {
+    render(Page);
+    await fireEvent.click(screen.getByRole('button', { name: en['signin.password.link'] }));
+    await waitFor(() => expect(screen.getByRole('heading', { name: en['signin.title'] })).toHaveFocus());
+  });
 });

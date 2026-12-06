@@ -87,4 +87,19 @@ describe('SudoDialog', () => {
     await fireEvent.click(screen.getByRole('button', { name: en['sudo.confirm'] }));
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(en['error.mismatch']));
   });
+
+  it('rejects a pending request when the dialog unmounts', async () => {
+    fetchMock.mockReturnValue(new Promise(() => {}));
+    const { unmount } = render(SudoDialog);
+    const pending = requestSudo().catch((e: unknown) => e);
+    unmount();
+    expect(await pending).toBeInstanceOf(Error);
+  });
+
+  it('shows the plain session copy, not the mismatch copy, when start returns 401', async () => {
+    fetchMock.mockResolvedValueOnce(json(401, { error: 'unauthorized', message: 'x' }));
+    render(SudoDialog);
+    void requestSudo().catch(() => {});
+    expect(await screen.findByRole('alert')).toHaveTextContent(en['error.unauthorized']);
+  });
 });
