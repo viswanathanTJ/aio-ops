@@ -1,8 +1,12 @@
 <script lang="ts">
+  import { goto } from '$app/navigation';
+  import { resolve } from '$app/paths';
+  import { api } from '#lib/api/client.ts';
+  import { clearSession, session } from '#lib/auth/session.svelte.ts';
   import type { AgentStatus } from '#lib/api/client.ts';
   import { t } from '#lib/i18n/en.ts';
   import { initTheme, setTheme, type Theme } from '#lib/theme.ts';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import Icon from './Icon.svelte';
 
   let { title, agentStatus }: { title: string; agentStatus: AgentStatus | null } = $props();
@@ -15,7 +19,44 @@
     theme = theme === 'dark' ? 'light' : 'dark';
     setTheme(theme);
   }
+
+  let menuOpen = $state(false);
+  let menu = $state<HTMLElement>();
+  let trigger = $state<HTMLButtonElement>();
+  const listId = $props.id();
+
+  async function toggleMenu() {
+    menuOpen = !menuOpen;
+    if (menuOpen) {
+      await tick();
+      menu?.querySelector<HTMLElement>('li a, li button')?.focus();
+    }
+  }
+
+  function escape(event: KeyboardEvent) {
+    if (event.key === 'Escape' && menuOpen) {
+      menuOpen = false;
+      trigger?.focus();
+    }
+  }
+
+  async function signOut() {
+    menuOpen = false;
+    try {
+      await api('POST', '/api/auth/logout');
+    } catch {
+      // Already signed out, or the server is away: either way this tab leaves the app.
+    }
+    clearSession();
+    await goto(resolve('/(public)/signin'));
+  }
+
+  function outside(event: MouseEvent) {
+    if (menuOpen && menu && !menu.contains(event.target as Node)) menuOpen = false;
+  }
 </script>
+
+<svelte:window onclick={outside} onkeydown={escape} />
 
 <header class="topbar">
   <h1>{title}</h1>
@@ -38,6 +79,30 @@
       <Icon name="dark_mode" />
     {/if}
   </button>
+  <div class="profile" bind:this={menu}>
+    <button
+      type="button"
+      class="icon-btn"
+      bind:this={trigger}
+      aria-label={t('topbar.profile')}
+      aria-expanded={menuOpen}
+      aria-controls={listId}
+      onclick={toggleMenu}
+    >
+      <Icon name="account_circle" />
+    </button>
+    {#if menuOpen}
+      <div class="menu">
+        <p class="who">{session.value?.user.display_name ?? ''}</p>
+        <ul id={listId}>
+          <li>
+            <a href={resolve('/(app)/account')} onclick={() => (menuOpen = false)}>{t('topbar.myAccount')}</a>
+          </li>
+          <li><button type="button" onclick={signOut}>{t('topbar.signOut')}</button></li>
+        </ul>
+      </div>
+    {/if}
+  </div>
 </header>
 
 <style>
@@ -59,5 +124,47 @@
   }
   .grow {
     flex: 1;
+  }
+  .profile {
+    position: relative;
+  }
+  .menu {
+    position: absolute;
+    right: 0;
+    top: 44px;
+    min-width: 200px;
+    display: flex;
+    flex-direction: column;
+    padding: 8px 0;
+    border-radius: var(--r-m);
+    background: var(--surface-c-high);
+    box-shadow: var(--shadow);
+  }
+  .menu .who {
+    margin: 0;
+    padding: 8px 16px;
+    font-size: var(--fs-label);
+    color: var(--on-surface-variant);
+  }
+  .menu ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .menu a,
+  .menu button {
+    display: block;
+    width: 100%;
+    padding: 12px 16px;
+    text-align: left;
+    background: none;
+    border: 0;
+    color: var(--on-surface);
+    font: inherit;
+    cursor: pointer;
+  }
+  .menu a:hover,
+  .menu button:hover {
+    background: var(--surface-c-highest);
   }
 </style>

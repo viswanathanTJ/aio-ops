@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO auth_challenges (id, kind, user_id, state, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "de094df549f7916eb6130753ae7dbb5aa29d1468dcc6c2ee1a31867d0e1cbd0d"
+}

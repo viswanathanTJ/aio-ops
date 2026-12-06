@@ -1,16 +1,22 @@
 <script lang="ts">
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
+  import { session } from '#lib/auth/session.svelte.ts';
   import { t, type MessageKey } from '#lib/i18n/en.ts';
   import Icon from './Icon.svelte';
 
   // Items for later modules are added here when their routes exist; none are shown disabled.
-  const items: { href: '/'; label: MessageKey; icon: string }[] = [
-    { href: '/', label: 'nav.dashboard', icon: 'dashboard' }
+  type Item = { href: '/(app)' | '/(app)/security'; label: MessageKey; icon: string; ownerOnly?: boolean };
+  const all: Item[] = [
+    { href: '/(app)', label: 'nav.dashboard', icon: 'dashboard' },
+    { href: '/(app)/security', label: 'nav.security', icon: 'shield_lock', ownerOnly: true }
   ];
+  const items = $derived(all.filter((i) => !i.ownerOnly || session.value?.user.role === 'owner'));
 
-  const isActive = (href: string) =>
-    href === '/' ? page.url.pathname === '/' : page.url.pathname.startsWith(href);
+  const isActive = (href: Item['href']) => {
+    const path = resolve(href);
+    return path === '/' ? page.url.pathname === '/' : page.url.pathname.startsWith(path);
+  };
 </script>
 
 <nav class="rail" aria-label={t('nav.label')}>

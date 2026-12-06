@@ -134,3 +134,25 @@ async fn non_get_is_405_with_allow_header() {
     assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(res.headers()[header::ALLOW], "GET, HEAD");
 }
+
+#[tokio::test]
+async fn bare_app_path_is_404() {
+    for uri in ["/_app", "/_app/", "/_app/nope.js"] {
+        let (status, _, body) = get(uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        assert!(!body.contains("<title>"), "{uri}");
+    }
+    // A sibling prefix is an ordinary client-side route.
+    assert_eq!(get("/_apps").await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn index_response_carries_the_status() {
+    for status in [StatusCode::OK, StatusCode::NOT_FOUND] {
+        let res = aio_ops_web_embed::index_response(status);
+        assert_eq!(res.status(), status);
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-cache");
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        assert!(String::from_utf8_lossy(&body).contains("<title>AIO Ops"));
+    }
+}

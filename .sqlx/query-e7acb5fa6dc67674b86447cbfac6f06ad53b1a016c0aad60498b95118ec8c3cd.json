@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO enrolment_links (id, token_hash, user_id, purpose, created_by, created_at, expires_at) VALUES (?, ?, ?, 'reset_passkeys', ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "e7acb5fa6dc67674b86447cbfac6f06ad53b1a016c0aad60498b95118ec8c3cd"
+}

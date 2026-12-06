@@ -9,7 +9,11 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 mod agent_cmd;
+mod allowlist_cmd;
+pub mod db_cmd;
 mod server_cmd;
+mod setup_cmd;
+mod user_cmd;
 
 /// Crate version, shared by the whole workspace.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -38,6 +42,30 @@ pub enum Command {
         #[arg(long)]
         config: Option<PathBuf>,
     },
+    /// Print a fresh first-run setup link.
+    ///
+    /// The link works for 30 minutes and replaces any earlier link, which
+    /// stops working. Run it on the server, with sudo, while setup is open;
+    /// once setup is complete it refuses.
+    SetupToken {
+        /// Path to the config file.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Edit the IP allowlist (break-glass).
+    ///
+    /// Break-glass: run as root over SSH. Works while the server runs.
+    Allowlist {
+        #[command(subcommand)]
+        command: allowlist_cmd::AllowlistCmd,
+    },
+    /// List users and recover accounts (break-glass).
+    ///
+    /// Break-glass: run as root over SSH. Works while the server runs.
+    User {
+        #[command(subcommand)]
+        command: user_cmd::UserCmd,
+    },
     /// Print the OpenAPI document.
     #[command(hide = true)]
     Openapi,
@@ -65,6 +93,18 @@ pub fn run(cli: Cli) -> ExitCode {
             println!("{}", aio_ops_server::openapi_json());
             ExitCode::SUCCESS
         }
+        Command::SetupToken { config } => setup_cmd::run_setup_token(config),
+        Command::Allowlist { command } => allowlist_cmd::run(command),
+        Command::User { command } => user_cmd::run(command),
         Command::Server { config } => server_cmd::run_server(config),
     }
+}
+
+/// Unix seconds as an RFC 3339 UTC string, for command output.
+pub(crate) fn rfc3339(unix: i64) -> anyhow::Result<String> {
+    use anyhow::Context;
+    time::OffsetDateTime::from_unix_timestamp(unix)
+        .context("timestamp out of range")?
+        .format(&time::format_description::well_known::Rfc3339)
+        .context("cannot format timestamp")
 }

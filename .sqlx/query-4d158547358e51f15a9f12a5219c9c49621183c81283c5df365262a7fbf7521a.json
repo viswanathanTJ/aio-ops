@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE setup_state SET completed_at = ? WHERE id = 1 AND completed_at IS NULL AND owner_user_id IS NOT NULL AND recovery_ack_at IS NOT NULL AND kit_downloaded_at IS NOT NULL AND allowlist_decision IS NOT NULL AND EXISTS (SELECT 1 FROM passkeys WHERE user_id = setup_state.owner_user_id)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "4d158547358e51f15a9f12a5219c9c49621183c81283c5df365262a7fbf7521a"
+}

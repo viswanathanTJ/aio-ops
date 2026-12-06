@@ -1,0 +1,10 @@
+# GitGuardian / ggshield configuration.
+# Test fixtures hold deliberately fake credentials (RFC 6238 test vectors,
+# throwaway passphrases for in-memory test accounts). Real secrets never live
+# in the repository.
+version: 2
+secret:
+  ignored_paths:
+    - "crates/*/tests/**"
+    - "web/e2e/**"
+    - "e2e/**"

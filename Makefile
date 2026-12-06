@@ -21,7 +21,7 @@ build: web
 	AIO_OPS_REQUIRE_UI=1 cargo build --release --locked
 
 e2e: web
-	AIO_OPS_REQUIRE_UI=1 cargo build --locked -p aio-ops
+	AIO_OPS_REQUIRE_UI=1 cargo build --locked -p aio-ops --features e2e-test-hooks
 	npm --prefix e2e ci
 	npm --prefix e2e run install:browser
 	npm --prefix e2e test
@@ -36,7 +36,7 @@ agent-test:
 	cp $(CARGO_TARGET_DIR)/x86_64-unknown-linux-musl/release/aio-ops $(AGENT_CTX)/aio-ops
 	mkdir -p $(AGENT_CTX)/deploy/test
 	cp -r deploy/systemd deploy/config.example.toml deploy/install.sh $(AGENT_CTX)/deploy/
-	cp deploy/test/*.sh $(AGENT_CTX)/deploy/test/
+	cp deploy/test/*.sh deploy/test/fake-agent.py $(AGENT_CTX)/deploy/test/
 	docker build -f deploy/test/Dockerfile -t aio-ops-agent-test $(AGENT_CTX)
 	docker run --rm aio-ops-agent-test bash deploy/test/agent-root.sh
 	docker run --rm aio-ops-agent-test bash deploy/test/install-test.sh

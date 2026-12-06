@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use aio_ops_core::Config;
 
-fn load_config(path: Option<&Path>) -> Result<Config, ExitCode> {
+pub(crate) fn load_config(path: Option<&Path>) -> Result<Config, ExitCode> {
     let env: Vec<(String, String)> = std::env::vars().collect();
     Config::load(path, &env).map_err(|e| {
         eprintln!("{e}");

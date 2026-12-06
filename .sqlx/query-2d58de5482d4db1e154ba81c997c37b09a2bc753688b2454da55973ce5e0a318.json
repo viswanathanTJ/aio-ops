@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT completed_at IS NOT NULL AS \"done!: bool\" FROM setup_state WHERE id = 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "done!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2d58de5482d4db1e154ba81c997c37b09a2bc753688b2454da55973ce5e0a318"
+}

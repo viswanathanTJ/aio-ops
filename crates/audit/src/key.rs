@@ -5,11 +5,13 @@ use std::{
     io::{self, Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use hmac::{Hmac, KeyInit, Mac};
 use secrecy::{ExposeSecret, SecretBox};
 use sha2::Sha256;
+use zeroize::Zeroizing;
 
 const KEY_LEN: usize = 32;
 
@@ -54,6 +56,7 @@ impl LocalKey {
             Err(KeyError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {}
             other => return other,
         }
+        Self::sweep_stray_temps(path);
         let mut bytes = Box::new([0u8; KEY_LEN]);
         getrandom::fill(bytes.as_mut_slice()).map_err(|e| KeyError::Random(e.to_string()))?;
         match Self::create_atomically(path, bytes.as_slice()) {
@@ -64,6 +67,42 @@ impl LocalKey {
                 path: path.to_path_buf(),
                 source,
             }),
+        }
+    }
+
+    /// Removes `.<name>.<pid>.tmp` files a crashed earlier creation left beside
+    /// `path`. A file is stale when its PID is not alive or it is older than
+    /// 60 s; a concurrent starter's fresh temp file is left alone. Best effort.
+    fn sweep_stray_temps(path: &Path) {
+        let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
+        let dir = dir.unwrap_or(Path::new("."));
+        let prefix = format!(
+            ".{}.",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        );
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Some(pid) = name
+                .strip_prefix(&prefix)
+                .and_then(|r| r.strip_suffix(".tmp"))
+                .and_then(|p| p.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let alive = Path::new(&format!("/proc/{pid}")).exists();
+            let old = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > Duration::from_secs(60));
+            if !alive || old {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
     }
 
@@ -124,6 +163,14 @@ impl LocalKey {
             mac.update(p);
         }
         mac.finalize().into_bytes().into()
+    }
+}
+
+impl LocalKey {
+    /// A 32-byte subkey for `label`, so one purpose's key never doubles as another's.
+    #[must_use]
+    pub fn derive(&self, label: &str) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(self.hmac(&[b"aio-ops/derive/v1/", label.as_bytes()]))
     }
 }
 
@@ -190,5 +237,47 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let key = LocalKey::load_or_create(&dir.path().join("k")).unwrap();
         assert_eq!(format!("{key:?}"), "LocalKey(<redacted>)");
+    }
+
+    #[test]
+    fn derive_matches_fixed_vector() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("local.key");
+        let bytes: Vec<u8> = (0u8..=0x1f).collect();
+        fs::write(&path, &bytes).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let key = LocalKey::load_or_create(&path).unwrap();
+
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&bytes).unwrap();
+        mac.update(b"aio-ops/derive/v1/totp-seal/v1");
+        let expected = hex::encode(mac.finalize().into_bytes());
+        assert_eq!(hex::encode(*key.derive("totp-seal/v1")), expected);
+        assert_ne!(*key.derive("a"), *key.derive("b"));
+    }
+
+    #[test]
+    fn stray_tmp_is_swept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("local.key");
+        let stray = dir.path().join(".local.key.99999.tmp");
+        let other = dir.path().join(".other.key.99999.tmp");
+        fs::write(&stray, b"partial").unwrap();
+        fs::write(&other, b"unrelated").unwrap();
+        LocalKey::load_or_create(&path).unwrap();
+        assert!(path.exists());
+        assert!(!stray.exists());
+        assert!(other.exists(), "only this key's temp files are swept");
+    }
+
+    #[test]
+    fn live_fresh_tmp_survives_sweep() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("local.key");
+        let mine = dir
+            .path()
+            .join(format!(".local.key.{}.tmp", std::process::id()));
+        fs::write(&mine, b"in flight").unwrap();
+        LocalKey::sweep_stray_temps(&path);
+        assert!(mine.exists());
     }
 }

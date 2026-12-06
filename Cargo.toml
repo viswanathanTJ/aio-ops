@@ -12,6 +12,14 @@ repository = "https://github.com/viswanathanTJ/aio-ops"
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
+# Argon2 at the spec parameters is far too slow unoptimised, and tests never
+# weaken the parameters.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 [profile.release]
 lto = "fat"
 codegen-units = 1

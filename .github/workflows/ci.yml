@@ -29,7 +29,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked -p aio-ops --features e2e-test-hooks --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      - run: cargo test --locked -p aio-ops-server --features e2e-test-hooks
       - run: scripts/check-agent-deps.sh
       - name: Cache sqlx-cli
         id: sqlx-cli

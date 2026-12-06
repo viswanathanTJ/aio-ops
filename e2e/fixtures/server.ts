@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { runArmedChecks } from './helpers.ts';
 import { startAgent, type AgentHandle } from './agent.ts';
+import type { Owner } from './owner.ts';
 import { spawnManaged, type Managed } from './process.ts';
 
 export interface Server {
@@ -14,6 +15,21 @@ export interface Server {
   /** Everything the server has written to stdout so far. */
   stdout: () => string;
   stop(): Promise<void>;
+  /**
+   * The setup link the server printed at its first start (the last one, if it printed several).
+   * Throws if none was printed, for example once setup has completed before a restart.
+   */
+  setupUrl(): string;
+  /**
+   * Runs `aio-ops <args>` with this server's environment (same data dir and public URL).
+   * Under the test-hook build the CLI honours the persisted clock offset (P20), so a CLI
+   * command and the running server agree on "now" after `clock.advance`.
+   */
+  cli(args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }>;
+  /** The server's test clock (`/__test/clock`, test-hook builds only). */
+  clock: { now(): Promise<number>; advance(seconds: number): Promise<number> };
+  /** The owner `ensureOwner` created on this file's server (see owner.ts): the `FileEnv.owner` memo. */
+  owner?: Owner;
 }
 
 export interface Agent {
@@ -26,6 +42,16 @@ interface FileEnv {
   server: Server;
   agent: Agent;
   teardown(): Promise<void>;
+}
+
+const ANSI = /\x1b\[[0-9;]*m/g;
+
+/** The newest setup link in the server's output, with colour codes removed. */
+function findSetupUrl(out: string): string {
+  const matches = [...out.replace(ANSI, '').matchAll(/Setup link \(valid 30 minutes\): (\S+)/g)];
+  const last = matches.at(-1);
+  if (!last) throw new Error(`no setup link in the server output:\n${out}`);
+  return last[1];
 }
 
 async function freePort(): Promise<number> {
@@ -56,7 +82,7 @@ async function waitForHealth(url: string, proc: Managed): Promise<void> {
   throw new Error(`aio-ops server not healthy within 15 s:\n${proc.stdout()}\n${proc.stderr()}`);
 }
 
-async function startFileEnv(): Promise<FileEnv> {
+async function startFileEnv(extraEnv: Record<string, string> = {}): Promise<FileEnv> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aio-e2e-'));
   const dataDir = path.join(root, 'data');
   await fs.mkdir(dataDir);
@@ -70,7 +96,8 @@ async function startFileEnv(): Promise<FileEnv> {
     AIO_OPS_TRUSTED_PROXIES: '127.0.0.1/32',
     // Deliberately a user that does not exist: the agent then allows the current uid and skips
     // chown-ing the socket to root:<group>, which a non-root test run is not permitted to do.
-    AIO_OPS_SERVER_USER: 'aio-ops-e2e-nonexistent'
+    AIO_OPS_SERVER_USER: 'aio-ops-e2e-nonexistent',
+    ...extraEnv
   };
 
   const proc = spawnManaged(['server'], env);
@@ -92,8 +119,34 @@ async function startFileEnv(): Promise<FileEnv> {
     await teardown();
     throw e;
   }
+  const clockCall = async (init?: RequestInit): Promise<number> => {
+    const res = await fetch(`${url}/__test/clock`, init);
+    if (!res.ok) throw new Error(`/__test/clock answered ${res.status}: build with the e2e-test-hooks feature`);
+    return ((await res.json()) as { now: number }).now;
+  };
+  const server: Server = {
+    url,
+    dataDir,
+    stdout: proc.stdout,
+    stop: proc.stop,
+    setupUrl: () => findSetupUrl(proc.stdout()),
+    async cli(args) {
+      const run = spawnManaged(args, env);
+      const code = await run.exited;
+      return { code, stdout: run.stdout().replace(ANSI, ''), stderr: run.stderr().replace(ANSI, '') };
+    },
+    clock: {
+      now: () => clockCall(),
+      advance: (seconds) =>
+        clockCall({
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ advance_s: seconds })
+        })
+    }
+  };
   return {
-    server: { url, dataDir, stdout: proc.stdout, stop: proc.stop },
+    server,
     agent: {
       async start() {
         if (agent) return;
@@ -114,38 +167,67 @@ async function startFileEnv(): Promise<FileEnv> {
  * previous file is torn down as soon as a test from another file asks for its own.
  */
 interface Registry {
-  forFile(info: TestInfo): Promise<FileEnv>;
+  /**
+   * The file's shared environment, created with `serverEnv` by the first test that asks (later
+   * tests of the file share it, whatever their `serverEnv`). With `isolated` the test gets an
+   * environment of its own, torn down by `release` when the test ends.
+   */
+  forFile(info: TestInfo, serverEnv: Record<string, string>, isolated: boolean): Promise<FileEnv>;
+  release(info: TestInfo): Promise<void>;
 }
 
 export const test = base.extend<
-  { server: Server; agent: Agent; baseURL: string; thirdPartyGuard: void },
+  {
+    server: Server;
+    agent: Agent;
+    baseURL: string;
+    thirdPartyGuard: void;
+    /** Extra `AIO_OPS_*` variables for this file's server (first test of the file wins). */
+    serverEnv: Record<string, string>;
+    /** A fresh server for this test alone: for tests that complete setup or otherwise spend state. */
+    isolated: boolean;
+  },
   { registry: Registry }
 >({
+  serverEnv: [{}, { option: true }],
+  isolated: [false, { option: true }],
   registry: [
     async ({}, use) => {
       const envs = new Map<string, FileEnv>();
+      const alone = new Map<string, FileEnv>();
       await use({
-        async forFile(info) {
+        async forFile(info, serverEnv, isolated) {
+          if (isolated) {
+            const own = alone.get(info.testId) ?? (await startFileEnv(serverEnv));
+            alone.set(info.testId, own);
+            return own;
+          }
           const existing = envs.get(info.file);
           if (existing) return existing;
           for (const [file, old] of envs) {
             envs.delete(file);
             await old.teardown();
           }
-          const created = await startFileEnv();
+          const created = await startFileEnv(serverEnv);
           envs.set(info.file, created);
           return created;
+        },
+        async release(info) {
+          const own = alone.get(info.testId);
+          alone.delete(info.testId);
+          await own?.teardown();
         }
       });
-      await Promise.allSettled([...envs.values()].map((env) => env.teardown()));
+      await Promise.allSettled([...envs.values(), ...alone.values()].map((env) => env.teardown()));
     },
     { scope: 'worker' }
   ],
-  server: async ({ registry }, use, info) => {
-    await use((await registry.forFile(info)).server);
+  server: async ({ registry, serverEnv, isolated }, use, info) => {
+    await use((await registry.forFile(info, serverEnv, isolated)).server);
+    if (isolated) await registry.release(info);
   },
-  agent: async ({ registry }, use, info) => {
-    await use((await registry.forFile(info)).agent);
+  agent: async ({ registry, serverEnv, isolated }, use, info) => {
+    await use((await registry.forFile(info, serverEnv, isolated)).agent);
   },
   baseURL: async ({ server }, use) => {
     await use(server.url);

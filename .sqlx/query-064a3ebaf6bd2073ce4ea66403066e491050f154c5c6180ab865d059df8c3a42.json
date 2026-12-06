@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) AS \"n!: i64\" FROM setup_tokens t, setup_state s\n           WHERE t.token_hash = ? AND t.used_at IS NULL AND t.expires_at > ?\n             AND s.id = 1 AND s.completed_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "064a3ebaf6bd2073ce4ea66403066e491050f154c5c6180ab865d059df8c3a42"
+}

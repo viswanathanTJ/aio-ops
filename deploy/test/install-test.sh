@@ -101,6 +101,7 @@ mkdir "$W/fakebin"
 cat >"$W/fakebin/systemctl" <<'FAKE'
 #!/bin/sh
 echo "$*" >>"$SYSTEMCTL_LOG"
+case "$*" in *is-active*) exit "${IS_ACTIVE_RC:-3}" ;; esac
 FAKE
 chmod +x "$W/fakebin/systemctl"
 export SYSTEMCTL_LOG="$W/systemctl.log"
@@ -111,6 +112,17 @@ if grep -Eq 'start|restart|enable' "$SYSTEMCTL_LOG"; then fail "placeholder url:
 grep -q 'edit /etc/aio-ops/config.toml\|Edit /etc/aio-ops/config.toml' "$W/ph.out" || fail "placeholder url: message says to edit config"
 grep -q 'systemctl enable --now aio-ops-agent.service aio-ops-server.service' "$W/ph.out" || fail "placeholder url: message says how to start"
 ok "placeholder public_url: services not started, next step printed"
+
+# Upgrade of a running install with the placeholder url: units are restarted.
+: >"$SYSTEMCTL_LOG"
+IS_ACTIVE_RC=0 PATH="$W/fakebin:$PATH" bash "$D/install.sh" --from-file "$W/rel/$T" >"$W/up.out" 2>&1 || { cat "$W/up.out" >&2; fail "upgrade with placeholder url succeeds"; }
+grep -q 'restart aio-ops-agent.service aio-ops-server.service' "$SYSTEMCTL_LOG" || fail "upgrade_with_placeholder_restarts_active_units ($(cat "$SYSTEMCTL_LOG"))"
+grep -q 'ops.example.com' "$W/up.out" || fail "upgrade with placeholder still warns"
+# Inactive units: no restart, no enable --now.
+: >"$SYSTEMCTL_LOG"
+IS_ACTIVE_RC=3 PATH="$W/fakebin:$PATH" bash "$D/install.sh" --from-file "$W/rel/$T" >"$W/inactive.out" 2>&1 || fail "inactive placeholder install succeeds"
+if grep -Eq 'restart|enable --now' "$SYSTEMCTL_LOG"; then fail "inactive units are not started ($(cat "$SYSTEMCTL_LOG"))"; fi
+ok "upgrade_with_placeholder_restarts_active_units"
 
 # A real public_url starts them.
 sed -i 's|^public_url = .*|public_url = "https://panel.example.net"|' /etc/aio-ops/config.toml

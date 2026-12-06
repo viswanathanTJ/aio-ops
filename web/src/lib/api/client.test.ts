@@ -1,0 +1,149 @@
+import { goto } from '$app/navigation';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { en } from '#lib/i18n/en.ts';
+import { clearSession, registerSudoHandler, session, setCsrf } from '#lib/auth/session.svelte.ts';
+import { api, ApiFailure } from './client';
+import { errorText } from './errors';
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+}
+
+const fetchMock = vi.fn<typeof fetch>();
+
+function headersOf(call: number): Headers {
+  return new Headers(fetchMock.mock.calls[call][1]?.headers);
+}
+
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+
+describe('api client', () => {
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+    clearSession();
+    setCsrf('tok-1');
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('adds csrf header on POST only', async () => {
+    fetchMock.mockImplementation(async () => json(200, { ok: true }));
+    await api('GET', '/api/me');
+    await api('POST', '/api/auth/logout', { a: 1 });
+    expect(headersOf(0).get('x-csrf-token')).toBeNull();
+    expect(headersOf(1).get('x-csrf-token')).toBe('tok-1');
+    expect(headersOf(1).get('content-type')).toBe('application/json');
+    expect(fetchMock.mock.calls[1][1]?.body).toBe('{"a":1}');
+  });
+
+  it('resolves undefined on 204', async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+    await expect(api('POST', '/api/auth/logout')).resolves.toBeUndefined();
+  });
+
+  it('sudo_required triggers requestSudo then retries once', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(403, { error: 'sudo_required', message: 'Confirm it is you.' }))
+      .mockResolvedValueOnce(json(200, { done: true }));
+    const unregister = registerSudoHandler(async () => setCsrf('tok-2'));
+    await expect(api('POST', '/api/me/password', {})).resolves.toEqual({ done: true });
+    unregister();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(headersOf(0).get('x-csrf-token')).toBe('tok-1');
+    expect(headersOf(1).get('x-csrf-token')).toBe('tok-2');
+  });
+
+  it('does not retry a second sudo_required, nor when noSudoRetry is set', async () => {
+    fetchMock.mockImplementation(async () => json(403, { error: 'sudo_required', message: 'x' }));
+    const handler = vi.fn(async () => {});
+    const unregister = registerSudoHandler(handler);
+    await expect(api('POST', '/p')).rejects.toMatchObject({ code: 'sudo_required' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(handler).toHaveBeenCalledTimes(1);
+    fetchMock.mockClear();
+    await expect(api('POST', '/p', undefined, { noSudoRetry: true })).rejects.toMatchObject({ status: 403 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    unregister();
+  });
+
+  it('surfaces the original failure when the sudo dialog is cancelled or missing', async () => {
+    fetchMock.mockImplementation(async () => json(403, { error: 'sudo_required', message: 'x' }));
+    await expect(api('POST', '/p')).rejects.toMatchObject({ code: 'sudo_required' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('parses error body into ApiFailure', async () => {
+    fetchMock.mockResolvedValue(json(429, { error: 'locked', message: 'Try later.' }));
+    const err = await api('POST', '/api/auth/password', {}).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiFailure);
+    expect(err).toMatchObject({ status: 429, code: 'locked', serverMessage: 'Try later.' });
+  });
+
+  it('copes with a non-JSON error body', async () => {
+    fetchMock.mockResolvedValue(new Response('<html>bad gateway</html>', { status: 502 }));
+    const err = (await api('GET', '/api/me').catch((e: unknown) => e)) as ApiFailure;
+    expect(err).toBeInstanceOf(ApiFailure);
+    expect(err.status).toBe(502);
+    expect(err.code).toBe('unknown');
+  });
+});
+
+describe('session loss', () => {
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.mocked(goto).mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+    session.csrf = 'csrf';
+  });
+
+  it('a 401 on an authenticated call clears the session and goes to sign-in', async () => {
+    fetchMock.mockResolvedValue(json(401, { error: 'unauthorized', message: 'Sign in to continue.' }));
+    await expect(api('GET', '/api/me/sessions')).rejects.toMatchObject({ status: 401 });
+    expect(session.csrf).toBeNull();
+    expect(goto).toHaveBeenCalledWith('/signin');
+  });
+
+  it('a 401 on sign-in, setup, enrolment or credential confirmation is just a failure', async () => {
+    fetchMock.mockResolvedValue(json(401, { error: 'unauthorized', message: "That didn't match." }));
+    for (const path of ['/api/auth/password', '/api/auth/sudo/finish', '/api/setup/state', '/api/enrol/info', '/api/session', '/api/me/totp/confirm', '/api/me/passkeys/finish', '/api/me/password']) {
+      await expect(api('POST', path)).rejects.toMatchObject({ status: 401 });
+    }
+    expect(goto).not.toHaveBeenCalled();
+    expect(session.csrf).toBe('csrf');
+  });
+});
+
+describe('errorText', () => {
+  const f = (code: string, serverMessage = 'server words') => new ApiFailure(400, code, serverMessage);
+
+  it('maps codes to en.ts and falls back for validation', () => {
+    expect(errorText(f('unauthorized'), 'signin')).toBe(en['error.mismatch']);
+    expect(errorText(f('unauthorized'))).toBe(en['error.unauthorized']);
+    expect(errorText(f('locked'))).toBe(en['error.locked']);
+    expect(errorText(f('rate_limited'))).toBe(en['error.rateLimited']);
+    expect(errorText(f('ip_blocked'))).toBe(en['error.ipBlocked']);
+    expect(errorText(f('sudo_required'))).toBe(en['error.sudoRequired']);
+    expect(errorText(f('forbidden'))).toBe(en['error.forbidden']);
+    expect(errorText(f('internal'))).toBe(en['error.internal']);
+    expect(errorText(f('validation'))).toBe('server words');
+    expect(errorText(f('conflict'))).toBe('server words');
+    expect(errorText(f('validation', ''))).toBe(en['error.internal']);
+    expect(errorText(f('something_new'))).toBe(en['error.internal']);
+  });
+});
+
+describe('session csrf', () => {
+  it('starts empty after clearSession', () => {
+    clearSession();
+    expect(session.csrf).toBeNull();
+    expect(session.value).toBeNull();
+  });
+});
+
+describe('fixed copy', () => {
+  it('matches the spec wording verbatim', () => {
+    expect(en['error.locked']).toBe('Too many attempts. Try again in 15 minutes.');
+    expect(en['error.ipBlocked']).toBe("Access from this network isn't allowed.");
+    expect(en['error.mismatch']).toBe("That didn't match. Try again.");
+  });
+});

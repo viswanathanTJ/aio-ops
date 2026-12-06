@@ -4,6 +4,7 @@ use axum::extract::State;
 use serde::Serialize;
 use utoipa::ToSchema;
 
+use crate::extract::AuthSession;
 use crate::{ApiError, AppState, ErrorBody};
 
 /// Facts about the host, reported by the agent.
@@ -42,11 +43,13 @@ impl From<HostInfo> for HostInfoResponse {
     path = "/api/host",
     responses(
         (status = 200, description = "Host information", body = HostInfoResponse),
+        (status = 401, description = "Not signed in", body = ErrorBody),
         (status = 503, description = "The agent is not available", body = ErrorBody),
     )
 )]
 pub(crate) async fn host(
     State(state): State<AppState>,
+    _auth: AuthSession,
 ) -> Result<Json<HostInfoResponse>, ApiError> {
     match state.agent.call(Op::HostInfo).await? {
         OpResult::HostInfo(h) => Ok(Json(h.into())),

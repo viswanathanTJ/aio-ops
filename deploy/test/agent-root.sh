@@ -21,7 +21,8 @@ ok "users aio-ops and intruder (member of group aio-ops) exist"
 mkdir -p /run/aio-ops
 "$AIO" agent >/tmp/agent.log 2>&1 &
 AGENT_PID=$!
-trap 'kill "$AGENT_PID" 2>/dev/null || true' EXIT
+FAKE_PID=
+trap 'kill "$AGENT_PID" $FAKE_PID 2>/dev/null || true; pkill -u aio-ops -f "aio-ops server" 2>/dev/null || true' EXIT
 
 i=0
 while [ ! -S "$SOCK" ]; do
@@ -45,3 +46,66 @@ ok "intruder is rejected despite group membership (agent logged the drop)"
 
 "$AIO" agent-call ping >/dev/null || fail "root can ping"
 ok "root can ping"
+
+# --- The web server as the aio-ops user, and the break-glass CLI as root. ---
+
+DATA=/var/lib/aio-ops
+install -d -o aio-ops -g aio-ops -m 700 "$DATA"
+
+# Polls /api/health until its body contains $1, for at most 10 s.
+health_has() {
+	i=0
+	while ! curl -fsS http://localhost:8484/api/health 2>/dev/null | grep -q "$1"; do
+		i=$((i + 1))
+		[ "$i" -le 100 ] || return 1
+		sleep 0.1
+	done
+}
+
+su -s /bin/sh aio-ops -c "AIO_OPS_DATA_DIR=$DATA exec $AIO server" >/tmp/server.log 2>&1 &
+health_has '"agent":"up"' || { cat /tmp/server.log >&2; fail "server reports the real agent up"; }
+ok "server (as aio-ops) reports agent up"
+
+# A second agent speaking another protocol version: the server must say so.
+kill "$AGENT_PID"
+wait "$AGENT_PID" 2>/dev/null || true
+rm -f "$SOCK"
+python3 /opt/aio-ops-test/deploy/test/fake-agent.py "$SOCK" &
+FAKE_PID=$!
+health_has '"agent":"mismatch"' || { cat /tmp/server.log >&2; fail "server reports agent protocol mismatch"; }
+ok "server reports agent mismatch for a fake agent speaking protocol 99"
+
+kill "$FAKE_PID"
+wait "$FAKE_PID" 2>/dev/null || true
+FAKE_PID=
+pkill -u aio-ops -f "aio-ops server"
+i=0
+while pgrep -u aio-ops -f "aio-ops server" >/dev/null; do
+	i=$((i + 1))
+	[ "$i" -le 100 ] || fail "server stopped"
+	sleep 0.1
+done
+
+# As root the CLI drops to aio-ops with no supplementary groups (F8).
+AIO_OPS_DATA_DIR=$DATA RUST_LOG=aio_ops_cli=debug "$AIO" allowlist add 203.0.113.7 >/tmp/cli.out 2>/tmp/cli.err \
+	|| { cat /tmp/cli.err >&2; fail "root can run allowlist add"; }
+grep -Eq 'groups=(Ok\()?\[\]' /tmp/cli.err || { cat /tmp/cli.err >&2; fail "drop_privileges logged groups=[]"; }
+ok "root allowlist add exits 0 and drops all supplementary groups (groups=[])"
+
+for f in "$DATA"/aio-ops.db "$DATA"/aio-ops.db-wal "$DATA"/aio-ops.db-shm "$DATA"/local.key; do
+	[ -e "$f" ] || continue
+	[ "$(stat -c '%U:%G' "$f")" = "aio-ops:aio-ops" ] || fail "$f is aio-ops:aio-ops, got $(stat -c '%U:%G' "$f")"
+done
+[ -e "$DATA/aio-ops.db" ] && [ -e "$DATA/local.key" ] || fail "database and key exist"
+ok "database, wal/shm and local.key are aio-ops:aio-ops"
+
+AIO_OPS_DATA_DIR=$DATA "$AIO" allowlist list | grep -q '^203\.0\.113\.7/32' || fail "allowlist list shows the entry"
+ok "allowlist list shows the entry"
+
+set +e
+out=$(AIO_OPS_DATA_DIR=$DATA "$AIO" user reset-passkeys nobody 2>&1)
+rc=$?
+set -e
+[ "$rc" -eq 1 ] || fail "reset-passkeys for an unknown user exits 1, got $rc"
+[ "$out" = "No user named nobody." ] || fail "reset-passkeys says who is missing: $out"
+ok "reset-passkeys for an unknown user exits 1 with No user named nobody."

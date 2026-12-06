@@ -1,0 +1,248 @@
+//! Request extractors: client metadata and the signed-in session.
+
+use std::net::IpAddr;
+
+use aio_ops_auth::sessions::{self, Session, StepUp};
+use aio_ops_auth::settings::{self, AllowlistScope};
+use aio_ops_auth::{Role, User, allowlist, enrol, setup, token::now_unix, users};
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{FromRequest, FromRequestParts, Request};
+use axum::http::header::USER_AGENT;
+use axum::http::request::Parts;
+use axum_extra::extract::CookieJar;
+
+use crate::cookies::SESSION_COOKIE;
+use crate::middleware::ClientIp;
+use crate::{ApiError, AppState};
+
+/// Where a request came from.
+#[derive(Debug, Clone)]
+pub struct ReqMeta {
+    pub ip: IpAddr,
+    pub user_agent: Option<String>,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for ReqMeta {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
+        // The client-IP layer always runs first; its absence is a wiring bug.
+        let Some(ClientIp(ip)) = parts.extensions.get::<ClientIp>().copied() else {
+            tracing::error!("request without a resolved client ip");
+            return Err(ApiError::internal());
+        };
+        let user_agent = parts
+            .headers
+            .get(USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        Ok(Self { ip, user_agent })
+    }
+}
+
+/// A signed-in user: the live session, its user and the cookie's token.
+#[derive(Clone)]
+pub struct AuthSession {
+    pub session: Session,
+    pub user: User,
+    pub token: String,
+}
+
+impl std::fmt::Debug for AuthSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthSession")
+            .field("session", &self.session)
+            .field("user", &self.user)
+            .field("token", &"<redacted>")
+            .finish()
+    }
+}
+
+/// The live session for the request's cookie, if any.
+pub(crate) async fn live_session(
+    state: &AppState,
+    jar: &CookieJar,
+) -> Result<Option<(String, Session)>, ApiError> {
+    let Some(token) = jar.get(SESSION_COOKIE).map(|c| c.value().to_owned()) else {
+        return Ok(None);
+    };
+    let now = now_unix(&*state.clock);
+    let mut c = state.db.acquire().await.map_err(|e| {
+        tracing::error!(error = %e, "cannot get a database connection");
+        ApiError::internal()
+    })?;
+    let session = sessions::lookup(&mut c, &token, now).await?;
+    Ok(session.map(|s| (token, s)))
+}
+
+impl FromRequestParts<AppState> for AuthSession {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let jar = CookieJar::from_headers(&parts.headers);
+        let Some((token, session)) = live_session(state, &jar).await? else {
+            return Err(ApiError::unauthorized());
+        };
+        let mut c = state.db.acquire().await.map_err(|e| {
+            tracing::error!(error = %e, "cannot get a database connection");
+            ApiError::internal()
+        })?;
+        let user = users::by_id(&mut c, &session.user_id)
+            .await?
+            .ok_or_else(ApiError::unauthorized)?;
+        Ok(Self {
+            session,
+            user,
+            token,
+        })
+    }
+}
+
+/// Refuses sensitive actions from an unlisted address when the allowlist only
+/// guards those (the whole-panel scope is enforced by the middleware).
+pub(crate) async fn sensitive_ip_gate(state: &AppState, ip: IpAddr) -> Result<(), ApiError> {
+    let mut c = state.db.acquire().await.map_err(|e| {
+        tracing::error!(error = %e, "cannot get a database connection");
+        ApiError::internal()
+    })?;
+    if settings::allowlist_scope(&mut c).await? == AllowlistScope::SensitiveOnly {
+        let entries = allowlist::list(&mut c).await?;
+        if !allowlist::allows(&entries, ip) {
+            return Err(ApiError::ip_blocked());
+        }
+    }
+    Ok(())
+}
+
+/// A signed-in user whose session recently re-authenticated (sudo).
+#[derive(Debug, Clone)]
+pub struct RequireSudo(pub AuthSession);
+
+impl FromRequestParts<AppState> for RequireSudo {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let meta = ReqMeta::from_request_parts(parts, state).await?;
+        sensitive_ip_gate(state, meta.ip).await?;
+        let auth = AuthSession::from_request_parts(parts, state).await?;
+        if auth.session.has(StepUp::Sudo, now_unix(&*state.clock)) {
+            Ok(Self(auth))
+        } else {
+            Err(ApiError::sudo_required())
+        }
+    }
+}
+
+/// A signed-in user with the owner role.
+#[derive(Debug, Clone)]
+pub struct RequireOwner(pub AuthSession);
+
+impl FromRequestParts<AppState> for RequireOwner {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let auth = AuthSession::from_request_parts(parts, state).await?;
+        if auth.user.role == Role::Owner {
+            Ok(Self(auth))
+        } else {
+            Err(ApiError::forbidden("Only an owner can do this."))
+        }
+    }
+}
+
+/// A request that carries a valid `X-Setup-Token`. Anything else is the same
+/// 404 an unknown route gives, so a probe cannot tell setup is open.
+#[derive(Clone)]
+pub struct SetupToken(pub String);
+
+pub const SETUP_TOKEN_HEADER: &str = "x-setup-token";
+
+impl FromRequestParts<AppState> for SetupToken {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let token = parts
+            .headers
+            .get(SETUP_TOKEN_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(ApiError::not_found)?;
+        let now = now_unix(&*state.clock);
+        let mut c = state.db.acquire().await.map_err(|e| {
+            tracing::error!(error = %e, "cannot get a database connection");
+            ApiError::internal()
+        })?;
+        if setup::check_token(&mut c, token, now).await? {
+            Ok(Self(token.to_owned()))
+        } else {
+            Err(ApiError::not_found())
+        }
+    }
+}
+
+/// A request that carries a valid `X-Enrol-Token`: an unused, unexpired
+/// enrolment link. Anything else is the same 404 an unknown route gives.
+#[derive(Debug, Clone)]
+pub struct EnrolToken {
+    pub link_id: String,
+    pub user_id: String,
+}
+
+pub const ENROL_TOKEN_HEADER: &str = "x-enrol-token";
+
+impl FromRequestParts<AppState> for EnrolToken {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let token = parts
+            .headers
+            .get(ENROL_TOKEN_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(ApiError::not_found)?;
+        let now = now_unix(&*state.clock);
+        let mut c = state.db.acquire().await.map_err(|e| {
+            tracing::error!(error = %e, "cannot get a database connection");
+            ApiError::internal()
+        })?;
+        match enrol::check(&mut c, token, now).await? {
+            Some((link_id, user_id)) => Ok(Self { link_id, user_id }),
+            None => Err(ApiError::not_found()),
+        }
+    }
+}
+
+/// `axum::Json` for request bodies, with every rejection (bad JSON, wrong
+/// content type, missing field, unknown enum value) answered as the API's
+/// `400 {"error":"validation"}` instead of axum's plain text.
+pub struct ApiJson<T>(pub T);
+
+impl<T, S> FromRequest<S> for ApiJson<T>
+where
+    T: serde::de::DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, ApiError> {
+        match axum::Json::<T>::from_request(req, state).await {
+            Ok(axum::Json(v)) => Ok(Self(v)),
+            Err(rej) => {
+                // Only the kind is logged: serde's message can echo the value.
+                let kind = match &rej {
+                    JsonRejection::MissingJsonContentType(_) => "missing_content_type",
+                    JsonRejection::BytesRejection(_) => "unreadable_body",
+                    JsonRejection::JsonSyntaxError(_) => "syntax_error",
+                    JsonRejection::JsonDataError(_) => "data_error",
+                    _ => "other",
+                };
+                tracing::debug!(kind, status = %rej.status(), "request body rejected");
+                Err(ApiError::validation(match rej {
+                    JsonRejection::MissingJsonContentType(_) => {
+                        "The request must be JSON (Content-Type: application/json)."
+                    }
+                    JsonRejection::BytesRejection(_) => "The request body could not be read.",
+                    _ => "The request body is not valid.",
+                }))
+            }
+        }
+    }
+}

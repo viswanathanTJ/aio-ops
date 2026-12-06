@@ -97,21 +97,27 @@ fi
 RSS="$(awk '/^VmRSS:/ {print $2}' "/proc/$SERVER_PID/status")"
 report "idle-rss-kb" "$RSS" "<$RSS_LIMIT_KB" "$((RSS < RSS_LIMIT_KB ? 0 : 1))"
 
-# 4. The real UI is embedded (not the stub), and unknown routes, including
-# /__test/*, fall back to the SPA index.html rather than a test endpoint.
-# M0b: extend this probe with every /__test/* route and method it adds; in
-# release none may exist, so each must still hit the SPA fallback (GET) or the
-# router's current answer (405 for POST).
+# 4. The real UI is embedded (not the stub), and no test hook leaked into the
+# release build (P19): the strings guard finds no `__test/clock`, GET
+# /__test/clock falls back to the SPA index.html, and POST is never accepted.
 UI_OK=1; LEAK_OK=1
 INDEX_CODE="$(curl -s --max-time 5 -o "$TMP/index.html" -w '%{http_code}' "$URL/" || true)"
-TEST_CODE="$(curl -s --max-time 5 -o "$TMP/test.html" -w '%{http_code}' "$URL/__test/anything" || true)"
-POST_CODE="$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' -X POST "$URL/__test/anything" || true)"
+TEST_CODE="$(curl -s --max-time 5 -o "$TMP/test.html" -w '%{http_code}' "$URL/__test/clock" || true)"
+POST_CODE="$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' -X POST "$URL/__test/clock" || true)"
 if [[ "$INDEX_CODE" == "200" ]] && grep -q '<title>AIO Ops</title>' "$TMP/index.html"; then UI_OK=0; fi
-if [[ "$INDEX_CODE" == "200" && "$TEST_CODE" == "200" && "$POST_CODE" == "405" ]] \
+if [[ "$INDEX_CODE" == "200" && "$TEST_CODE" == "200" && ( "$POST_CODE" == "404" || "$POST_CODE" == "405" ) ]] \
   && cmp -s "$TMP/index.html" "$TMP/test.html"; then LEAK_OK=0; fi
 report "ui-embedded (title 'AIO Ops')" "$([[ $UI_OK -eq 0 ]] && echo yes || echo no)" "yes" "$UI_OK"
-report "test-route-leak (/__test/anything serves index.html)" \
-  "$([[ $LEAK_OK -eq 0 ]] && echo "index.html, POST 405" || echo "GET $TEST_CODE, POST $POST_CODE, or body differs")" "index.html, POST 405" "$LEAK_OK"
+report "test-route-leak (/__test/clock serves index.html)" \
+  "$([[ $LEAK_OK -eq 0 ]] && echo "index.html, POST $POST_CODE" || echo "GET $TEST_CODE, POST $POST_CODE, or body differs")" "index.html, POST 404/405" "$LEAK_OK"
+# Not `strings | grep -q`: grep exits early, strings can die of SIGPIPE, and
+# pipefail then turns that into a wrong answer.
+strings "$BIN" >"$TMP/strings.txt"
+if grep -q '__test/clock' "$TMP/strings.txt"; then
+  report test-hooks-absent present absent 1
+else
+  report test-hooks-absent absent absent 0
+fi
 
 if ((FAILED)); then echo "budgets: FAILED" >&2; exit 1; fi
 echo "budgets: all passed"

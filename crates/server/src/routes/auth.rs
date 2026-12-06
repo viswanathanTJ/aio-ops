@@ -1,0 +1,429 @@
+//! Sign-in: passkey, password then authenticator code, and recovery codes.
+//!
+//! Every route here is anonymous. Failures answer alike wherever the reason
+//! would help someone probe for accounts (F17), and the lockout keys live in
+//! `aio_ops_auth::lockout`.
+
+use std::future::Future;
+
+use aio_ops_audit::AuditResult;
+use aio_ops_auth::challenges::{self, ChallengeKind};
+use aio_ops_auth::settings::{self, AuthMethods};
+use aio_ops_auth::token::now_unix;
+use aio_ops_auth::{AuthError, User, guards, lockout, recovery, second_factor, users};
+use axum::Json;
+use axum::extract::State;
+use axum_extra::extract::CookieJar;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use webauthn_rs_proto::{PublicKeyCredential, RequestChallengeResponse};
+
+use crate::audit_ctx;
+use crate::extract::{ApiJson, ReqMeta};
+use crate::routes::session::{SignedIn, sign_in};
+use crate::util::internal;
+use crate::{ApiError, AppState, ErrorBody};
+
+/// How long a password-step ticket stays valid.
+const TICKET_TTL_S: i64 = 300;
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PasskeyStartBody {
+    /// Honoured only by test builds. Production builds ignore it and always
+    /// start a discoverable sign-in, so this endpoint reveals nothing about
+    /// which accounts or passkeys exist.
+    pub username: Option<String>,
+}
+
+/// A started passkey sign-in: hand `options` to the browser.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PasskeySigninChallenge {
+    pub challenge_id: String,
+    /// WebAuthn `PublicKeyCredentialRequestOptions`, as the browser expects them.
+    #[schema(value_type = Object)]
+    pub options: RequestChallengeResponse,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PasskeySigninBody {
+    pub challenge_id: String,
+    /// The browser's `PublicKeyCredential` from `navigator.credentials.get`.
+    #[schema(value_type = Object)]
+    pub credential: PublicKeyCredential,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct PasswordSigninBody {
+    pub username: String,
+    pub password: String,
+}
+
+/// The first step of a password sign-in passed: pick a second factor.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PasswordStep {
+    /// Single-use bearer ticket for the second step; valid for five minutes.
+    pub ticket: String,
+    /// What the user can finish with, in order: `totp`, `passkey`, `recovery`.
+    pub methods: Vec<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct TotpSigninBody {
+    pub ticket: String,
+    pub code: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct RecoverySigninBody {
+    /// From the password step. Without it, `username` names the account.
+    pub ticket: Option<String>,
+    pub username: Option<String>,
+    /// A recovery code, `XXXXX-XXXXX` or without the dash.
+    pub code: String,
+}
+
+async fn methods(state: &AppState) -> Result<AuthMethods, ApiError> {
+    let mut c = state
+        .db
+        .acquire()
+        .await
+        .map_err(|e| internal(e, "cannot get a database connection"))?;
+    Ok(settings::auth_methods(&mut c).await?)
+}
+
+fn passkey_off() -> ApiError {
+    ApiError::forbidden("Passkey sign-in is turned off.")
+}
+
+async fn require_password_method(state: &AppState) -> Result<(), ApiError> {
+    if methods(state).await?.password_totp {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden("Password sign-in is turned off."))
+    }
+}
+
+/// Runs `attempt` unless one of `keys` is already locked, and appends
+/// `auth.locked` when this very attempt tripped a lock.
+pub(crate) async fn guarded<T>(
+    state: &AppState,
+    meta: &ReqMeta,
+    keys: &[String],
+    scope: &str,
+    attempt: impl Future<Output = Result<T, AuthError>>,
+) -> Result<T, ApiError> {
+    let now = now_unix(&*state.clock);
+    let mut c = state
+        .db
+        .acquire()
+        .await
+        .map_err(|e| internal(e, "cannot get a database connection"))?;
+    lockout::check(&mut c, keys, now)
+        .await
+        .map_err(|e| ApiError::from_auth(e, now))?;
+    drop(c);
+    match attempt.await {
+        Ok(v) => Ok(v),
+        Err(e @ AuthError::Locked { .. }) => {
+            state
+                .audit
+                .append(audit_ctx::entry(
+                    "auth.locked",
+                    None,
+                    meta,
+                    None,
+                    serde_json::json!({ "scope": scope }),
+                    AuditResult::Denied,
+                ))
+                .await
+                .map_err(|e| internal(e, "cannot write the lockout audit entry"))?;
+            Err(ApiError::from_auth(e, now))
+        }
+        Err(e) => Err(ApiError::from_auth(e, now)),
+    }
+}
+
+/// Starts a passkey sign-in.
+#[utoipa::path(
+    post,
+    path = "/api/auth/passkey/start",
+    request_body = PasskeyStartBody,
+    responses(
+        (status = 200, description = "WebAuthn request options", body = PasskeySigninChallenge),
+        (status = 403, description = "Passkey sign-in is turned off", body = ErrorBody),
+    )
+)]
+pub(crate) async fn signin_passkey_start(
+    State(state): State<AppState>,
+    ApiJson(body): ApiJson<PasskeyStartBody>,
+) -> Result<Json<PasskeySigninChallenge>, ApiError> {
+    if !methods(&state).await?.passkey {
+        return Err(passkey_off());
+    }
+    let PasskeyStartBody { username } = body;
+    // A username-first challenge would tell a prober which accounts have
+    // passkeys and hand out their credential ids, so only test builds (whose
+    // software authenticator cannot discover) take that path.
+    #[cfg(not(feature = "e2e-test-hooks"))]
+    let username = {
+        drop(username);
+        None::<String>
+    };
+    let now = now_unix(&*state.clock);
+    let (challenge_id, options) = state
+        .passkeys
+        .start_authentication(&state.db, username.as_deref(), now)
+        .await?;
+    Ok(Json(PasskeySigninChallenge {
+        challenge_id,
+        options,
+    }))
+}
+
+/// Finishes a passkey sign-in and starts a session.
+#[utoipa::path(
+    post,
+    path = "/api/auth/passkey/finish",
+    request_body = PasskeySigninBody,
+    responses(
+        (status = 200, description = "Signed in; the session cookie is set", body = SignedIn),
+        (status = 401, description = "The browser's answer did not verify", body = ErrorBody),
+        (status = 403, description = "Passkey sign-in is turned off", body = ErrorBody),
+    )
+)]
+pub(crate) async fn signin_passkey_finish(
+    State(state): State<AppState>,
+    meta: ReqMeta,
+    jar: CookieJar,
+    ApiJson(body): ApiJson<PasskeySigninBody>,
+) -> Result<(CookieJar, Json<SignedIn>), ApiError> {
+    if !methods(&state).await?.passkey {
+        return Err(passkey_off());
+    }
+    let now = now_unix(&*state.clock);
+    // A passkey is not guessable, so this never consults the lockout keys.
+    match state
+        .passkeys
+        .finish_authentication(&state.db, &body.challenge_id, &body.credential, now)
+        .await
+    {
+        Ok((user, _)) => {
+            let (jar, signed_in) = sign_in(&state, &user, &meta, jar, "passkey").await?;
+            Ok((jar, Json(signed_in)))
+        }
+        Err(AuthError::Mismatch) => {
+            state
+                .audit
+                .append(audit_ctx::entry(
+                    "auth.signin_failed",
+                    None,
+                    &meta,
+                    None,
+                    serde_json::json!({ "method": "passkey" }),
+                    AuditResult::Denied,
+                ))
+                .await
+                .map_err(|e| internal(e, "cannot write the failed sign-in audit entry"))?;
+            Err(ApiError::mismatch())
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Checks the username and password; the second step follows.
+#[utoipa::path(
+    post,
+    path = "/api/auth/password",
+    request_body = PasswordSigninBody,
+    responses(
+        (status = 200, description = "Password accepted; finish with a second factor", body = PasswordStep),
+        (status = 401, description = "Unknown user or wrong password (indistinguishable)", body = ErrorBody),
+        (status = 403, description = "Password sign-in is off, or the account has no second factor", body = ErrorBody),
+        (status = 429, description = "Locked out", body = ErrorBody),
+    )
+)]
+pub(crate) async fn signin_password(
+    State(state): State<AppState>,
+    meta: ReqMeta,
+    ApiJson(body): ApiJson<PasswordSigninBody>,
+) -> Result<Json<PasswordStep>, ApiError> {
+    require_password_method(&state).await?;
+    let now = now_unix(&*state.clock);
+    let keys = second_factor::attempt_keys(&body.username, meta.ip);
+    let user = guarded(
+        &state,
+        &meta,
+        &keys,
+        "password",
+        second_factor::verify_password(
+            &state.db,
+            &state.passwords,
+            &body.username,
+            &body.password,
+            meta.ip,
+            now,
+        ),
+    )
+    .await?;
+
+    let mut c = state
+        .db
+        .acquire()
+        .await
+        .map_err(|e| internal(e, "cannot get a database connection"))?;
+    let factors = guards::factors(&mut c, &user.id).await?;
+    if !factors.totp_enabled && factors.passkeys == 0 {
+        return Err(ApiError::forbidden(
+            "This account has no second factor, so it can't sign in with a password.",
+        ));
+    }
+    let mut offered = Vec::new();
+    if factors.totp_enabled {
+        offered.push("totp".to_owned());
+    }
+    if factors.passkeys > 0 && methods(&state).await?.passkey {
+        offered.push("passkey".to_owned());
+    }
+    if recovery::remaining(&mut c, &user.id).await? > 0 {
+        offered.push("recovery".to_owned());
+    }
+    let ticket = challenges::put_secret(
+        &mut c,
+        ChallengeKind::PasswordOk,
+        Some(&user.id),
+        &serde_json::json!({}),
+        TICKET_TTL_S,
+        now,
+    )
+    .await?;
+    Ok(Json(PasswordStep {
+        ticket,
+        methods: offered,
+    }))
+}
+
+/// The enabled user a password-step ticket was issued for.
+async fn ticket_user(state: &AppState, ticket: &str, now: i64) -> Result<Option<User>, ApiError> {
+    let mut c = state
+        .db
+        .acquire()
+        .await
+        .map_err(|e| internal(e, "cannot get a database connection"))?;
+    let Some((Some(user_id), _)) =
+        challenges::get_secret(&mut c, ticket, ChallengeKind::PasswordOk, now).await?
+    else {
+        return Ok(None);
+    };
+    Ok(users::by_id(&mut c, &user_id)
+        .await?
+        .filter(|u| u.disabled_at.is_none()))
+}
+
+/// Finishes a password sign-in with an authenticator-app code.
+#[utoipa::path(
+    post,
+    path = "/api/auth/totp",
+    request_body = TotpSigninBody,
+    responses(
+        (status = 200, description = "Signed in; the session cookie is set", body = SignedIn),
+        (status = 401, description = "Unknown or expired ticket, or a wrong or used code", body = ErrorBody),
+        (status = 403, description = "Password sign-in is turned off", body = ErrorBody),
+        (status = 429, description = "Locked out", body = ErrorBody),
+    )
+)]
+pub(crate) async fn signin_totp(
+    State(state): State<AppState>,
+    meta: ReqMeta,
+    jar: CookieJar,
+    ApiJson(body): ApiJson<TotpSigninBody>,
+) -> Result<(CookieJar, Json<SignedIn>), ApiError> {
+    require_password_method(&state).await?;
+    let now = now_unix(&*state.clock);
+    let user = ticket_user(&state, &body.ticket, now)
+        .await?
+        .ok_or_else(ApiError::unauthorized)?;
+    let keys = lockout::password_keys(&user.username, meta.ip);
+    guarded(
+        &state,
+        &meta,
+        &keys,
+        "totp",
+        second_factor::verify_totp(&state.db, &state.key, &user.id, &body.code, meta.ip, now),
+    )
+    .await?;
+    spend_ticket(&state, &body.ticket, now).await?;
+    let (jar, signed_in) = sign_in(&state, &user, &meta, jar, "password_totp").await?;
+    Ok((jar, Json(signed_in)))
+}
+
+/// Uses the ticket up. Of two requests racing on one ticket only one wins.
+async fn spend_ticket(state: &AppState, ticket: &str, now: i64) -> Result<(), ApiError> {
+    let mut c = state
+        .db
+        .acquire()
+        .await
+        .map_err(|e| internal(e, "cannot get a database connection"))?;
+    challenges::take_secret(&mut c, ticket, ChallengeKind::PasswordOk, now)
+        .await?
+        .map(|_| ())
+        .ok_or_else(ApiError::unauthorized)
+}
+
+/// Signs in with a one-time recovery code.
+#[utoipa::path(
+    post,
+    path = "/api/auth/recovery",
+    request_body = RecoverySigninBody,
+    responses(
+        (status = 200, description = "Signed in; the session cookie is set", body = SignedIn),
+        (status = 401, description = "Unknown account, ticket or code (indistinguishable)", body = ErrorBody),
+        (status = 429, description = "Locked out for this address", body = ErrorBody),
+    )
+)]
+pub(crate) async fn signin_recovery(
+    State(state): State<AppState>,
+    meta: ReqMeta,
+    jar: CookieJar,
+    ApiJson(body): ApiJson<RecoverySigninBody>,
+) -> Result<(CookieJar, Json<SignedIn>), ApiError> {
+    let now = now_unix(&*state.clock);
+    let keys = lockout::recovery_keys(meta.ip);
+    let user = guarded(&state, &meta, &keys, "recovery", async {
+        let candidate = match (&body.ticket, &body.username) {
+            (Some(ticket), _) => ticket_user(&state, ticket, now)
+                .await
+                .map_err(|_| AuthError::Mismatch)?,
+            (None, Some(name)) => {
+                let mut c = state.db.acquire().await?;
+                users::by_username(&mut c, name).await?
+            }
+            (None, None) => None,
+        };
+        second_factor::verify_recovery(&state.db, &state.key, candidate, &body.code, meta.ip, now)
+            .await
+    })
+    .await?;
+    if let Some(ticket) = &body.ticket {
+        // Best effort: the code is already spent.
+        let mut c = state
+            .db
+            .acquire()
+            .await
+            .map_err(|e| internal(e, "cannot get a database connection"))?;
+        challenges::delete_secret(&mut c, ticket).await?;
+    }
+    let (jar, signed_in) = sign_in(&state, &user, &meta, jar, "recovery").await?;
+    state
+        .audit
+        .append(audit_ctx::entry(
+            "auth.recovery_used",
+            Some(&user),
+            &meta,
+            None,
+            serde_json::json!({ "left": signed_in.recovery_codes_left }),
+            AuditResult::Ok,
+        ))
+        .await
+        .map_err(|e| internal(e, "cannot write the recovery audit entry"))?;
+    Ok((jar, Json(signed_in)))
+}

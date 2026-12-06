@@ -10,6 +10,9 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+e2e-test-hooks = ["aio-ops-cli/e2e-test-hooks"]
+
 [dependencies]
 aio-ops-cli = { path = "../cli" }
 clap = { version = "4", features = ["derive"] }
@@ -20,6 +23,8 @@ predicates = "3"
 nix = { version = "0.32", features = ["signal"] }
 tempfile = "3"
 aio-ops-audit = { path = "../audit" }
+aio-ops-auth = { path = "../auth" }
 aio-ops-db = { path = "../db" }
-tokio = { version = "1", features = ["rt", "macros"] }
+regex = "1"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 aio-ops-core = { path = "../core" }
