@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::audit_ctx;
-use crate::extract::{ApiJson, ReqMeta, RequireOwner, RequireSudo};
+use crate::extract::{ApiJson, ReqMeta, RequireOwner, RequireOwnerSudo};
 use crate::flows::EntryView;
 use crate::routes::settings::AllowlistScope;
 use crate::util::{Tx, audit_in, commit, immediate, internal, looks_like_proxy};
@@ -61,7 +61,7 @@ async fn record(
     state: &AppState,
     tx: &mut Tx,
     action: &str,
-    owner: &RequireOwner,
+    owner: &RequireOwnerSudo,
     meta: &ReqMeta,
     target: String,
     cidr: &str,
@@ -128,8 +128,7 @@ pub(crate) async fn list(
 )]
 pub(crate) async fn add(
     State(state): State<AppState>,
-    owner: RequireOwner,
-    _sudo: RequireSudo,
+    owner: RequireOwnerSudo,
     meta: ReqMeta,
     ApiJson(body): ApiJson<AddEntryBody>,
 ) -> Result<(StatusCode, Json<EntryView>), ApiError> {
@@ -175,8 +174,7 @@ pub(crate) async fn add(
 )]
 pub(crate) async fn remove(
     State(state): State<AppState>,
-    owner: RequireOwner,
-    _sudo: RequireSudo,
+    owner: RequireOwnerSudo,
     meta: ReqMeta,
     Path(id): Path<String>,
     query: Result<Query<RemoveQuery>, QueryRejection>,

@@ -54,6 +54,20 @@ pub struct SessionView {
     pub current: bool,
 }
 
+impl SessionView {
+    /// `current` marks the session making the request.
+    pub(crate) fn of(s: sessions::Session, current: bool) -> Result<Self, ApiError> {
+        Ok(Self {
+            current,
+            created_at: rfc3339(s.created_at)?,
+            last_seen_at: rfc3339(s.last_seen_at)?,
+            id: s.id,
+            ip: s.ip,
+            user_agent: s.user_agent,
+        })
+    }
+}
+
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct PasskeyRename {
     pub name: String,
@@ -198,14 +212,8 @@ pub(crate) async fn list_sessions(
     let live = sessions::list_for_user(&mut c, &auth.user.id, now).await?;
     live.into_iter()
         .map(|s| {
-            Ok(SessionView {
-                current: s.id == auth.session.id,
-                created_at: rfc3339(s.created_at)?,
-                last_seen_at: rfc3339(s.last_seen_at)?,
-                id: s.id,
-                ip: s.ip,
-                user_agent: s.user_agent,
-            })
+            let current = s.id == auth.session.id;
+            SessionView::of(s, current)
         })
         .collect::<Result<Vec<_>, ApiError>>()
         .map(Json)

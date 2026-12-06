@@ -77,7 +77,7 @@ pub struct Acct {
     pub codes: Vec<String>,
 }
 
-/// A user with exactly the credentials asked for.
+/// An owner with exactly the credentials asked for.
 pub async fn add(
     e: &Env,
     name: &str,
@@ -86,10 +86,23 @@ pub async fn add(
     passkey: bool,
     codes: bool,
 ) -> Acct {
+    add_with_role(e, name, Role::Owner, password, totp, passkey, codes).await
+}
+
+/// A user with the given role and exactly the credentials asked for.
+pub async fn add_with_role(
+    e: &Env,
+    name: &str,
+    role: Role,
+    password: bool,
+    totp: bool,
+    passkey: bool,
+    codes: bool,
+) -> Acct {
     let now = e.now();
     let user = {
         let mut c = e.st.db.acquire().await.unwrap();
-        users::create(&mut c, name, name, None, Role::Owner, now)
+        users::create(&mut c, name, name, None, role, now)
             .await
             .unwrap()
     };

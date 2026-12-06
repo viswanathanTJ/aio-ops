@@ -9,6 +9,7 @@ pub(crate) mod session;
 pub(crate) mod settings;
 pub(crate) mod setup;
 pub(crate) mod sudo;
+pub(crate) mod users;
 
 use axum::Router;
 use axum::middleware::from_fn_with_state;
@@ -70,6 +71,20 @@ pub fn api_routes(state: AppState) -> Router {
             "/api/settings/auth",
             get(settings::get_auth).put(settings::put_auth),
         )
+        .route("/api/users", get(users::list_users))
+        .route(
+            "/api/users/{id}",
+            patch(users::patch_user).delete(users::delete_user),
+        )
+        .route(
+            "/api/users/{id}/sessions",
+            get(users::list_user_sessions).delete(users::revoke_user_sessions),
+        )
+        .route(
+            "/api/invites",
+            get(users::list_invites).post(users::create_invite),
+        )
+        .route("/api/invites/{id}", delete(users::revoke_invite))
         .route("/api/enrol/info", get(enrol::enrol_info))
         .route("/api/enrol/passkey/start", post(enrol::enrol_passkey_start))
         .route(

@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::audit_ctx;
-use crate::extract::{ApiJson, ReqMeta, RequireOwner, RequireSudo};
+use crate::extract::{ApiJson, ReqMeta, RequireOwner, RequireOwnerSudo};
 use crate::util::{audit_in, commit, immediate, internal};
 use crate::{ApiError, AppState, ErrorBody};
 
@@ -109,8 +109,7 @@ pub(crate) async fn get_auth(
 )]
 pub(crate) async fn put_auth(
     State(state): State<AppState>,
-    owner: RequireOwner,
-    _sudo: RequireSudo,
+    owner: RequireOwnerSudo,
     meta: ReqMeta,
     ApiJson(body): ApiJson<AuthSettings>,
 ) -> Result<Json<AuthSettings>, ApiError> {

@@ -1,0 +1,467 @@
+//! The users and invites admin API.
+
+mod common;
+
+use aio_ops_auth::Role;
+use aio_ops_auth::user_admin::{LAST_OWNER, NOT_SELF};
+use aio_ops_db::sqlx;
+use axum::http::{HeaderMap, Method, StatusCode, header};
+use common::acct::{
+    Acct, Env, Login, add, add_with_role, call, delete, env, get_as, login, login_sudo,
+    post as post_as,
+};
+use serde_json::{Value, json};
+
+fn cookie_of(h: &HeaderMap) -> String {
+    h.get(header::SET_COOKIE)
+        .expect("a session cookie")
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+async fn patch(e: &Env, id: &str, who: &Login, body: Value) -> common::Reply {
+    call(
+        &e.app,
+        Method::PATCH,
+        &format!("/api/users/{id}"),
+        who,
+        Some(body),
+    )
+    .await
+}
+
+/// An owner with sudo plus an operator and a viewer.
+async fn team(e: &Env) -> (Acct, Login, Acct, Acct) {
+    let owner = add(e, "olga", false, false, false, false).await;
+    let who = login_sudo(e, &owner).await;
+    let op = add_with_role(e, "omar", Role::Operator, false, false, false, false).await;
+    let viewer = add_with_role(e, "vera", Role::Viewer, false, false, false, false).await;
+    (owner, who, op, viewer)
+}
+
+async fn audit_rows(e: &Env, action: &str) -> Vec<(Option<String>, String)> {
+    sqlx::query_as::<_, (Option<String>, String)>(
+        "SELECT target, summary FROM audit_log WHERE action = ? ORDER BY seq",
+    )
+    .bind(action)
+    .fetch_all(&e.st.db)
+    .await
+    .unwrap()
+}
+
+async fn live_count(e: &Env, id: &str) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE user_id = ? AND revoked_at IS NULL")
+        .bind(id)
+        .fetch_one(&e.st.db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn operator_gets_forbidden_on_every_users_route() {
+    let e = env().await;
+    let op = add_with_role(&e, "omar", Role::Operator, false, false, false, false).await;
+    let who = login_sudo(&e, &op).await;
+    let routes = [
+        (Method::GET, "/api/users", None),
+        (
+            Method::PATCH,
+            "/api/users/x",
+            Some(json!({"disabled": true})),
+        ),
+        (Method::DELETE, "/api/users/x", None),
+        (Method::GET, "/api/users/x/sessions", None),
+        (Method::DELETE, "/api/users/x/sessions", None),
+        (
+            Method::POST,
+            "/api/invites",
+            Some(json!({"role": "viewer"})),
+        ),
+        (Method::GET, "/api/invites", None),
+        (Method::DELETE, "/api/invites/x", None),
+    ];
+    for (method, uri, body) in routes {
+        let (status, _, b) = call(&e.app, method.clone(), uri, &who, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+        assert_eq!(b["error"], "forbidden", "{method} {uri}");
+    }
+}
+
+#[tokio::test]
+async fn operator_without_sudo_gets_forbidden_not_sudo_required() {
+    let e = env().await;
+    let op = add_with_role(&e, "omar", Role::Operator, false, false, false, false).await;
+    let who = login(&e, &op).await;
+    let (status, _, b) = patch(&e, "x", &who, json!({"disabled": true})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(b["error"], "forbidden");
+}
+
+#[tokio::test]
+async fn owner_without_sudo_gets_sudo_required() {
+    let e = env().await;
+    let owner = add(&e, "olga", false, false, false, false).await;
+    let who = login(&e, &owner).await;
+    let other = add_with_role(&e, "omar", Role::Operator, false, false, false, false).await;
+    let (status, _, b) = patch(&e, &other.id, &who, json!({"disabled": true})).await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("sudo_required"))
+    );
+    let (status, _, b) = delete(&e.app, &format!("/api/users/{}", other.id), &who).await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("sudo_required"))
+    );
+    let (status, _, b) = post_as(&e.app, "/api/invites", &who, json!({"role": "viewer"})).await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("sudo_required"))
+    );
+    let (status, _, _) = get_as(&e.app, "/api/users", &who).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn list_shows_status_and_you() {
+    let e = env().await;
+    let (owner, who, op, _) = team(&e).await;
+    login(&e, &op).await;
+    call(
+        &e.app,
+        Method::PATCH,
+        &format!("/api/users/{}", op.id),
+        &who,
+        Some(json!({"disabled": true})),
+    )
+    .await;
+    // A pending user: invite claimed but not finished.
+    {
+        let mut c = e.st.db.acquire().await.unwrap();
+        let (_, inv) =
+            aio_ops_auth::invites::create(&mut c, Role::Viewer, None, &owner.id, e.now())
+                .await
+                .unwrap();
+        aio_ops_auth::invites::claim(&mut c, &inv.id, "newbie", "Newbie", None, e.now())
+            .await
+            .unwrap();
+    }
+    let (status, _, list) = get_as(&e.app, "/api/users", &who).await;
+    assert_eq!(status, StatusCode::OK);
+    let by = |n: &str| {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .find(|u| u["username"] == n)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(by("olga")["you"], true);
+    assert_eq!(by("olga")["status"], "active");
+    assert_eq!(by("olga")["role"], "owner");
+    assert_eq!(by("omar")["you"], false);
+    assert_eq!(by("omar")["status"], "disabled");
+    assert_eq!(by("vera")["status"], "active");
+    assert_eq!(by("newbie")["status"], "pending");
+    assert_eq!(list[0]["username"], "olga", "owners first");
+}
+
+#[tokio::test]
+async fn sole_owner_self_demote_is_refused() {
+    let e = env().await;
+    let (owner, who, ..) = team(&e).await;
+    let (status, _, b) = patch(&e, &owner.id, &who, json!({"role": "operator"})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(b["error"], "conflict");
+    assert_eq!(b["message"], LAST_OWNER);
+    assert!(audit_rows(&e, "user.role_changed").await.is_empty());
+}
+
+#[tokio::test]
+async fn patch_with_nothing_to_change_is_400() {
+    let e = env().await;
+    let (owner, who, ..) = team(&e).await;
+    let (status, _, b) = patch(&e, &owner.id, &who, json!({})).await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("validation"))
+    );
+    let (status, _, _) = patch(&e, &owner.id, &who, json!({"role": "root"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn self_demote_rotates_session_without_sudo() {
+    let e = env().await;
+    let a = add(&e, "alice", false, false, false, false).await;
+    let _b = add(&e, "bob", false, false, false, false).await;
+    let old = login_sudo(&e, &a).await;
+    let other = login(&e, &a).await;
+    let (status, headers, b) = patch(&e, &a.id, &old, json!({"role": "operator"})).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(b["role"], "operator");
+    assert_eq!(b["you"], true);
+    let fresh = Login {
+        cookie: cookie_of(&headers),
+        ..old.clone()
+    };
+    assert_ne!(fresh.cookie, old.cookie);
+    let (status, _, _) = get_as(&e.app, "/api/session", &old).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "old cookie");
+    let (status, _, _) = get_as(&e.app, "/api/session", &other).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "other session");
+    let (status, _, s) = common::send(
+        &e.app,
+        common::request(Method::GET, "/api/session", Some(&fresh.cookie), None, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(s["user"]["role"], "operator");
+    assert_eq!(s["sudo_until"], Value::Null);
+    let (status, _, _) = common::send(
+        &e.app,
+        common::request(Method::GET, "/api/users", Some(&fresh.cookie), None, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let rows = audit_rows(&e, "user.role_changed").await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(&rows[0].1).unwrap(),
+        json!({"from": "owner", "to": "operator"})
+    );
+}
+
+#[tokio::test]
+async fn disabled_user_is_signed_out_even_with_sudo() {
+    let e = env().await;
+    let (_, who, op, _) = team(&e).await;
+    let op_who = login_sudo(&e, &op).await;
+    let (status, _, _) = get_as(&e.app, "/api/me", &op_who).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, b) = patch(&e, &op.id, &who, json!({"disabled": true})).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(b["status"], "disabled");
+    let (status, _, _) = get_as(&e.app, "/api/me", &op_who).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(audit_rows(&e, "user.disabled").await.len(), 1);
+    let (status, _, b) = patch(&e, &op.id, &who, json!({"disabled": false})).await;
+    assert_eq!(
+        (status, b["status"].as_str()),
+        (StatusCode::OK, Some("active"))
+    );
+    assert_eq!(audit_rows(&e, "user.enabled").await.len(), 1);
+    // No change, no audit row.
+    patch(&e, &op.id, &who, json!({"disabled": false})).await;
+    assert_eq!(audit_rows(&e, "user.enabled").await.len(), 1);
+}
+
+#[tokio::test]
+async fn role_change_signs_the_target_out() {
+    let e = env().await;
+    let (_, who, op, _) = team(&e).await;
+    let op_who = login(&e, &op).await;
+    let (status, _, b) = patch(&e, &op.id, &who, json!({"role": "viewer"})).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(b["role"], "viewer");
+    let (status, _, _) = get_as(&e.app, "/api/me", &op_who).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // The caller keeps their own session.
+    let (status, _, _) = get_as(&e.app, "/api/users", &who).await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = audit_rows(&e, "user.role_changed").await;
+    assert_eq!(rows[0].0.as_deref(), Some(op.id.as_str()));
+}
+
+#[tokio::test]
+async fn cannot_disable_or_remove_self() {
+    let e = env().await;
+    let (owner, who, ..) = team(&e).await;
+    let (status, _, b) = patch(&e, &owner.id, &who, json!({"disabled": true})).await;
+    assert_eq!(
+        (status, b["message"].as_str()),
+        (StatusCode::CONFLICT, Some(NOT_SELF))
+    );
+    let (status, _, b) = delete(&e.app, &format!("/api/users/{}", owner.id), &who).await;
+    assert_eq!(
+        (status, b["message"].as_str()),
+        (StatusCode::CONFLICT, Some(NOT_SELF))
+    );
+}
+
+#[tokio::test]
+async fn revoke_other_users_sessions() {
+    let e = env().await;
+    let (owner, who, op, _) = team(&e).await;
+    let s1 = login(&e, &op).await;
+    let s2 = login(&e, &op).await;
+    let (status, _, list) = get_as(&e.app, &format!("/api/users/{}/sessions", op.id), &who).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert!(
+        list.as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["current"] == false)
+    );
+    let (status, _, _) = delete(&e.app, &format!("/api/users/{}/sessions", op.id), &who).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    for s in [&s1, &s2] {
+        let (status, _, _) = get_as(&e.app, "/api/me", s).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    let rows = audit_rows(&e, "user.sessions_revoked").await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(&rows[0].1).unwrap()["count"],
+        2
+    );
+    let (status, _, _) = delete(&e.app, &format!("/api/users/{}/sessions", owner.id), &who).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(live_count(&e, &owner.id).await, 1);
+    // Own sessions list marks the caller's session.
+    let (_, _, mine) = get_as(&e.app, &format!("/api/users/{}/sessions", owner.id), &who).await;
+    assert_eq!(mine[0]["current"], true);
+}
+
+#[tokio::test]
+async fn remove_user_returns_404_after() {
+    let e = env().await;
+    let (_, who, op, _) = team(&e).await;
+    let (status, _, _) = delete(&e.app, &format!("/api/users/{}", op.id), &who).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let rows = audit_rows(&e, "user.removed").await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&rows[0].1).unwrap(),
+        json!({"username": "omar"})
+    );
+    let (status, _, b) = get_as(&e.app, &format!("/api/users/{}/sessions", op.id), &who).await;
+    assert_eq!(
+        (status, b["message"].as_str()),
+        (StatusCode::NOT_FOUND, Some("No such user."))
+    );
+    let (status, _, _) = delete(&e.app, &format!("/api/users/{}", op.id), &who).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn create_invite_returns_link_once() {
+    let e = env().await;
+    let (_, who, ..) = team(&e).await;
+    let (status, _, b) = post_as(
+        &e.app,
+        "/api/invites",
+        &who,
+        json!({"role": "operator", "email": "new@example.com"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{b}");
+    let link = b["link"].as_str().unwrap();
+    assert!(
+        link.starts_with("https://ops.example.com/invite?token="),
+        "{link}"
+    );
+    let token = link.split_once("token=").unwrap().1;
+    assert_eq!(b["role"], "operator");
+    assert_eq!(b["email"], "new@example.com");
+    let (_, _, list) = get_as(&e.app, "/api/invites", &who).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["status"], "pending");
+    assert_eq!(list[0]["created_by"], "olga");
+    assert_eq!(list[0]["claimed_by"], Value::Null);
+    assert!(list[0].get("token").is_none() && list[0].get("link").is_none());
+    assert!(!list.to_string().contains(token));
+    let rows = audit_rows(&e, "invite.created").await;
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].1.contains(token) && !rows[0].1.contains("new@example.com"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&rows[0].1).unwrap(),
+        json!({"role": "operator", "has_email": true})
+    );
+}
+
+#[tokio::test]
+async fn owner_role_invite_is_400() {
+    let e = env().await;
+    let (_, who, ..) = team(&e).await;
+    let (status, _, b) = post_as(&e.app, "/api/invites", &who, json!({"role": "owner"})).await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("validation"))
+    );
+}
+
+#[tokio::test]
+async fn bad_email_is_400() {
+    let e = env().await;
+    let (_, who, ..) = team(&e).await;
+    let (status, _, b) = post_as(
+        &e.app,
+        "/api/invites",
+        &who,
+        json!({"role": "viewer", "email": "nope"}),
+    )
+    .await;
+    assert_eq!(
+        (status, b["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("validation"))
+    );
+}
+
+#[tokio::test]
+async fn revoke_invite() {
+    let e = env().await;
+    let (_, who, ..) = team(&e).await;
+    let (_, _, b) = post_as(&e.app, "/api/invites", &who, json!({"role": "viewer"})).await;
+    let id = b["id"].as_str().unwrap();
+    let (status, _, _) = delete(&e.app, &format!("/api/invites/{id}"), &who).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, _, list) = get_as(&e.app, "/api/invites", &who).await;
+    assert!(list.as_array().unwrap().is_empty());
+    assert_eq!(audit_rows(&e, "invite.revoked").await.len(), 1);
+    let (status, _, b) = delete(&e.app, &format!("/api/invites/{id}"), &who).await;
+    assert_eq!(
+        (status, b["message"].as_str()),
+        (StatusCode::NOT_FOUND, Some("No such invite."))
+    );
+}
+
+#[tokio::test]
+async fn allowlist_and_settings_still_need_owner_and_sudo() {
+    let e = env().await;
+    let owner = add(&e, "olga", false, false, false, false).await;
+    let plain = login(&e, &owner).await;
+    let op = add_with_role(&e, "omar", Role::Operator, false, false, false, false).await;
+    let op_sudo = login_sudo(&e, &op).await;
+    let sudo = login_sudo(&e, &owner).await;
+    let add_body = json!({"cidr": "203.0.113.0/24"});
+    let settings = json!({
+        "methods": {"passkey": true, "password_totp": true},
+        "allowlist_scope": "panel"
+    });
+    let cases = [
+        (Method::POST, "/api/allowlist", Some(add_body.clone())),
+        (Method::DELETE, "/api/allowlist/x", None),
+        (Method::PUT, "/api/settings/auth", Some(settings.clone())),
+    ];
+    for (method, uri, body) in cases {
+        let (status, _, b) = call(&e.app, method.clone(), uri, &op_sudo, body.clone()).await;
+        assert_eq!(
+            (status, b["error"].as_str()),
+            (StatusCode::FORBIDDEN, Some("forbidden")),
+            "{uri}"
+        );
+        let (status, _, b) = call(&e.app, method.clone(), uri, &plain, body.clone()).await;
+        assert_eq!(
+            (status, b["error"].as_str()),
+            (StatusCode::FORBIDDEN, Some("sudo_required")),
+            "{uri}"
+        );
+    }
+    let (status, _, _) = post_as(&e.app, "/api/allowlist", &sudo, add_body).await;
+    assert_eq!(status, StatusCode::CREATED);
+}

@@ -150,6 +150,31 @@ impl FromRequestParts<AppState> for RequireOwner {
     }
 }
 
+/// An owner whose session holds a sudo window: the gate for actions on other
+/// users, the allowlist and the sign-in settings. The checks run in a fixed
+/// order, IP gate, session, role, sudo, so a non-owner always gets `forbidden`
+/// and is never asked to confirm with sudo (C8).
+#[derive(Debug, Clone)]
+pub struct RequireOwnerSudo(pub AuthSession);
+
+impl FromRequestParts<AppState> for RequireOwnerSudo {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let meta = ReqMeta::from_request_parts(parts, state).await?;
+        sensitive_ip_gate(state, meta.ip).await?;
+        let auth = AuthSession::from_request_parts(parts, state).await?;
+        if auth.user.role != Role::Owner {
+            return Err(ApiError::forbidden("Only an owner can do this."));
+        }
+        if auth.session.has(StepUp::Sudo, now_unix(&*state.clock)) {
+            Ok(Self(auth))
+        } else {
+            Err(ApiError::sudo_required())
+        }
+    }
+}
+
 /// A request that carries a valid `X-Setup-Token`. Anything else is the same
 /// 404 an unknown route gives, so a probe cannot tell setup is open.
 #[derive(Clone)]
