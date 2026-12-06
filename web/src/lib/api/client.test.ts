@@ -2,7 +2,7 @@ import { goto } from '$app/navigation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { en } from '#lib/i18n/en.ts';
 import { clearSession, registerSudoHandler, session, setCsrf } from '#lib/auth/session.svelte.ts';
-import { api, ApiFailure } from './client';
+import { api, apiDownload, ApiFailure } from './client';
 import { errorText } from './errors';
 
 function json(status: number, body: unknown): Response {
@@ -145,5 +145,29 @@ describe('fixed copy', () => {
     expect(en['error.locked']).toBe('Too many attempts. Try again in 15 minutes.');
     expect(en['error.ipBlocked']).toBe("Access from this network isn't allowed.");
     expect(en['error.mismatch']).toBe("That didn't match. Try again.");
+  });
+
+  it('apiDownload retries after sudo and parses filename', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(403, { error: 'sudo_required', message: 'x' }))
+      .mockResolvedValueOnce(
+        new Response('a,b\r\n', {
+          status: 200,
+          headers: { 'content-disposition': 'attachment; filename="aio-ops-audit-20261206T100000Z.csv"' }
+        })
+      );
+    const unregister = registerSudoHandler(async () => setCsrf('tok-2'));
+    const { blob, filename } = await apiDownload('/api/audit/export?format=csv');
+    unregister();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(filename).toBe('aio-ops-audit-20261206T100000Z.csv');
+    expect(await blob.text()).toBe('a,b\r\n');
+  });
+
+  it('apiDownload falls back to a generic name and fails like api', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('x', { status: 200 }));
+    await expect(apiDownload('/api/audit/export?format=json')).resolves.toMatchObject({ filename: 'download' });
+    fetchMock.mockResolvedValueOnce(json(400, { error: 'validation', message: 'bad' }));
+    await expect(apiDownload('/api/audit/export')).rejects.toMatchObject({ code: 'validation' });
   });
 });

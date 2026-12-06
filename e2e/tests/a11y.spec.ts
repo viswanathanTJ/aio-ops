@@ -5,6 +5,7 @@ import { confirmSudo, ensureOwner, openAccount, signIn, signOut } from '../fixtu
 import { createInvite, displayNameOf } from '../fixtures/invite.ts';
 import { collectCspViolations, expect, expectNoThirdPartyRequests, test } from '../fixtures/server.ts';
 import type { CspViolation } from '../fixtures/helpers.ts';
+import { tamperAuditRow } from '../fixtures/tamper.ts';
 import { totp } from '../fixtures/totp.ts';
 import { addAuthenticator } from '../fixtures/webauthn.ts';
 
@@ -199,6 +200,32 @@ for (const scheme of ['light', 'dark'] as const) {
     } finally {
       await guest.close();
     }
+    axe.check();
+  });
+}
+
+for (const scheme of ['light', 'dark'] as const) {
+  test(`audit screen is accessible (${scheme})`, async ({ page, server }) => {
+    test.setTimeout(120_000);
+    await page.emulateMedia({ colorScheme: scheme });
+    const axe = scanner(page);
+    await signIn(page, await ensureOwner(page, server));
+
+    // The list with a row expanded.
+    await page.getByRole('navigation', { name: en['nav.label'] }).getByRole('link', { name: en['nav.audit'] }).click();
+    const table = page.getByRole('table', { name: en['audit.list'] });
+    await expect(table).toBeVisible();
+    await table.getByRole('button', { name: /^Show details of/ }).first().click();
+    await expect(table.getByText(en['audit.row.hash'])).toBeVisible();
+    await axe.scan('/audit (row expanded)');
+
+    // The banner for a log that was edited behind the server's back.
+    const res = await page.request.get('/api/audit?limit=200');
+    const { entries } = (await res.json()) as { entries: Array<{ seq: number }> };
+    tamperAuditRow(server.dataDir, entries[Math.floor(entries.length / 2)].seq);
+    await page.reload();
+    await expect(page.getByRole('alert')).toBeVisible();
+    await axe.scan('/audit (chain broken)');
     axe.check();
   });
 }

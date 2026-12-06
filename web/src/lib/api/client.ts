@@ -95,10 +95,11 @@ function sessionLost(): void {
 }
 
 /**
- * JSON call to the server. Non-GET calls carry the CSRF token. A `403 sudo_required` asks the user
- * to confirm (see `requestSudo`) and retries once; if they cancel, the original failure is thrown.
+ * One call with the shared rules: a `403 sudo_required` asks the user to confirm (see `requestSudo`)
+ * and retries once (if they cancel, the original failure is thrown), and a 401 clears the session.
+ * Resolves to the response only when it is 2xx.
  */
-export async function api<T>(method: string, path: string, body?: unknown, opts: ApiOptions = {}): Promise<T> {
+async function call(method: string, path: string, body: unknown, opts: ApiOptions): Promise<Response> {
   let res = await send(method, path, body, opts.headers);
   if (res.status === 403 && !opts.noSudoRetry) {
     const failure = await failureOf(res.clone());
@@ -113,6 +114,27 @@ export async function api<T>(method: string, path: string, body?: unknown, opts:
   }
   if (res.status === 401 && !answersWith401(path)) sessionLost();
   if (!res.ok) throw await failureOf(res);
+  return res;
+}
+
+/** JSON call to the server. Non-GET calls carry the CSRF token; see `call` for sudo and 401. */
+export async function api<T>(method: string, path: string, body?: unknown, opts: ApiOptions = {}): Promise<T> {
+  const res = await call(method, path, body, opts);
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
+}
+
+/** The `filename` of a `Content-Disposition: attachment` header, or a generic name. */
+function filenameOf(res: Response): string {
+  const header = res.headers.get('content-disposition') ?? '';
+  return /filename="([^"\\]+)"/.exec(header)?.[1] ?? 'download';
+}
+
+/**
+ * GET a file. Shares `api`'s sudo retry and 401 handling. The body is read whole into a `Blob`,
+ * so a download that is cut off yields a short file, not an error.
+ */
+export async function apiDownload(path: string): Promise<{ blob: Blob; filename: string }> {
+  const res = await call('GET', path, undefined, {});
+  return { blob: await res.blob(), filename: filenameOf(res) };
 }
