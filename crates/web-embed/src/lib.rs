@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 #[folder = "$AIO_OPS_UI_DIR"]
 struct Ui;
 
+const APP_PREFIX: &str = "_app/";
 const IMMUTABLE_PREFIX: &str = "_app/immutable/";
 const IMMUTABLE_CACHE: &str = "public, max-age=31536000, immutable";
 const NO_CACHE: &str = "no-cache";
@@ -39,7 +40,11 @@ async fn serve(method: Method, uri: Uri) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     }
     if method != Method::GET && method != Method::HEAD {
-        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        return (
+            StatusCode::METHOD_NOT_ALLOWED,
+            [(header::ALLOW, HeaderValue::from_static("GET, HEAD"))],
+        )
+            .into_response();
     }
     let rel = path.trim_start_matches('/');
     if !rel.is_empty() && rel != "index.html" {
@@ -51,12 +56,17 @@ async fn serve(method: Method, uri: Uri) -> Response {
         if let Some(res) = file_response(rel, cache) {
             return res;
         }
+        // A missing build asset must stay a 404: index.html under a .js URL
+        // would hide the real error behind a wrong content type.
+        if rel.starts_with(APP_PREFIX) {
+            return StatusCode::NOT_FOUND.into_response();
+        }
     }
     file_response("index.html", NO_CACHE).unwrap_or_else(|| StatusCode::NOT_FOUND.into_response())
 }
 
 /// Serves the embedded UI: files by path, and `index.html` for any other
-/// non-`/api` GET (client-side routes). Paths under `/api` are never served
+/// non-`/api` GET (client-side routes). Missing files under `/_app/` are 404. Paths under `/api` are never served
 /// here.
 pub fn spa_router() -> Router {
     Router::new().fallback(serve)

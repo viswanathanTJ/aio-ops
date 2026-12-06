@@ -104,3 +104,33 @@ fn stub_has_no_inline_scripts() {
     }
     assert!(inline_script_hashes().is_empty());
 }
+
+#[tokio::test]
+async fn missing_app_asset_is_404_not_index() {
+    for uri in [
+        "/_app/immutable/chunks/gone.js",
+        "/_app/immutable/entry/app.deadbeef.js",
+        "/_app/version.json.missing",
+        "/_app/anything",
+    ] {
+        let (status, headers, body) = get(uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        assert!(
+            !headers
+                .get(header::CONTENT_TYPE)
+                .is_some_and(|v| v.to_str().unwrap().starts_with("text/html")),
+            "{uri}"
+        );
+        assert!(!body.contains("<title>"), "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn non_get_is_405_with_allow_header() {
+    let res = spa_router()
+        .oneshot(Request::post("/audit").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(res.headers()[header::ALLOW], "GET, HEAD");
+}
