@@ -2,8 +2,8 @@
 //! setup link, and later enrolment and hook pages. They answer with the SPA
 //! shell, with a status that depends on the link's token.
 
-use aio_ops_auth::setup;
 use aio_ops_auth::token::now_unix;
+use aio_ops_auth::{enrol, setup};
 use aio_ops_web_embed::index_response;
 use axum::Router;
 use axum::extract::rejection::QueryRejection;
@@ -23,6 +23,7 @@ struct TokenQuery {
 pub(crate) fn page_routes(state: AppState) -> Router {
     Router::new()
         .route("/setup", get(setup_page))
+        .route("/enrol", get(enrol_page))
         // Inbound hooks arrive in a later milestone; until then every hook URL is unknown.
         .route("/hooks/{*rest}", any(super::not_found))
         .with_state(state)
@@ -42,6 +43,33 @@ async fn setup_page(
             Ok(open) => open,
             Err(e) => {
                 tracing::error!(error = %e, "cannot check the setup token");
+                false
+            }
+        },
+        Err(e) => {
+            tracing::error!(error = %e, "cannot get a database connection");
+            false
+        }
+    };
+    index_response(if open {
+        StatusCode::OK
+    } else {
+        StatusCode::NOT_FOUND
+    })
+}
+
+/// 200 with a valid enrolment `?token=`, otherwise the same shell with 404 (P2).
+async fn enrol_page(
+    State(state): State<AppState>,
+    query: Result<Query<TokenQuery>, QueryRejection>,
+) -> Response {
+    let token = query.ok().and_then(|Query(q)| q.token).unwrap_or_default();
+    let now = now_unix(&*state.clock);
+    let open = match state.db.acquire().await {
+        Ok(mut c) => match enrol::check(&mut c, &token, now).await {
+            Ok(found) => found.is_some(),
+            Err(e) => {
+                tracing::error!(error = %e, "cannot check the enrolment token");
                 false
             }
         },

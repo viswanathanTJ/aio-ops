@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE enrolment_links SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "e1703204d667a15956ae0429b37b5686e0cff874fcca0c09ff882d7a91d4e029"
+}

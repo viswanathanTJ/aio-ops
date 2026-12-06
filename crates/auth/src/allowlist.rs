@@ -21,6 +21,21 @@ pub struct Entry {
     pub created_at: i64,
 }
 
+/// The longest note an entry can carry, in characters.
+pub const NOTE_MAX: usize = 200;
+
+/// Trims a note; a blank one is no note. Over [`NOTE_MAX`] characters is a
+/// `Validation`. Every way of adding an entry (API, CLI) goes through this.
+pub fn clean_note(note: Option<&str>) -> Result<Option<&str>, AuthError> {
+    let note = note.map(str::trim).filter(|n| !n.is_empty());
+    if note.is_some_and(|n| n.chars().count() > NOTE_MAX) {
+        return Err(AuthError::Validation(format!(
+            "A note can be at most {NOTE_MAX} characters."
+        )));
+    }
+    Ok(note)
+}
+
 fn invalid() -> AuthError {
     AuthError::Validation(ENTRY_RULE.to_owned())
 }
@@ -212,6 +227,20 @@ mod tests {
                 other => panic!("{bad}: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn clean_note_trims_blanks_and_caps() {
+        assert_eq!(clean_note(None).unwrap(), None);
+        assert_eq!(clean_note(Some("  \t ")).unwrap(), None);
+        assert_eq!(clean_note(Some("  hi ")).unwrap(), Some("hi"));
+        let ok = "é".repeat(NOTE_MAX);
+        assert_eq!(clean_note(Some(&ok)).unwrap(), Some(ok.as_str()));
+        let long = "é".repeat(NOTE_MAX + 1);
+        assert!(matches!(
+            clean_note(Some(&long)),
+            Err(crate::AuthError::Validation(m)) if m.contains("200")
+        ));
     }
 
     #[test]

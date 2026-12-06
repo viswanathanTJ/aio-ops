@@ -1,8 +1,10 @@
 //! Users, tokens and sign-in primitives for AIO Ops.
 
 pub mod allowlist;
+pub mod breakglass;
 pub mod challenges;
 pub mod csrf;
+pub mod enrol;
 pub mod error;
 pub mod guards;
 pub mod lockout;

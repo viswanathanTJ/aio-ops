@@ -1,5 +1,6 @@
 pub(crate) mod allowlist;
 pub(crate) mod auth;
+pub(crate) mod enrol;
 pub(crate) mod health;
 pub(crate) mod host;
 pub(crate) mod me;
@@ -69,6 +70,13 @@ pub fn api_routes(state: AppState) -> Router {
             "/api/settings/auth",
             get(settings::get_auth).put(settings::put_auth),
         )
+        .route("/api/enrol/info", get(enrol::enrol_info))
+        .route("/api/enrol/passkey/start", post(enrol::enrol_passkey_start))
+        .route(
+            "/api/enrol/passkey/finish",
+            post(enrol::enrol_passkey_finish),
+        )
+        .route("/api/enrol/finish", post(enrol::enrol_finish))
         .route("/api/setup/state", get(setup::get_state))
         .route("/api/setup/owner", post(setup::owner))
         .route("/api/setup/passkey/start", post(setup::passkey_start))

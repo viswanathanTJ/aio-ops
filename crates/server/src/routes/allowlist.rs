@@ -23,8 +23,6 @@ use crate::routes::settings::AllowlistScope;
 use crate::util::internal;
 use crate::{ApiError, AppState, ErrorBody};
 
-const NOTE_MAX: usize = 200;
-
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AllowlistView {
     pub entries: Vec<EntryView>,
@@ -141,16 +139,7 @@ pub(crate) async fn add(
     ApiJson(body): ApiJson<AddEntryBody>,
 ) -> Result<(StatusCode, Json<EntryView>), ApiError> {
     let net = parse_entry(&body.cidr)?;
-    let note = body
-        .note
-        .as_deref()
-        .map(str::trim)
-        .filter(|n| !n.is_empty());
-    if note.is_some_and(|n| n.chars().count() > NOTE_MAX) {
-        return Err(ApiError::validation(format!(
-            "A note can be at most {NOTE_MAX} characters."
-        )));
-    }
+    let note = allowlist::clean_note(body.note.as_deref())?;
     let now = now_unix(&*state.clock);
     let mut tx = immediate(&state).await?;
     let entry = allowlist::add(&mut tx, net, note, &owner.0.user.id, now).await?;

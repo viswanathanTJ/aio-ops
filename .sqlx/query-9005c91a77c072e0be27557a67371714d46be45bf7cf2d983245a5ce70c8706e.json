@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT l.id AS \"id!\", l.user_id AS \"user_id!\"\n           FROM enrolment_links l JOIN users u ON u.id = l.user_id\n           WHERE l.token_hash = ? AND l.used_at IS NULL AND l.expires_at > ?\n             AND u.disabled_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "enrolment_links",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "user_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "enrolment_links",
+            "name": "user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "9005c91a77c072e0be27557a67371714d46be45bf7cf2d983245a5ce70c8706e"
+}

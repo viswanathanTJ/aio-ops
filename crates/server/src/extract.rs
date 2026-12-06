@@ -4,7 +4,7 @@ use std::net::IpAddr;
 
 use aio_ops_auth::sessions::{self, Session, StepUp};
 use aio_ops_auth::settings::{self, AllowlistScope};
-use aio_ops_auth::{Role, User, allowlist, setup, token::now_unix, users};
+use aio_ops_auth::{Role, User, allowlist, enrol, setup, token::now_unix, users};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, FromRequestParts, Request};
 use axum::http::header::USER_AGENT;
@@ -165,6 +165,37 @@ impl FromRequestParts<AppState> for SetupToken {
             Ok(Self(token.to_owned()))
         } else {
             Err(ApiError::not_found())
+        }
+    }
+}
+
+/// A request that carries a valid `X-Enrol-Token`: an unused, unexpired
+/// enrolment link. Anything else is the same 404 an unknown route gives.
+#[derive(Debug, Clone)]
+pub struct EnrolToken {
+    pub link_id: String,
+    pub user_id: String,
+}
+
+pub const ENROL_TOKEN_HEADER: &str = "x-enrol-token";
+
+impl FromRequestParts<AppState> for EnrolToken {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let token = parts
+            .headers
+            .get(ENROL_TOKEN_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(ApiError::not_found)?;
+        let now = now_unix(&*state.clock);
+        let mut c = state.db.acquire().await.map_err(|e| {
+            tracing::error!(error = %e, "cannot get a database connection");
+            ApiError::internal()
+        })?;
+        match enrol::check(&mut c, token, now).await? {
+            Some((link_id, user_id)) => Ok(Self { link_id, user_id }),
+            None => Err(ApiError::not_found()),
         }
     }
 }

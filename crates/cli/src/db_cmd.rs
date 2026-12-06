@@ -1,7 +1,10 @@
 //! What every command that touches the database shares: dropping root, opening
 //! the database as the server user and writing audit entries as the operator.
 
+use std::future::Future;
 use std::os::unix::fs::DirBuilderExt;
+use std::path::PathBuf;
+use std::process::ExitCode;
 use std::sync::Arc;
 
 use aio_ops_audit::{Audit, LocalKey};
@@ -30,6 +33,83 @@ impl CliDb {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .context("cannot start a write transaction")
+    }
+}
+
+/// What a break-glass command answers with.
+pub enum Outcome {
+    /// Printed to stdout; exit 0.
+    Done(String),
+    /// The input was not acceptable; printed to stderr, exit 2.
+    Usage(String),
+    /// The command could not do what was asked; printed to stderr, exit 1.
+    Failed(String),
+}
+
+/// Runs one break-glass command: loads the config, opens the database as the
+/// server user, runs `f` and turns its [`Outcome`] into output and an exit code.
+pub fn run_command<F, Fut>(name: &str, config: Option<PathBuf>, f: F) -> ExitCode
+where
+    F: FnOnce(CliDb) -> Fut,
+    Fut: Future<Output = anyhow::Result<Outcome>>,
+{
+    let cfg = match crate::server_cmd::load_config(config.as_deref()) {
+        Ok(c) => c,
+        Err(code) => return code,
+    };
+    init_tracing();
+    let result = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(anyhow::Error::from)
+        .and_then(|rt| {
+            rt.block_on(async {
+                let db = open(cfg).await?;
+                f(db).await
+            })
+        });
+    match result {
+        Ok(Outcome::Done(text)) => {
+            println!("{text}");
+            ExitCode::SUCCESS
+        }
+        Ok(Outcome::Usage(msg)) => {
+            eprintln!("{msg}");
+            ExitCode::from(2)
+        }
+        Ok(Outcome::Failed(msg)) => {
+            eprintln!("{msg}");
+            ExitCode::from(1)
+        }
+        Err(e) => {
+            eprintln!("{name}: {e:#}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+impl CliDb {
+    /// Appends an audit entry for this command, attributed to the operator.
+    pub async fn record(
+        &self,
+        action: &str,
+        target: Option<String>,
+        summary: serde_json::Value,
+    ) -> anyhow::Result<()> {
+        self.audit
+            .append(aio_ops_audit::AuditEntry {
+                actor_kind: aio_ops_audit::ActorKind::Cli,
+                actor_id: Some(self.actor.clone()),
+                ip: None,
+                user_agent: None,
+                action: action.to_owned(),
+                target,
+                summary,
+                result: aio_ops_audit::AuditResult::Ok,
+            })
+            .await
+            .context("cannot write the audit entry")?;
+        Ok(())
     }
 }
 
