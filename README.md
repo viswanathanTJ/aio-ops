@@ -29,7 +29,7 @@ All features below are planned. The milestone is shown next to each area.
 ### First-run setup and hardening (planned: M0)
 - One-time setup token printed at install; expires after 30 minutes or first use. (M0b)
 - Setup finishes only after one passkey (a second is optional), acknowledged recovery codes, a
-  downloaded recovery kit, an IP allowlist decision and a passing notification test.
+  downloaded recovery kit, an IP allowlist decision (M0b) and a passing notification test (M1).
 - Discovery (read-only) of containers, compose projects, systemd services,
   crontabs and timers, nginx sites, local Postgres/MySQL and listening ports.
 - Adopt any discovered item in place.
@@ -200,8 +200,9 @@ All features below are planned. The milestone is shown next to each area.
 
 Install and start the server (see the install notes for your platform), then:
 
-1. Get the setup link. The server prints it to its log at first start:
-   `journalctl -u aio-ops-server -n 50`. If it has scrolled away or expired, run
+1. Get the setup link. The server prints a new link to its log at every start while
+   setup is open, and each new link replaces the earlier one, so after a restart use the
+   latest: `journalctl -u aio-ops-server -n 50`. If it has scrolled away or expired, run
    `sudo aio-ops setup-token` on the server. It prints a fresh link that works for
    30 minutes and replaces any earlier link. Once setup is complete the command refuses.
 2. Open the link in your browser, for example `https://ops.example.com/setup?token=...`.
@@ -210,7 +211,10 @@ Install and start the server (see the install notes for your platform), then:
 5. Download the recovery kit (see below).
 6. Decide the IP allowlist: add your current IP, or leave it empty for now.
    An empty allowlist lets everyone in, and the owner sees a banner saying so.
-7. Run the notification test and finish. You are signed in as the Owner.
+   If the page warns that your address looks like the reverse proxy, fix the proxy
+   first (see "Behind a reverse proxy" below).
+7. Optionally set a password and an authenticator app (you can also do this later in
+   My account), then press Finish setup. You are signed in as the Owner.
 
 ### Signing in and recovery
 
@@ -239,7 +243,29 @@ The allowlist (IP addresses or CIDR ranges, for example `203.0.113.0/24`) has tw
 
 An empty allowlist means everyone is allowed, and the owner sees a banner. A change
 that would block your own IP asks you to type a confirmation first. Deploy hooks
-(`/hooks/*`) are exempt; they use their own bearer tokens.
+(`/hooks/*`) are exempt from the allowlist; they arrive in a later milestone and
+every `/hooks/*` path answers 404 in M0b. `/api/health` is behind the whole-panel
+allowlist like everything else, so a local probe from `127.0.0.1` needs that address
+on the list.
+
+#### Behind a reverse proxy
+
+AIO Ops takes the client address from `X-Forwarded-For` only when the request comes
+from an address in `trusted_proxies` (config file, for example
+`trusted_proxies = ["127.0.0.1/32"]`). The proxy must send that header, or every visitor
+looks like the proxy (`127.0.0.1`): "allow my current address" would then allow
+everyone, and all visitors would share one lockout and one rate limit. With nginx:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8484;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
+Setup and the Security page warn you when the address they see is loopback or a
+trusted proxy.
 
 If you are locked out, use break-glass. Run these as root over SSH on the server.
 They work while the server runs and change the database directly:
