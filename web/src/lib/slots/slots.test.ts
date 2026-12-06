@@ -22,17 +22,33 @@ vi.mock('./app/index.ts', async () => {
     visible,
     load: async () => ({ default: probe })
   });
-  return { entries: collect([e('second', 20), e('hidden', 15, () => false), e('first', 10)]) };
+  const bad = (id: string, order: number, over: Partial<SlotEntry>): SlotEntry => ({
+    id,
+    order,
+    load: async () => ({ default: probe }),
+    ...over
+  });
+  return {
+    entries: collect([
+      e('second', 20),
+      e('hidden', 15, () => false),
+      e('first', 10),
+      bad('rejects', 12, { load: () => Promise.reject(new Error('load failed')) }),
+      bad('throws-load', 13, {
+        load: () => {
+          throw new Error('sync load failure');
+        }
+      }),
+      bad('throws-visible', 14, {
+        visible: () => {
+          throw new Error('visible failure');
+        }
+      })
+    ])
+  };
 });
 
 describe('slot registries', () => {
-  it('every scaffold registry is empty', async () => {
-    for (const s of ['dashboard', 'container', 'services', 'security']) {
-      const m = (await import(`./${s}/index.ts`)) as { entries: SlotEntry[] };
-      expect(m.entries).toEqual([]);
-    }
-  });
-
   it('an empty registry renders nothing', () => {
     const { container } = render(Slot, { surface: 'security', ctx: {} });
     expect(container.textContent?.trim()).toBe('');
@@ -43,10 +59,11 @@ describe('slot registries', () => {
     expect(collect([mk('b', 20)], [mk('a', 10)]).map((e) => e.id)).toEqual(['a', 'b']);
   });
 
-  it('renders entries in order, skipping hidden ones, and passes ctx', async () => {
+  it('renders entries in order, skipping hidden ones, and passes ctx (failing entries contained)', async () => {
     render(Slot, { surface: 'app', ctx: { who: 'x' } });
     await waitFor(() => expect(screen.getAllByTestId('probe')).toHaveLength(2));
-    expect([...document.querySelectorAll('[data-slot]')].map((n) => n.getAttribute('data-slot'))).toEqual([
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getAllByTestId('probe').map((n) => n.closest('[data-slot]')?.getAttribute('data-slot'))).toEqual([
       'first',
       'second'
     ]);

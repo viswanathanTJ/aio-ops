@@ -7,15 +7,29 @@
   import { entries as services } from '#lib/slots/services/index.ts';
   import { collect, type SlotCtx, type SlotEntry } from '#lib/slots/types.ts';
 
-  type Surface = 'dashboard' | 'container' | 'services' | 'security' | 'app';
-  const registries: Record<Surface, SlotEntry[]> = { dashboard, container, services, security, app };
+  const registries = { dashboard, container, services, security, app };
+  type Surface = keyof typeof registries;
 
   let { surface, ctx = {} }: { surface: Surface; ctx?: SlotCtx } = $props();
 
-  const visible = $derived(collect(registries[surface]).filter((e) => !e.visible || e.visible(ctx)));
+  const isVisible = (e: SlotEntry) => {
+    try {
+      return !e.visible || e.visible(ctx);
+    } catch {
+      return false;
+    }
+  };
+  const visible = $derived(collect(registries[surface] as SlotEntry[]).filter(isVisible));
   const loads: Record<string, ReturnType<SlotEntry['load']>> = {};
   const load = (e: SlotEntry) => {
-    return (loads[e.id] ??= e.load());
+    if (!(e.id in loads)) {
+      try {
+        loads[e.id] = e.load();
+      } catch (err) {
+        loads[e.id] = Promise.reject(err);
+      }
+    }
+    return loads[e.id];
   };
 </script>
 
@@ -24,6 +38,8 @@
     {#await load(entry) then mod}
       {@const Entry = mod.default as Component<{ ctx: SlotCtx }>}
       <Entry {ctx} />
+    {:catch}
+      <!-- a failed entry renders nothing; its siblings are unaffected -->
     {/await}
   </div>
 {/each}

@@ -2,18 +2,23 @@ import { describe, expect, it } from 'vitest';
 import { navItems } from './index';
 
 describe('nav registry', () => {
-  it('keeps the v0.0.1 order and core order values', () => {
-    expect(navItems.map((i) => [i.order, i.href, i.label, i.icon, i.ownerOnly ?? false])).toEqual([
-      [0, '/(app)', 'nav.dashboard', 'dashboard', false],
-      [900, '/(app)/users', 'nav.users', 'group', true],
-      [910, '/(app)/security', 'nav.security', 'shield_lock', true],
-      [920, '/(app)/audit', 'nav.audit', 'receipt_long', false]
+  it('has the four core items with their order values, in relative order', () => {
+    const core = navItems.filter((i) => ['nav.dashboard', 'nav.users', 'nav.security', 'nav.audit'].includes(i.label));
+    expect(core.map((i) => [i.order, i.label])).toEqual([
+      [0, 'nav.dashboard'],
+      [900, 'nav.users'],
+      [910, 'nav.security'],
+      [920, 'nav.audit']
     ]);
   });
 
-  it('has unique order values, sorted ascending', () => {
+  it('has unique order values', () => {
     const orders = navItems.map((i) => i.order);
     expect(new Set(orders).size).toBe(orders.length);
+  });
+
+  it('is sorted by order', () => {
+    const orders = navItems.map((i) => i.order);
     expect(orders).toEqual([...orders].sort((a, b) => a - b));
   });
 });

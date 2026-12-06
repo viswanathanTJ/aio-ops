@@ -65,7 +65,11 @@ describe('i18n', () => {
     }
 
     it('en/core.ts equals the v0.0.1 en object', () => {
-      expect(core).toEqual(en_v001);
+      // nav.dashboard may be relabelled by M1 (contracts §h); it must still exist.
+      expect(core).toHaveProperty('nav.dashboard');
+      const without = (o: Record<string, string>) =>
+        Object.fromEntries(Object.entries(o).filter(([k]) => k !== 'nav.dashboard'));
+      expect(without(core)).toEqual(without(en_v001));
     });
   });
 });

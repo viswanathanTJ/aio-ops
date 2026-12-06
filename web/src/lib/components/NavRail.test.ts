@@ -25,15 +25,12 @@ describe('NavRail', () => {
     expect(screen.getByRole('link', { name: en['nav.dashboard'] })).toBeVisible();
   });
 
-  it('renders the v0.0.1 order for an owner', () => {
+  it('renders the core items in order for an owner', () => {
     signInAs('owner');
     render(NavRail);
     const names = screen.getAllByRole('link').map((a) => a.textContent?.replace(/\s+/g, ' ').trim());
-    expect(names.map((n) => n?.replace(/^\S+ /, ''))).toEqual([
-      en['nav.dashboard'],
-      en['nav.users'],
-      en['nav.security'],
-      en['nav.audit']
-    ]);
+    const labels = names.map((n) => n?.replace(/^\S+ /, ''));
+    const core: string[] = [en['nav.dashboard'], en['nav.users'], en['nav.security'], en['nav.audit']];
+    expect(labels.filter((l) => core.includes(l as string))).toEqual(core);
   });
 });
