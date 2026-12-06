@@ -4,7 +4,7 @@ import { en } from '../../web/src/lib/i18n/en.ts';
 import { confirmSudo, ensureOwner, openAccount, signIn, signOut } from '../fixtures/owner.ts';
 import { createInvite, displayNameOf } from '../fixtures/invite.ts';
 import { collectCspViolations, expect, expectNoThirdPartyRequests, test } from '../fixtures/server.ts';
-import type { CspViolation } from '../fixtures/helpers.ts';
+import { templateRegex, type CspViolation } from '../fixtures/helpers.ts';
 import { tamperAuditRow } from '../fixtures/tamper.ts';
 import { totp } from '../fixtures/totp.ts';
 import { addAuthenticator } from '../fixtures/webauthn.ts';
@@ -15,12 +15,28 @@ test.use({ isolated: true });
 
 const TAGS = ['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'];
 
+// The one accepted exception, documented in shell.spec.ts: SvelteKit's route announcer carries
+// an inline style (it fires on every full page load; the report names the document, not the
+// element, and the app's script chunk as its source). Only that report is let through: a blocked
+// <style> element, a script or anything else is a violation, and `scan` rejects an inline
+// style on any element but the announcer.
+const isAnnouncerStyleBlock = (v: CspViolation) =>
+  v.source === 'event'
+    ? v.violatedDirective === 'style-src-attr' && v.blockedURI === 'inline' && v.sourceFile.includes('/_app/immutable/')
+    : /^Applying inline style violates/.test(v.sample);
+
 /** Fails the test at the end with every serious or critical axe violation found, per page. */
 function scanner(page: Page) {
   const found: string[] = [];
   return {
     async scan(label: string) {
       await page.waitForLoadState('networkidle');
+      // Only SvelteKit's route announcer may carry an inline style (see `isAnnouncerStyleBlock`).
+      // A popover is placed from script through the CSSOM (`el.style.top = ...`), which the CSP does not govern.
+      const styled = await page.$$eval('[style]:not([popover])', (els) =>
+        els.map((e) => e.id || e.tagName).filter((id) => id !== 'svelte-announcer')
+      );
+      if (styled.length > 0) found.push(`${label}: inline style on ${styled.join(', ')}`);
       const { violations } = await new AxeBuilder({ page }).withTags(TAGS).analyze();
       for (const v of violations) {
         if (v.impact === 'serious' || v.impact === 'critical') {
@@ -113,7 +129,7 @@ for (const scheme of ['light', 'dark'] as const) {
     expect(link, reset.stdout + reset.stderr).toBeTruthy();
     const enrolAuth = await addAuthenticator(page);
     await page.goto(link!);
-    await expect(heading(`Register a new passkey for ${owner.username}`)).toBeVisible();
+    await expect(heading(en['enrol.heading'].replace('{username}', owner.username))).toBeVisible();
     await axe.scan('/enrol');
     await page.getByRole('button', { name: en['enrol.create'] }).click();
     await page.getByRole('button', { name: en['enrol.finish'] }).click();
@@ -145,12 +161,6 @@ for (const scheme of ['light', 'dark'] as const) {
     }
 
     axe.check();
-    // The one accepted exception, documented in shell.spec.ts: SvelteKit's route announcer carries
-    // an inline style (it fires on every full page load). Anything else is a violation.
-    const isAnnouncerStyleBlock = (v: CspViolation) =>
-      v.source === 'event'
-        ? v.violatedDirective.startsWith('style-src') && v.blockedURI === 'inline'
-        : /^Applying inline style violates/.test(v.sample);
     expect(csp.all().filter((v) => !isAnnouncerStyleBlock(v)), 'CSP violations').toEqual([]);
   });
 }
@@ -159,6 +169,8 @@ for (const scheme of ['light', 'dark'] as const) {
   test(`users and invite screens are accessible (${scheme})`, async ({ page, server, browser }) => {
     test.setTimeout(120_000);
     await page.emulateMedia({ colorScheme: scheme });
+    expectNoThirdPartyRequests(page);
+    const csp = await collectCspViolations(page);
     const axe = scanner(page);
     await signIn(page, await ensureOwner(page, server));
 
@@ -187,6 +199,19 @@ for (const scheme of ['light', 'dark'] as const) {
       await guestPage.getByRole('button', { name: en['invite.accept.continue'], exact: true }).click();
       await expect(guestPage.getByRole('heading', { name: en['invite.accept.method.title'] })).toBeVisible();
       await invite.scan('/invite (method)');
+
+      // The owner's Users screen now lists the pending invitee: open their actions menu, which is
+      // drawn in the top layer, and close it with Escape.
+      const menuName = en['users.menu.open'].replace('{name}', displayNameOf('olive'));
+      await page.goto('/users');
+      const trigger = page.getByRole('button', { name: menuName });
+      await trigger.click();
+      const actions = page.getByRole('group', { name: menuName });
+      await expect(actions.getByRole('button', { name: en['users.action.remove'] })).toBeVisible();
+      await axe.scan('/users (actions menu)');
+      await page.keyboard.press('Escape');
+      await expect(actions).toBeHidden();
+      await expect(trigger).toBeFocused();
       await guestPage.getByRole('button', { name: en['invite.accept.password'], exact: true }).click();
       await expect(guestPage.getByLabel(en['invite.accept.password.label'])).toBeVisible();
       await invite.scan('/invite (password)');
@@ -201,6 +226,7 @@ for (const scheme of ['light', 'dark'] as const) {
       await guest.close();
     }
     axe.check();
+    expect(csp.all().filter((v) => !isAnnouncerStyleBlock(v)), 'CSP violations').toEqual([]);
   });
 }
 
@@ -215,7 +241,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await page.getByRole('navigation', { name: en['nav.label'] }).getByRole('link', { name: en['nav.audit'] }).click();
     const table = page.getByRole('table', { name: en['audit.list'] });
     await expect(table).toBeVisible();
-    await table.getByRole('button', { name: /^Show details of/ }).first().click();
+    await table.getByRole('button', { name: templateRegex(en['audit.row.show']) }).first().click();
     await expect(table.getByText(en['audit.row.hash'])).toBeVisible();
     await axe.scan('/audit (row expanded)');
 

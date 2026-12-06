@@ -1,6 +1,7 @@
 import { expect, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { en } from '../../web/src/lib/i18n/en.ts';
 import { sudoThen } from './owner.ts';
+import type { Server } from './server.ts';
 import { totp } from './totp.ts';
 import { addAuthenticator, type VirtualAuthenticator } from './webauthn.ts';
 
@@ -43,18 +44,13 @@ export async function createInvite(page: Page, role: 'operator' | 'viewer', emai
   return url;
 }
 
-/** The server's test clock, found from the link's own origin (test-hook builds only). */
-async function serverNow(link: string): Promise<number> {
-  const res = await fetch(`${new URL(link).origin}/__test/clock`);
-  return ((await res.json()) as { now: number }).now;
-}
-
 /**
  * Opens `link` in a new browser context, fills the profile, adds the chosen sign-in method,
  * finishes, saves the recovery codes and waits for the app to open signed in.
  */
 export async function acceptInvite(
   browser: Browser,
+  server: Pick<Server, 'clock'>,
   link: string,
   opts: { username: string; method: 'passkey' | 'password' }
 ): Promise<Invitee> {
@@ -80,7 +76,7 @@ export async function acceptInvite(
     await page.getByText(en['totp.manual']).click();
     invitee.totpSecret = (await page.getByTestId('totp-secret').textContent())!.trim();
     invitee.password = INVITEE_PASSWORD;
-    await page.getByLabel(en['totp.code']).fill(totp(invitee.totpSecret, await serverNow(link)));
+    await page.getByLabel(en['totp.code']).fill(totp(invitee.totpSecret, await server.clock.now()));
     await button(en['totp.confirm']).click();
     await expect(page.getByText(en['totp.done'])).toBeVisible();
   }

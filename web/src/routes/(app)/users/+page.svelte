@@ -60,12 +60,24 @@
     }
   }
 
-  const refresh = () => Promise.all([reloadUsers(), reloadInvites()]).then(() => undefined);
+  /**
+   * Reloads both lists after a change that already went through. A failed reload is shown, but it
+   * does not undo the change: the caller still reports success.
+   */
+  const refresh = () =>
+    Promise.all([reloadUsers(), reloadInvites()]).then(
+      () => undefined,
+      () => {
+        error = t('users.error.load');
+      }
+    );
 
   function changeRole(user: UserView, role: RoleName): Promise<boolean> {
     if (role === user.role) return Promise.resolve(true);
     return run(async () => {
       await api('PATCH', `/api/users/${encodeURIComponent(user.id)}`, { role });
+      // Show the new role even if the reload below fails.
+      if (users) users = users.map((u) => (u.id === user.id ? { ...u, role } : u));
       if (user.you) {
         // The server replaced this session: the CSRF token and the role may have changed.
         await loadSession();
@@ -105,7 +117,7 @@
 
   function afterSessionsDialog() {
     viewing = null;
-    void refresh().catch(() => undefined);
+    void refresh();
   }
 
   const statusKey = (status: string): MessageKey =>

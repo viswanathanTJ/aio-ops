@@ -73,6 +73,12 @@ a {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
+/* Pages move focus to their heading on every step change; keep that visible, with a little room. */
+h1[tabindex='-1']:focus-visible,
+h2[tabindex='-1']:focus-visible {
+  outline-offset: 4px;
+  border-radius: var(--r-s);
+}
 .mono {
   font-family: var(--mono);
   font-size: 12.5px;

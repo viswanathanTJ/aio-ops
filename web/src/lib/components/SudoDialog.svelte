@@ -21,6 +21,8 @@
   let code = $state('');
   let challenge: SudoStart | null = null;
   let settle: { resolve: () => void; reject: (e: Error) => void } | null = null;
+  /** The request the open dialog answers, so a second `open()` joins it instead of orphaning it. */
+  let current: Promise<void> | null = null;
 
   const titleId = $props.id();
 
@@ -34,7 +36,8 @@
   });
 
   function open(): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
+    if (settle && current) return current;
+    current = new Promise<void>((resolve, reject) => {
       settle = { resolve, reject };
       phase = 'loading';
       error = null;
@@ -45,6 +48,7 @@
       dialog.showModal();
       void begin();
     });
+    return current;
   }
 
   async function begin() {

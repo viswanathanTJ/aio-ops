@@ -61,12 +61,17 @@
     info = await call<InviteInfo>('GET', '/api/invite/info');
   };
 
-  /** A 404 or 410 means the link no longer works; anything else is shown as text. */
+  /**
+   * A 404 or 410 means the link no longer works: show that view and drop the stale token, so a
+   * reload does not ask the server again. Resolves to the text for anything else.
+   */
   function failed(e: unknown): string | null {
-    if (e instanceof ApiFailure && e.status === 404) phase = 'not-found';
-    else if (e instanceof ApiFailure && e.status === 410) phase = 'expired';
-    else return e instanceof ApiFailure ? errorText(e, 'signin') : t('error.passkeyFailed');
-    return null;
+    if (e instanceof ApiFailure && (e.status === 404 || e.status === 410)) {
+      phase = e.status === 410 ? 'expired' : 'not-found';
+      sessionStorage.removeItem(TOKEN_KEY);
+      return null;
+    }
+    return e instanceof ApiFailure ? errorText(e, 'signin') : t('error.passkeyFailed');
   }
 
   onMount(() => {
@@ -91,7 +96,8 @@
         email = info?.email ?? '';
         phase = 'accept';
       } catch (e) {
-        phase = e instanceof ApiFailure && e.status === 404 ? 'not-found' : e instanceof ApiFailure && e.status === 410 ? 'expired' : 'failed';
+        // A refused link is a view of its own; anything else (network, server) is a plain load failure.
+        if (failed(e) !== null) phase = 'failed';
       }
     })();
     return stopGuard;
@@ -186,7 +192,10 @@
     <p class="muted">{t('error.expired')}</p>
   </div>
 {:else if phase === 'failed'}
-  <Banner kind="error" message={t('invite.accept.error.load')} />
+  <div class="step">
+    <h1 tabindex="-1" bind:this={heading}>{t('invite.accept.failed.title')}</h1>
+    <Banner kind="error" message={t('invite.accept.error.load')} />
+  </div>
 {:else if phase === 'codes'}
   <div class="step">
     <h1 tabindex="-1" bind:this={heading}>{t('invite.accept.codes.title')}</h1>
@@ -263,9 +272,6 @@
     margin: 0 0 6px;
     font-size: 28px;
     font-weight: 400;
-  }
-  h1:focus {
-    outline: none;
   }
   p {
     margin: 0;

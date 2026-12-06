@@ -72,6 +72,13 @@ async function openMenu(name: string) {
   await fireEvent.click(screen.getByRole('button', { name: en['users.menu.open'].replace('{name}', name) }));
 }
 
+/** The open actions menu of a user: a labelled group of plain buttons (a disclosure, not an ARIA menu). */
+const menuOf = (name: string) =>
+  within(screen.getByLabelText(en['users.menu.open'].replace('{name}', name), { selector: '[role="group"]' }));
+/** An action in the open menu. jsdom hides `popover` elements (and cannot show them), so these queries say `hidden`. */
+const menuItem = (name: string) => screen.getByRole('button', { name, hidden: true });
+const noMenuItem = (name: string) => screen.queryByRole('button', { name, hidden: true });
+
 describe('users page', () => {
   beforeEach(() => {
     vi.resetAllMocks();
@@ -107,6 +114,40 @@ describe('users page', () => {
     expect(within(rows[2]).getByRole('button', { name: /Revoke/ })).toBeEnabled();
   });
 
+  it('the sessions link is named with the count it shows', async () => {
+    signInAs('owner');
+    serve();
+    render(Page);
+    await screen.findByText('Pat Ops');
+    const link = within(rowOf('Owen Owner')).getByRole('button', { name: /View sessions for Owen Owner/ });
+    // WCAG 2.5.3: the visible text is part of the accessible name.
+    expect(link.textContent?.trim()).toBe(String(me.live_sessions));
+    expect(link).toHaveAccessibleName(
+      en['users.sessions.view'].replace('{name}', 'Owen Owner').replace('{n}', String(me.live_sessions))
+    );
+  });
+
+  it('keeps the new role and shows the reload error when only the reload fails', async () => {
+    signInAs('owner');
+    let patched = false;
+    fetchMock.mockImplementation(async (url, init) => {
+      const route = `${init?.method ?? 'GET'} ${String(url)}`;
+      if (route === 'PATCH /api/users/u2') {
+        patched = true;
+        return json(200, { ...ops, role: 'viewer' });
+      }
+      if (route === 'GET /api/users') return patched ? json(500, { error: 'internal', message: '' }) : json(200, [me, ops, off, pend]);
+      if (route === 'GET /api/invites') return json(200, invites);
+      throw new Error(`unexpected ${route}`);
+    });
+    render(Page);
+    await screen.findByText('Pat Ops');
+    const select = within(rowOf('Pat Ops')).getByRole('combobox');
+    await fireEvent.change(select, { target: { value: 'viewer' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent(en['users.error.load']);
+    expect(within(rowOf('Pat Ops')).getByRole('combobox')).toHaveValue('viewer');
+  });
+
   it('revoking an invite sends DELETE and reloads', async () => {
     signInAs('owner');
     serve({ 'DELETE /api/invites/i3': () => new Response(null, { status: 204 }) });
@@ -137,10 +178,10 @@ describe('users page', () => {
     render(Page);
     await screen.findByText('Pat Ops');
     await openMenu('Owen Owner');
-    expect(screen.queryByRole('menuitem')).toBeNull();
+    expect(menuOf('Owen Owner').queryAllByRole('button', { hidden: true })).toHaveLength(0);
     await openMenu('Owen Owner'); // close
     await openMenu('Pat Ops');
-    const items = screen.getAllByRole('menuitem');
+    const items = menuOf('Pat Ops').getAllByRole('button', { hidden: true });
     expect(items).toHaveLength(3);
     expect(items[0]).toHaveAccessibleName(en['users.action.signOut']);
     expect(items[1]).toHaveAccessibleName(en['users.action.disable']);
@@ -153,11 +194,11 @@ describe('users page', () => {
     render(Page);
     await screen.findByText('Pat Ops');
     await openMenu('Pia Pending');
-    expect(screen.queryByRole('menuitem', { name: en['users.action.disable'] })).toBeNull();
-    expect(screen.queryByRole('menuitem', { name: en['users.action.enable'] })).toBeNull();
+    expect(noMenuItem(en['users.action.disable'])).toBeNull();
+    expect(noMenuItem(en['users.action.enable'])).toBeNull();
     await openMenu('Pia Pending');
     await openMenu('Dee Off');
-    await fireEvent.click(screen.getByRole('menuitem', { name: en['users.action.enable'] }));
+    await fireEvent.click(menuItem(en['users.action.enable']));
     await waitFor(() => expect(bodyOf('PATCH /api/users/u3')).toEqual({ disabled: false }));
   });
 
@@ -189,7 +230,7 @@ describe('users page', () => {
     render(Page);
     await screen.findByText('Pat Ops');
     await openMenu('Pat Ops');
-    await fireEvent.click(screen.getByRole('menuitem', { name: en['users.action.remove'] }));
+    await fireEvent.click(menuItem(en['users.action.remove']));
     const confirm = screen.getByRole('button', { name: en['typed.confirm'] });
     expect(confirm).toBeDisabled();
     expect(calls()).not.toContain('DELETE /api/users/u2');
@@ -204,7 +245,7 @@ describe('users page', () => {
     render(Page);
     await screen.findByText('Pat Ops');
     await openMenu('Pat Ops');
-    await fireEvent.click(screen.getByRole('menuitem', { name: en['users.action.signOut'] }));
+    await fireEvent.click(menuItem(en['users.action.signOut']));
     expect(await screen.findByText(en['users.signedOut'].replace('{name}', 'Pat Ops'))).toBeVisible();
   });
 

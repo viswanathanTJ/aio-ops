@@ -31,6 +31,8 @@ export class ApiFailure extends Error {
   readonly status: number;
   readonly code: string;
   readonly serverMessage: string;
+  /** Set when this 401 ended the session (see `call`): the app is already on its way to sign-in. */
+  sessionEnded = false;
 
   constructor(status: number, code: string, serverMessage = '') {
     super(`${code} (${status})${serverMessage ? `: ${serverMessage}` : ''}`);
@@ -72,13 +74,17 @@ async function failureOf(res: Response): Promise<ApiFailure> {
 }
 
 /**
- * Paths where a 401 means "that didn't match", not "your session ended": sign-in and step-up
- * answers, the setup, enrolment and invite flows, and the confirmations of a new credential or password change.
+ * Paths where a 401 means "that didn't match", not "your session ended": the sign-in and step-up
+ * answers, the setup, enrolment and invite flows, and the confirmations of a new credential or
+ * password change. Other `/api/auth/` paths (sign-out) are ordinary authenticated calls.
  */
+const SIGNIN_PATHS = ['/api/auth/password', '/api/auth/totp', '/api/auth/recovery'];
 function answersWith401(path: string): boolean {
   return (
     path === '/api/session' ||
-    path.startsWith('/api/auth/') ||
+    path.startsWith('/api/auth/sudo/') ||
+    path.startsWith('/api/auth/passkey/') ||
+    SIGNIN_PATHS.includes(path) ||
     path.startsWith('/api/setup/') ||
     path.startsWith('/api/enrol/') ||
     path.startsWith('/api/invite/') ||
@@ -112,8 +118,13 @@ async function call(method: string, path: string, body: unknown, opts: ApiOption
       res = await send(method, path, body, opts.headers);
     }
   }
-  if (res.status === 401 && !answersWith401(path)) sessionLost();
-  if (!res.ok) throw await failureOf(res);
+  const ended = res.status === 401 && !answersWith401(path);
+  if (ended) sessionLost();
+  if (!res.ok) {
+    const failure = await failureOf(res);
+    failure.sessionEnded = ended;
+    throw failure;
+  }
   return res;
 }
 

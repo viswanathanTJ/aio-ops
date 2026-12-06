@@ -1,6 +1,7 @@
 import { en } from '../../web/src/lib/i18n/en.ts';
 import { acceptInvite, createInvite, displayNameOf } from '../fixtures/invite.ts';
 import { ensureOwner, signIn, signOut, sudoThen } from '../fixtures/owner.ts';
+import { templateRegex } from '../fixtures/helpers.ts';
 import { expect, test } from '../fixtures/server.ts';
 import { totp } from '../fixtures/totp.ts';
 
@@ -13,7 +14,7 @@ test('owner invites an operator who accepts with a passkey', async ({ page, serv
   const link = await createInvite(page, 'operator', 'olive@ops.example.com');
   expect(link).toContain('/invite?token=');
 
-  const olive = await acceptInvite(browser, link, { username: 'olive', method: 'passkey' });
+  const olive = await acceptInvite(browser, server, link, { username: 'olive', method: 'passkey' });
   try {
     expect(new URL(olive.page.url()).pathname).toBe('/');
     // The token is gone from the address bar once the page has read it.
@@ -42,7 +43,7 @@ test('invitee accepts with password and authenticator, then signs in again with 
   await signIn(page, await ensureOwner(page, server));
   const link = await createInvite(page, 'operator');
 
-  const pat = await acceptInvite(browser, link, { username: 'pat', method: 'password' });
+  const pat = await acceptInvite(browser, server, link, { username: 'pat', method: 'password' });
   try {
     await signOut(pat.page);
     // Accepting used this 30-second step; a second code for the same user needs the next one.
@@ -63,7 +64,7 @@ test('invitee accepts with password and authenticator, then signs in again with 
 test('an invite link works only once', async ({ page, server, browser }) => {
   await signIn(page, await ensureOwner(page, server));
   const link = await createInvite(page, 'operator');
-  const first = await acceptInvite(browser, link, { username: 'once', method: 'passkey' });
+  const first = await acceptInvite(browser, server, link, { username: 'once', method: 'passkey' });
   await first.context.close();
 
   const late = await browser.newContext({ baseURL: server.url });
@@ -96,7 +97,7 @@ test('revoking an invite makes its link not found', async ({ page, server, brows
   const link = await createInvite(page, 'viewer', 'revoked@ops.example.com');
 
   const invites = page.getByRole('table', { name: en['users.invites.list'] });
-  await invites.getByRole('button', { name: /^Revoke invite for/ }).click();
+  await invites.getByRole('button', { name: templateRegex(en['users.invites.revoke.label']) }).click();
   await sudoThen(page, page.getByText(en['users.invites.empty']));
 
   const guest = await browser.newContext({ baseURL: server.url });

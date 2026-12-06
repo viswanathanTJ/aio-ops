@@ -72,6 +72,8 @@ describe('invite page', () => {
     );
     render(Page);
     expect(await screen.findByRole('heading', { name: en['error.notFound.title'] })).toBeVisible();
+    // The stale token is dropped, so a reload does not ask again.
+    expect(sessionStorage.getItem('aio.inviteToken')).toBeNull();
   });
 
   it('410 shows the expired copy', async () => {
@@ -80,6 +82,17 @@ describe('invite page', () => {
     );
     render(Page);
     expect(await screen.findByText(en['error.expired'])).toBeVisible();
+    expect(sessionStorage.getItem('aio.inviteToken')).toBeNull();
+  });
+
+  it('a load failure that is not the link shows a heading and keeps the token', async () => {
+    fetchMock.mockImplementation(async (url) =>
+      String(url) === '/api/session' ? json(401, { error: 'unauthorized', message: '' }) : json(500, { error: 'internal', message: '' })
+    );
+    render(Page);
+    expect(await screen.findByRole('heading', { name: en['invite.accept.failed.title'] })).toBeVisible();
+    expect(screen.getByRole('alert')).toHaveTextContent(en['invite.accept.error.load']);
+    expect(sessionStorage.getItem('aio.inviteToken')).toBe('tok');
   });
 
   it('moves the link token out of the URL and into the header', async () => {

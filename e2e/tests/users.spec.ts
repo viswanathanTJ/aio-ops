@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { en } from '../../web/src/lib/i18n/en.ts';
 import { acceptInvite, createInvite, displayNameOf } from '../fixtures/invite.ts';
-import { ensureOwner, signIn, sudoThen, sudoUntil } from '../fixtures/owner.ts';
+import { ensureOwner, OWNER_DISPLAY_NAME, signIn, sudoThen, sudoUntil } from '../fixtures/owner.ts';
 import { expect, test } from '../fixtures/server.ts';
 
 // Roles, sessions and removals are account state: each test gets its own server.
@@ -13,7 +13,7 @@ const roleSelect = (page: Page, displayName: string) =>
   page.getByLabel(en['users.role.label'].replace('{name}', displayName));
 const rowMenu = async (page: Page, displayName: string, item: string) => {
   await page.getByRole('button', { name: en['users.menu.open'].replace('{name}', displayName) }).click();
-  await page.getByRole('menuitem', { name: item }).click();
+  await page.getByRole('group', { name: en['users.menu.open'].replace('{name}', displayName) }).getByRole('button', { name: item }).click();
 };
 /** The page does not poll, so a person who joined in another browser shows up after a reload. */
 const reloadUsers = async (page: Page) => {
@@ -27,7 +27,7 @@ const openUsers = async (page: Page) => {
 
 test('operator gets 403 on the users API and sees no Users nav', async ({ page, server, browser }) => {
   await signIn(page, await ensureOwner(page, server));
-  const olive = await acceptInvite(browser, await createInvite(page, 'operator'), { username: 'olive', method: 'passkey' });
+  const olive = await acceptInvite(browser, server, await createInvite(page, 'operator'), { username: 'olive', method: 'passkey' });
   try {
     const res = await olive.page.request.get('/api/users');
     expect(res.status()).toBe(403);
@@ -43,17 +43,17 @@ test('operator gets 403 on the users API and sees no Users nav', async ({ page, 
 test('the last owner cannot demote themselves', async ({ page, server }) => {
   await signIn(page, await ensureOwner(page, server));
   await openUsers(page);
-  const select = roleSelect(page, 'Test Owner');
+  const select = roleSelect(page, OWNER_DISPLAY_NAME);
   await select.selectOption('operator');
   const alert = page.getByRole('alert');
   await sudoThen(page, alert);
-  await expect(alert).toContainText('There must be at least one owner.');
+  await expect(alert).toContainText(en['users.error.lastOwner']);
   await expect(select).toHaveValue('owner');
 });
 
 test('owner disables an operator and their session ends within 5 s', async ({ page, server, browser }) => {
   await signIn(page, await ensureOwner(page, server));
-  const olive = await acceptInvite(browser, await createInvite(page, 'operator'), { username: 'olive', method: 'passkey' });
+  const olive = await acceptInvite(browser, server, await createInvite(page, 'operator'), { username: 'olive', method: 'passkey' });
   await reloadUsers(page);
   try {
     await rowMenu(page, displayNameOf('olive'), en['users.action.disable']);
@@ -68,7 +68,7 @@ test('owner disables an operator and their session ends within 5 s', async ({ pa
 
 test('owner signs another user out everywhere', async ({ page, server, browser }) => {
   await signIn(page, await ensureOwner(page, server));
-  const olive = await acceptInvite(browser, await createInvite(page, 'operator'), { username: 'olive', method: 'passkey' });
+  const olive = await acceptInvite(browser, server, await createInvite(page, 'operator'), { username: 'olive', method: 'passkey' });
   await reloadUsers(page);
   try {
     await rowMenu(page, displayNameOf('olive'), en['users.action.signOut']);
@@ -82,7 +82,7 @@ test('owner signs another user out everywhere', async ({ page, server, browser }
 
 test('owner changes a viewer to operator and the change is in the audit log', async ({ page, server, browser }) => {
   await signIn(page, await ensureOwner(page, server));
-  const vera = await acceptInvite(browser, await createInvite(page, 'viewer'), { username: 'vera', method: 'passkey' });
+  const vera = await acceptInvite(browser, server, await createInvite(page, 'viewer'), { username: 'vera', method: 'passkey' });
   await reloadUsers(page);
   try {
     const select = roleSelect(page, displayNameOf('vera'));
@@ -109,7 +109,7 @@ test('owner changes a viewer to operator and the change is in the audit log', as
 
 test('owner removes a user after typing their username', async ({ page, server, browser }) => {
   await signIn(page, await ensureOwner(page, server));
-  const olive = await acceptInvite(browser, await createInvite(page, 'operator'), { username: 'olive', method: 'passkey' });
+  const olive = await acceptInvite(browser, server, await createInvite(page, 'operator'), { username: 'olive', method: 'passkey' });
   await reloadUsers(page);
   try {
     await rowMenu(page, displayNameOf('olive'), en['users.action.remove']);

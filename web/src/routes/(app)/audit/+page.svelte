@@ -139,7 +139,13 @@
   <h2 id="audit-title" class="sr-only">{t('audit.title')}</h2>
 
   {#if verifyFailed}
-    <Banner kind="error" message={t('audit.verify.failed')} />
+    <div class="banner bad" role="alert">
+      <Icon name="gpp_bad" fill />
+      <p>{t('audit.verify.failed')}</p>
+      <button type="button" class="btn text" disabled={verifying} onclick={() => void runVerify()}>
+        {verifying ? t('audit.verify.running') : t('audit.verify.run')}
+      </button>
+    </div>
   {:else if verify && !verify.ok}
     <div class="banner bad" role="alert">
       <Icon name="gpp_bad" fill />

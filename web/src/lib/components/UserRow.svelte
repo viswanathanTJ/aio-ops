@@ -33,6 +33,10 @@
 
   let menuOpen = $state(false);
   let menuButton = $state<HTMLButtonElement>();
+  let menu = $state<HTMLElement>();
+  /** Where the menu sits, from its button: it is drawn in the top layer, outside the table's scroll box. */
+  let menuPos = $state({ top: 0, right: 0 });
+  const menuId = $props.id();
   let removeDialog = $state<HTMLDialogElement>();
   let removing = $state(false);
 
@@ -60,7 +64,17 @@
     if (!ok) select.value = user.role;
   }
 
+  async function toggleMenu() {
+    if (menuOpen) return closeMenu();
+    const box = menuButton?.getBoundingClientRect();
+    if (box) menuPos = { top: box.bottom, right: window.innerWidth - box.right };
+    menuOpen = true;
+    await tick();
+    // `popover="manual"` puts the menu above the table's overflow clipping; jsdom has no popovers.
+    menu?.showPopover?.();
+  }
   function closeMenu(refocus = false) {
+    if (menuOpen) menu?.hidePopover?.();
     menuOpen = false;
     if (refocus) void tick().then(() => menuButton?.focus());
   }
@@ -75,7 +89,21 @@
     }
   }
   function onWindowClick(event: MouseEvent) {
-    if (menuOpen && !(event.target as Element | null)?.closest('.menu-wrap')) menuOpen = false;
+    if (menuOpen && !(event.target as Element | null)?.closest('.menu-wrap')) closeMenu();
+  }
+  /** The menu is placed from a measurement, so any scroll or resize would leave it adrift. */
+  function onWindowMove() {
+    if (menuOpen) closeMenu();
+  }
+  $effect(() => {
+    if (!menuOpen) return;
+    // `scroll` does not bubble: listen in the capture phase to also hear the table's own scroll box.
+    window.addEventListener('scroll', onWindowMove, true);
+    return () => window.removeEventListener('scroll', onWindowMove, true);
+  });
+  function onFocusOut(event: FocusEvent) {
+    const next = event.relatedTarget as Node | null;
+    if (menuOpen && next && !(event.currentTarget as HTMLElement).contains(next)) closeMenu();
   }
   function openRemove() {
     removing = true;
@@ -87,7 +115,7 @@
   }
 </script>
 
-<svelte:window onclick={onWindowClick} />
+<svelte:window onclick={onWindowClick} onresize={onWindowMove} />
 
 <tr class:muted-row={disabled}>
   <td>
@@ -116,7 +144,7 @@
   <td>{user.last_active_at ? formatDateTime(user.last_active_at) : t('users.lastActive.never')}</td>
   <td>
     {#if user.live_sessions > 0}
-      <button type="button" class="link" aria-label={t('users.sessions.view', { name: user.display_name })} onclick={onsessions}>
+      <button type="button" class="link" aria-label={t('users.sessions.view', { name: user.display_name, n: user.live_sessions })} onclick={onsessions}>
         {user.live_sessions}
       </button>
     {:else}
@@ -133,36 +161,46 @@
     {/if}
   </td>
   <td class="actions-cell">
-    <div class="menu-wrap" onkeydown={onMenuKey} role="presentation">
+    <div class="menu-wrap" onkeydown={onMenuKey} onfocusout={onFocusOut} role="presentation">
       <button
         type="button"
         class="icon-btn"
         bind:this={menuButton}
         aria-label={t('users.menu.open', { name: user.display_name })}
-        aria-haspopup="menu"
         aria-expanded={menuOpen}
-        onclick={() => (menuOpen = !menuOpen)}
+        aria-controls={menuId}
+        onclick={() => void toggleMenu()}
       >
         <Icon name="more_vert" />
       </button>
       {#if menuOpen}
-        <div class="menu" role="menu">
+        <!-- A disclosure of plain buttons (Tab moves through them), not an ARIA menu. -->
+        <div
+          class="menu"
+          id={menuId}
+          role="group"
+          aria-label={t('users.menu.open', { name: user.display_name })}
+          popover="manual"
+          bind:this={menu}
+          style:top="{menuPos.top}px"
+          style:right="{menuPos.right}px"
+        >
           {#if !user.you}
-            <button type="button" role="menuitem" disabled={busy} onclick={() => pick(onsignout)}>
+            <button type="button" disabled={busy} onclick={() => pick(onsignout)}>
               <Icon name="logout" />{t('users.action.signOut')}
             </button>
             {#if !pending}
               {#if disabled}
-                <button type="button" role="menuitem" disabled={busy} onclick={() => pick(() => ondisabled(false))}>
+                <button type="button" disabled={busy} onclick={() => pick(() => ondisabled(false))}>
                   <Icon name="check_circle" />{t('users.action.enable')}
                 </button>
               {:else}
-                <button type="button" role="menuitem" disabled={busy} onclick={() => pick(() => ondisabled(true))}>
+                <button type="button" disabled={busy} onclick={() => pick(() => ondisabled(true))}>
                   <Icon name="block" />{t('users.action.disable')}
                 </button>
               {/if}
             {/if}
-            <button type="button" role="menuitem" disabled={busy} onclick={() => pick(openRemove)}>
+            <button type="button" disabled={busy} onclick={() => pick(openRemove)}>
               <Icon name="delete" />{t('users.action.remove')}
             </button>
           {/if}
@@ -245,10 +283,11 @@
     display: inline-block;
   }
   .menu {
-    position: absolute;
-    right: 0;
-    top: 100%;
-    z-index: 5;
+    /* In the top layer (popover): placed from the button's measurements by `style:top/right`. */
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    border: 0;
     min-width: 200px;
     padding: 8px 0;
     display: flex;

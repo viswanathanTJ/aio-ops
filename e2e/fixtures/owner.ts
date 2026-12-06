@@ -11,7 +11,11 @@ export interface Owner {
   credentials: VirtualCredential[];
 }
 
+/** Mirrors `KIT_FILENAME` in web/src/lib/setup/recoveryKit.ts (the e2e project does not import app code that touches the DOM). */
 export const KIT_FILENAME = 'aio-ops-recovery-kit.txt';
+
+/** The display name the wizard gives the owner; the Users screen and top bar show it. */
+export const OWNER_DISPLAY_NAME = 'Test Owner';
 
 const button = (page: Pick<Page, 'getByRole'>, name: string) => page.getByRole('button', { name, exact: true });
 const heading = (page: Page, name: string) => page.getByRole('heading', { name });
@@ -23,7 +27,7 @@ export const wizard = {
     await page.goto(server.setupUrl());
     await heading(page, en['setup.owner.title']).waitFor();
     await page.getByLabel(en['setup.owner.username']).fill(username);
-    await page.getByLabel(en['setup.owner.name']).fill('Test Owner');
+    await page.getByLabel(en['setup.owner.name']).fill(OWNER_DISPLAY_NAME);
     await button(page, en['setup.owner.save']).click();
   },
 

@@ -40,6 +40,16 @@ export interface CspViolation {
 }
 
 /**
+ * A regex that matches `template` (an `en` string with `{name}` placeholders) with each
+ * placeholder standing for any text: for names the page fills in at run time. Not anchored, so it
+ * also finds the template inside a longer text.
+ */
+export function templateRegex(template: string, flags?: string): RegExp {
+  const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(template.split(/\{\w+\}/).map(literal).join('.+'), flags);
+}
+
+/**
  * Await before navigating. Records `securitypolicyviolation` events (they survive navigations) and
  * console errors that mention the Content Security Policy.
  */

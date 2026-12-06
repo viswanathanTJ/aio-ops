@@ -100,7 +100,7 @@ test('closed tab resumes setup at step 3', async ({ page, server, context }) => 
   await tab.goto(server.setupUrl());
   await expect(tab.getByRole('heading', { name: en['setup.second.title'] })).toBeVisible();
   await expect(tab.getByText('Add a second passkey so losing one device doesn\'t lock you out.')).toBeVisible();
-  await expect(tab.getByText('Passkeys added: 1')).toBeVisible();
+  await expect(tab.getByText(en['enrol.added'].replace('{n}', '1'))).toBeVisible();
 });
 
 test('reload after saving codes but before the kit shows new codes and the kit holds them', async ({ page, server }) => {
@@ -132,14 +132,14 @@ test('second passkey can be added during setup', async ({ page, server }) => {
   const laptop = await addAuthenticator(page);
   await wizard.owner(page, server);
   await wizard.passkey(page);
-  await expect(page.getByText('Passkeys added: 1')).toBeVisible();
+  await expect(page.getByText(en['enrol.added'].replace('{n}', '1'))).toBeVisible();
 
   // The same device is refused (the server excludes the passkeys it already has), so the second
   // passkey comes from another device: a second virtual authenticator.
   await laptop.remove();
   const phone = await addAuthenticator(page);
   await page.getByRole('button', { name: en['setup.second.add'], exact: true }).click();
-  await expect(page.getByText('Passkeys added: 2')).toBeVisible();
+  await expect(page.getByText(en['enrol.added'].replace('{n}', '2'))).toBeVisible();
   expect(await phone.credentials()).toHaveLength(1);
   await expect(page.getByRole('button', { name: en['setup.second.skip'] })).toHaveCount(0);
   await page.getByRole('button', { name: en['setup.second.continue'], exact: true }).click();

@@ -70,6 +70,24 @@ describe('audit page', () => {
     expect(alert.textContent).toContain(en['audit.verify.broken'].replace('{seq}', '7'));
   });
 
+  it('a failed verify offers Verify chain again, and a good answer clears it', async () => {
+    let verifyCalls = 0;
+    fetchMock.mockImplementation(async (url) => {
+      const u = String(url);
+      if (u === '/api/audit/verify') {
+        verifyCalls++;
+        return verifyCalls === 1 ? json(500, { error: 'internal', message: '' }) : json(200, okVerify);
+      }
+      return json(200, { entries: [entry(1)], next_cursor: null });
+    });
+    render(Page);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(en['audit.verify.failed']);
+    await fireEvent.click(within(alert).getByRole('button', { name: en['audit.verify.run'] }));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain(en['audit.verify.ok'].replace('{n}', '42').replace('{days}', '365')));
+    expect(screen.queryByText(en['audit.verify.failed'])).toBeNull();
+  });
+
   it('category chips build the action query', async () => {
     serve();
     render(Page);

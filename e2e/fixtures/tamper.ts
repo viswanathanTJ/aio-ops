@@ -16,9 +16,16 @@ END;`;
 export function tamperAuditRow(dataDir: string, seq: number): void {
   const db = new DatabaseSync(path.join(dataDir, 'aio-ops.db'));
   try {
+    // The running server holds the database too: wait for its write lock rather than fail.
+    db.exec('PRAGMA busy_timeout = 5000');
     db.exec('DROP TRIGGER IF EXISTS audit_no_update');
-    const changed = db.prepare(`UPDATE audit_log SET summary = '{"tampered":true}' WHERE seq = ?`).run(seq).changes;
-    db.exec(NO_UPDATE_TRIGGER);
+    let changed: number | bigint = 0;
+    try {
+      changed = db.prepare(`UPDATE audit_log SET summary = '{"tampered":true}' WHERE seq = ?`).run(seq).changes;
+    } finally {
+      // Whatever happened to the UPDATE, the log must not be left without its trigger.
+      db.exec(NO_UPDATE_TRIGGER);
+    }
     if (Number(changed) !== 1) throw new Error(`no audit row with seq ${seq}`);
   } finally {
     db.close();

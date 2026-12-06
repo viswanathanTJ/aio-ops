@@ -113,6 +113,48 @@ describe('session loss', () => {
   });
 });
 
+/** The failure a call rejects with. */
+const rejection = (call: Promise<unknown>) =>
+  call.then(
+    () => {
+      throw new Error('the call resolved');
+    },
+    (e: unknown) => e as ApiFailure
+  );
+
+describe('401 scope', () => {
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.mocked(goto).mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+    session.csrf = 'csrf';
+  });
+
+  it('sudo 401 exclusion is limited to /api/auth/sudo/ and sign-in paths', async () => {
+    fetchMock.mockImplementation(async () => json(401, { error: 'unauthorized', message: 'x' }));
+    for (const path of ['/api/auth/sudo/start', '/api/auth/sudo/finish', '/api/auth/passkey/start', '/api/auth/passkey/finish', '/api/auth/password', '/api/auth/totp', '/api/auth/recovery']) {
+      await expect(api('POST', path)).rejects.toMatchObject({ status: 401, sessionEnded: false });
+    }
+    expect(goto).not.toHaveBeenCalled();
+    expect(session.csrf).toBe('csrf');
+    // Anything else under /api/auth/ is an authenticated call: a 401 there ends the session.
+    await expect(api('POST', '/api/auth/logout')).rejects.toMatchObject({ status: 401, sessionEnded: true });
+    expect(session.csrf).toBeNull();
+    expect(goto).toHaveBeenCalledWith('/signin');
+  });
+
+  it('an account-page 401 routes to sign-in without the mismatch copy', async () => {
+    fetchMock.mockImplementation(async () => json(401, { error: 'unauthorized', message: 'Sign in to continue.' }));
+    const failure = await rejection(api('DELETE', '/api/me/passkeys/p1'));
+    expect(goto).toHaveBeenCalledWith('/signin');
+    expect(errorText(failure, 'signin')).toBe(en['error.unauthorized']);
+    expect(errorText(failure, 'signin')).not.toBe(en['error.mismatch']);
+    // A wrong password on the confirmation endpoint still reads as a mismatch.
+    const wrong = await rejection(api('POST', '/api/me/password'));
+    expect(errorText(wrong, 'signin')).toBe(en['error.mismatch']);
+  });
+});
+
 describe('errorText', () => {
   const f = (code: string, serverMessage = 'server words') => new ApiFailure(400, code, serverMessage);
 
