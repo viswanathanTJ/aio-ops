@@ -2,6 +2,7 @@ import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
 import { en } from '../../web/src/lib/i18n/en.ts';
 import { confirmSudo, ensureOwner, openAccount, signIn, signOut } from '../fixtures/owner.ts';
+import { createInvite, displayNameOf } from '../fixtures/invite.ts';
 import { collectCspViolations, expect, expectNoThirdPartyRequests, test } from '../fixtures/server.ts';
 import type { CspViolation } from '../fixtures/helpers.ts';
 import { totp } from '../fixtures/totp.ts';
@@ -150,5 +151,54 @@ for (const scheme of ['light', 'dark'] as const) {
         ? v.violatedDirective.startsWith('style-src') && v.blockedURI === 'inline'
         : /^Applying inline style violates/.test(v.sample);
     expect(csp.all().filter((v) => !isAnnouncerStyleBlock(v)), 'CSP violations').toEqual([]);
+  });
+}
+
+for (const scheme of ['light', 'dark'] as const) {
+  test(`users and invite screens are accessible (${scheme})`, async ({ page, server, browser }) => {
+    test.setTimeout(120_000);
+    await page.emulateMedia({ colorScheme: scheme });
+    const axe = scanner(page);
+    await signIn(page, await ensureOwner(page, server));
+
+    // Users, then the invite dialog before and after the link exists.
+    await page.getByRole('navigation', { name: en['nav.label'] }).getByRole('link', { name: en['nav.users'] }).click();
+    await expect(page.getByRole('heading', { name: new RegExp(`^${en['users.members.title']}`) })).toBeVisible();
+    await axe.scan('/users');
+    await page.getByRole('button', { name: en['invite.open'] }).click();
+    await expect(page.getByRole('dialog', { name: en['invite.title'] })).toBeVisible();
+    await axe.scan('/users (invite dialog)');
+    await page.keyboard.press('Escape');
+    const link = await createInvite(page, 'operator');
+    await axe.scan('/users (with an open invite)');
+
+    // The invite page, in each state, as the invitee in a browser of their own.
+    const guest = await browser.newContext({ baseURL: server.url, colorScheme: scheme });
+    try {
+      const guestPage = await guest.newPage();
+      await addAuthenticator(guestPage);
+      const invite = scanner(guestPage);
+      await guestPage.goto(link);
+      await expect(guestPage.getByLabel(en['invite.accept.username'])).toBeVisible();
+      await invite.scan('/invite (profile)');
+      await guestPage.getByLabel(en['invite.accept.username']).fill('olive');
+      await guestPage.getByLabel(en['invite.accept.name']).fill(displayNameOf('olive'));
+      await guestPage.getByRole('button', { name: en['invite.accept.continue'], exact: true }).click();
+      await expect(guestPage.getByRole('heading', { name: en['invite.accept.method.title'] })).toBeVisible();
+      await invite.scan('/invite (method)');
+      await guestPage.getByRole('button', { name: en['invite.accept.password'], exact: true }).click();
+      await expect(guestPage.getByLabel(en['invite.accept.password.label'])).toBeVisible();
+      await invite.scan('/invite (password)');
+      await guestPage.getByRole('button', { name: en['invite.accept.back'], exact: true }).click();
+      await guestPage.getByRole('button', { name: en['invite.accept.passkey'], exact: true }).click();
+      await expect(guestPage.getByText(en['invite.accept.passkeyAdded'])).toBeVisible();
+      await guestPage.getByRole('button', { name: en['invite.accept.finish'], exact: true }).click();
+      await expect(guestPage.getByRole('heading', { name: en['invite.accept.codes.title'] })).toBeVisible();
+      await invite.scan('/invite (recovery codes)');
+      invite.check();
+    } finally {
+      await guest.close();
+    }
+    axe.check();
   });
 }

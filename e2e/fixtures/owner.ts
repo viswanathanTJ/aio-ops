@@ -1,4 +1,4 @@
-import { expect, type Download, type Page } from '@playwright/test';
+import { expect, type Download, type Locator, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { en } from '../../web/src/lib/i18n/en.ts';
 import type { Server } from './server.ts';
@@ -127,6 +127,29 @@ export async function confirmSudo(page: Page) {
   const dialog = page.getByRole('dialog', { name: en['sudo.title'] });
   await button(dialog, en['sudo.passkey']).click();
   await expect(dialog).toBeHidden();
+}
+
+/**
+ * For an action that may or may not ask for step-up: waits until `done` shows or the "Confirm it's
+ * you" dialog does, answers the dialog if it came, then waits for `done`.
+ */
+export async function sudoThen(page: Page, done: Locator) {
+  const sudo = page.getByRole('dialog', { name: en['sudo.title'] });
+  await expect(done.or(sudo)).toBeVisible();
+  if (await sudo.isVisible()) await confirmSudo(page);
+  await expect(done).toBeVisible();
+}
+
+/**
+ * For an action whose result is only a change that `check` can assert, such as a select that keeps
+ * its value: retries `check`, answering the step-up dialog whenever it shows.
+ */
+export async function sudoUntil(page: Page, check: () => Promise<void>) {
+  const sudo = page.getByRole('dialog', { name: en['sudo.title'] });
+  await expect(async () => {
+    if (await sudo.isVisible()) await confirmSudo(page);
+    await check();
+  }).toPass({ timeout: 15_000, intervals: [300] });
 }
 
 /** Opens My account from the profile menu in the top bar. */

@@ -278,7 +278,28 @@ export const en = {
   'invite.copy': 'Copy',
   'invite.copied': 'Copied',
   'invite.once': "This link works once and expires in 48 hours. It won't be shown again.",
-  'invite.done': 'Done'
+  'invite.done': 'Done',
+  'invite.accept.title': 'Accept your invite',
+  'invite.accept.loading': 'Loading…',
+  'invite.accept.error.load': "This page couldn't be loaded. Reload it to try again.",
+  'invite.accept.expired.title': 'Invite expired',
+  'invite.accept.profile.title': 'Set up your account',
+  'invite.accept.profile.hint': 'You were invited as {role}. Choose your username and how your name appears.',
+  'invite.accept.username': 'Username',
+  'invite.accept.name': 'Display name',
+  'invite.accept.email': 'Email (optional)',
+  'invite.accept.continue': 'Continue',
+  'invite.accept.method.title': 'Choose how you will sign in',
+  'invite.accept.method.hint': 'You can add the other method later in My account.',
+  'invite.accept.method.none': 'No sign-in method is turned on. Ask an owner to turn one on.',
+  'invite.accept.passkey': 'Use a passkey',
+  'invite.accept.passkeyAdded': 'Passkey added.',
+  'invite.accept.password': 'Use a password',
+  'invite.accept.password.label': 'Password (12 characters or more)',
+  'invite.accept.password.save': 'Set password',
+  'invite.accept.back': 'Back',
+  'invite.accept.finish': 'Finish',
+  'invite.accept.codes.title': 'Save your recovery codes'
 } as const;
 
 export type MessageKey = keyof typeof en;
