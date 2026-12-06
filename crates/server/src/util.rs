@@ -12,6 +12,40 @@ pub(crate) fn internal(e: impl std::fmt::Display, what: &str) -> ApiError {
     ApiError::internal()
 }
 
+/// A write transaction opened with `BEGIN IMMEDIATE`.
+pub(crate) type Tx = aio_ops_db::sqlx::Transaction<'static, aio_ops_db::sqlx::Sqlite>;
+
+/// Starts the one write transaction a handler runs its change and audit row in.
+pub(crate) async fn immediate(state: &crate::AppState) -> Result<Tx, ApiError> {
+    state
+        .db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| internal(e, "cannot start a transaction"))
+}
+
+/// Commits `tx`; the change and its audit row land together or not at all.
+pub(crate) async fn commit(tx: Tx) -> Result<(), ApiError> {
+    tx.commit()
+        .await
+        .map_err(|e| internal(e, "cannot commit the change"))
+}
+
+/// Writes `entry` on `tx`; a failure is a 500 and the caller's rollback
+/// takes the change with it.
+pub(crate) async fn audit_in(
+    state: &crate::AppState,
+    tx: &mut Tx,
+    entry: aio_ops_audit::AuditEntry,
+) -> Result<(), ApiError> {
+    state
+        .audit
+        .append_in(tx, entry)
+        .await
+        .map_err(|e| internal(e, "cannot write the audit entry"))?;
+    Ok(())
+}
+
 /// Unix seconds as an RFC 3339 UTC string.
 pub(crate) fn rfc3339(unix: i64) -> Result<String, ApiError> {
     time::OffsetDateTime::from_unix_timestamp(unix)

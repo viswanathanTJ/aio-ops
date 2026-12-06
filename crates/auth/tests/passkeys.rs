@@ -300,3 +300,32 @@ async fn stored_discoverable_state_round_trips() {
         .unwrap();
     let _: DiscoverableAuthentication = serde_json::from_value(state).unwrap();
 }
+
+#[tokio::test]
+async fn rolled_back_registration_leaves_the_challenge_consumed() {
+    let (_d, pool, svc, user) = setup().await;
+    let (cid, ccr) = svc.start_registration(&pool, &user, NOW).await.unwrap();
+    let cred = SoftPasskey::new(true)
+        .do_registration(origin(), ccr)
+        .unwrap();
+
+    // The handler contract: verify (consuming the challenge) on the pool,
+    // then store inside a transaction that fails and rolls back.
+    let verified = svc
+        .verify_registration(&pool, &cid, &user.id, &cred, NOW + 1)
+        .await
+        .unwrap();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    svc.finish_registration_in(&mut tx, verified, &user.id, None, NOW + 1)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+
+    let mut c = pool.acquire().await.unwrap();
+    assert!(passkeys::list(&mut c, &user.id).await.unwrap().is_empty());
+    drop(c);
+    let replay = svc
+        .verify_registration(&pool, &cid, &user.id, &cred, NOW + 2)
+        .await;
+    assert!(matches!(replay, Err(AuthError::Mismatch)));
+}

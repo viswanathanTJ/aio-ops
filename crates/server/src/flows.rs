@@ -2,14 +2,15 @@
 //! the only place they meet HTTP, so each route adds its own gate and audit
 //! entry around the same behaviour (F13).
 
-use aio_ops_auth::passkeys::PasskeyInfo;
+use aio_ops_auth::passkeys::{PasskeyInfo, VerifiedRegistration};
 use aio_ops_auth::token::now_unix;
 use aio_ops_auth::{User, recovery, totp, totp_enrol, users};
+use aio_ops_db::sqlx::SqliteConnection;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use webauthn_rs_proto::{CreationChallengeResponse, RegisterPublicKeyCredential};
 
-use crate::util::{internal, rfc3339};
+use crate::util::rfc3339;
 use crate::{ApiError, AppState};
 
 /// A started passkey registration: hand `options` to the browser.
@@ -157,37 +158,56 @@ pub async fn passkey_register_start(
     })
 }
 
-pub async fn passkey_register_finish(
+/// Step one of finishing a registration: consumes the challenge and verifies
+/// the browser's answer in a committed step of its own. Run it BEFORE opening
+/// the handler's transaction (T4a-1): a rollback must not bring the single-use
+/// challenge back.
+pub async fn passkey_register_verify(
     state: &AppState,
     user_id: &str,
-    body: PasskeyFinishBody,
-) -> Result<PasskeyView, ApiError> {
+    body: &PasskeyFinishBody,
+) -> Result<VerifiedRegistration, ApiError> {
     let now = now_unix(&*state.clock);
-    let info = state
+    Ok(state
         .passkeys
-        .finish_registration(
+        .verify_registration(
             &state.db,
             &body.challenge_id,
             user_id,
             &body.credential,
-            body.name.as_deref(),
             now,
         )
+        .await?)
+}
+
+/// Step two: stores the verified passkey on the caller's transaction, so it
+/// commits together with the handler's audit row.
+pub async fn passkey_register_finish_in(
+    state: &AppState,
+    db: &mut SqliteConnection,
+    user_id: &str,
+    verified: VerifiedRegistration,
+    name: Option<&str>,
+) -> Result<PasskeyView, ApiError> {
+    let now = now_unix(&*state.clock);
+    let info = state
+        .passkeys
+        .finish_registration_in(db, verified, user_id, name, now)
         .await?;
     PasskeyView::of(&info)
 }
 
-pub async fn totp_start(state: &AppState, user_id: &str) -> Result<TotpEnrolment, ApiError> {
+/// Starts an authenticator-app enrolment on the caller's connection.
+pub async fn totp_start_in(
+    state: &AppState,
+    db: &mut SqliteConnection,
+    user_id: &str,
+) -> Result<TotpEnrolment, ApiError> {
     let now = now_unix(&*state.clock);
-    let mut c = state
-        .db
-        .acquire()
-        .await
-        .map_err(|e| internal(e, "cannot get a database connection"))?;
-    let user = users::by_id(&mut c, user_id)
+    let user = users::by_id(db, user_id)
         .await?
         .ok_or_else(ApiError::not_found)?;
-    let pending = totp_enrol::start(&mut c, &state.key, user_id, now).await?;
+    let pending = totp_enrol::start(db, &state.key, user_id, now).await?;
     let otpauth_uri = pending.secret.otpauth_uri(&user.username);
     Ok(TotpEnrolment {
         enrolment_id: pending.id,
@@ -197,30 +217,16 @@ pub async fn totp_start(state: &AppState, user_id: &str) -> Result<TotpEnrolment
     })
 }
 
-/// A wrong code is 401 `unauthorized`; the enrolment stays usable until it expires.
-pub async fn totp_confirm(
+/// Confirms the enrolment on the caller's transaction. A wrong code is 401
+/// `unauthorized`; the enrolment stays usable until it expires.
+pub async fn totp_confirm_in(
     state: &AppState,
+    db: &mut SqliteConnection,
     user_id: &str,
     body: TotpConfirmBody,
 ) -> Result<(), ApiError> {
     let now = now_unix(&*state.clock);
-    let mut tx = state
-        .db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|e| internal(e, "cannot start a transaction"))?;
-    totp_enrol::confirm(
-        &mut tx,
-        &state.key,
-        user_id,
-        &body.enrolment_id,
-        &body.code,
-        now,
-    )
-    .await?;
-    tx.commit()
-        .await
-        .map_err(|e| internal(e, "cannot commit the authenticator enrolment"))?;
+    totp_enrol::confirm(db, &state.key, user_id, &body.enrolment_id, &body.code, now).await?;
     Ok(())
 }
 
@@ -229,7 +235,7 @@ pub async fn totp_confirm(
 /// acknowledgement reset) and a failure leaves the old set in place.
 pub async fn recovery_new_set_in(
     state: &AppState,
-    db: &mut aio_ops_db::sqlx::SqliteConnection,
+    db: &mut SqliteConnection,
     user_id: &str,
 ) -> Result<RecoveryCodes, ApiError> {
     let now = now_unix(&*state.clock);

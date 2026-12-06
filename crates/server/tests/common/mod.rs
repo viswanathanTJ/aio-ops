@@ -136,3 +136,22 @@ pub async fn post_json(
 }
 
 pub mod acct;
+
+/// Makes every audit insert fail, so a handler that audits cannot commit.
+pub async fn block_audit(db: &aio_ops_db::sqlx::SqlitePool) {
+    aio_ops_db::sqlx::query(
+        "CREATE TRIGGER block_audit BEFORE INSERT ON audit_log \
+         BEGIN SELECT RAISE(ABORT, 'x'); END",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+/// Lifts [`block_audit`].
+pub async fn unblock_audit(db: &aio_ops_db::sqlx::SqlitePool) {
+    aio_ops_db::sqlx::query("DROP TRIGGER block_audit")
+        .execute(db)
+        .await
+        .unwrap();
+}

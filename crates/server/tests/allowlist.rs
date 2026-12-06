@@ -455,3 +455,55 @@ async fn duplicate_range_is_conflict_not_self_block() {
     assert_eq!(body["error"], "conflict", "{body}");
     assert_eq!(body["message"], "That range is already on the list.");
 }
+
+#[tokio::test]
+async fn audit_failure_rolls_back_the_change() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, false, false).await;
+    let who = login_sudo(&e, &a).await;
+    let (status, _, body) = post_as(
+        &e.app,
+        "/api/allowlist",
+        &who,
+        json!({"cidr": "203.0.113.5"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["id"].as_str().unwrap().to_owned();
+
+    common::block_audit(&e.st.db).await;
+    let (status, _, body) = post_as(
+        &e.app,
+        "/api/allowlist",
+        &who,
+        json!({"cidr": "203.0.113.0/24"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    let (status, _, body) = delete(&e.app, &format!("/api/allowlist/{id}"), &who).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+
+    common::unblock_audit(&e.st.db).await;
+    let (_, _, body) = get_as(&e.app, "/api/allowlist", &who).await;
+    let cidrs: Vec<&str> = body["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["cidr"].as_str().unwrap())
+        .collect();
+    assert_eq!(cidrs, ["203.0.113.5/32"], "{body}");
+}
+
+#[tokio::test]
+async fn settings_audit_failure_rolls_back() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, true, false).await;
+    let who = login_sudo(&e, &a).await;
+    common::block_audit(&e.st.db).await;
+    let (status, _, body) =
+        put_json(&e, "/api/settings/auth", &who, settings_body(true, false)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    common::unblock_audit(&e.st.db).await;
+    let (_, _, body) = get_as(&e.app, "/api/settings/auth", &who).await;
+    assert_eq!(body, settings_body(true, true));
+}

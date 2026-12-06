@@ -224,3 +224,29 @@ async fn require_owner_probe() {
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
+
+#[tokio::test]
+async fn logout_audit_failure_keeps_the_session() {
+    let (_d, st, app, s) = fixture().await;
+    common::block_audit(&st.db).await;
+    let (status, headers, _) = send(
+        &app,
+        request(
+            Method::POST,
+            "/api/auth/logout",
+            Some(&s.cookie),
+            Some(&s.csrf),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!set_cookie(&headers).contains("Max-Age=0"));
+    common::unblock_audit(&st.db).await;
+    let (status, ..) = send(
+        &app,
+        request(Method::GET, "/api/session", Some(&s.cookie), None, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}

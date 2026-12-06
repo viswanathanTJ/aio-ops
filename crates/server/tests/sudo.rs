@@ -324,3 +324,18 @@ async fn sudo_honours_the_method_toggles() {
     let (status, _, _) = post_as(&e.app, "/api/auth/sudo/start", &b_in, json!({})).await;
     assert_eq!(status, StatusCode::CONFLICT);
 }
+
+#[tokio::test]
+async fn sudo_audit_failure_grants_nothing_and_keeps_the_old_cookie() {
+    let e = env().await;
+    let mut a = add(&e, "alice", false, false, true, false).await;
+    let who = login(&e, &a).await;
+    common::block_audit(&e.st.db).await;
+    let (status, ..) = sudo_passkey(&e, &mut a, &who).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    common::unblock_audit(&e.st.db).await;
+    // The rotation rolled back: the old cookie is the live session, with no sudo.
+    let (status, body) = probe_status(&e, &who.cookie).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], "sudo_required");
+}

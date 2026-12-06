@@ -13,7 +13,7 @@ use utoipa::ToSchema;
 use crate::audit_ctx;
 use crate::cookies;
 use crate::extract::{AuthSession, ReqMeta, live_session};
-use crate::util::{internal, rfc3339};
+use crate::util::{audit_in, commit, immediate, internal, rfc3339};
 use crate::{ApiError, AppState, ErrorBody};
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -164,25 +164,22 @@ pub(crate) async fn logout(
     jar: CookieJar,
 ) -> Result<(CookieJar, StatusCode), ApiError> {
     let now = now_unix(&*state.clock);
-    let mut c = state
-        .db
-        .acquire()
-        .await
-        .map_err(|e| internal(e, "cannot get a database connection"))?;
-    sessions::revoke(&mut c, &auth.session.id, now).await?;
-    drop(c);
-    state
-        .audit
-        .append(audit_ctx::entry(
+    let mut tx = immediate(&state).await?;
+    sessions::revoke(&mut tx, &auth.session.id, now).await?;
+    audit_in(
+        &state,
+        &mut tx,
+        audit_ctx::entry(
             "auth.signout",
             Some(&auth.user),
             &meta,
             None,
             serde_json::json!({}),
             AuditResult::Ok,
-        ))
-        .await
-        .map_err(|e| internal(e, "cannot write the sign-out audit entry"))?;
+        ),
+    )
+    .await?;
+    commit(tx).await?;
     Ok((jar.add(cookies::removal()), StatusCode::NO_CONTENT))
 }
 

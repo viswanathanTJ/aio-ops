@@ -17,6 +17,7 @@ use webauthn_rs_proto::CreationChallengeResponse;
 
 const URL: &str = "https://ops.example.com";
 const CLIENT: &str = "203.0.113.5";
+const LONG: &str = "a long enough passphrase";
 
 struct Env {
     dir: TempDir,
@@ -741,4 +742,64 @@ async fn setup_posts_after_completion_are_the_unknown_route_404() {
         let (status, _, body) = post(&e, path, json!({})).await;
         assert_eq!((status, &body), (unknown.0, &unknown.2), "{path}");
     }
+}
+
+#[tokio::test]
+async fn setup_steps_roll_back_when_the_audit_entry_fails() {
+    let mut e = env().await;
+    common::block_audit(&e.st.db).await;
+    let (status, ..) = post(
+        &e,
+        "/api/setup/owner",
+        json!({"username": "Owner", "display_name": "Ada Owner"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    common::unblock_audit(&e.st.db).await;
+    assert_eq!(state_of(&e).await["owner"], Value::Null);
+
+    ready(&mut e).await;
+    common::block_audit(&e.st.db).await;
+    let (status, ..) = post(&e, "/api/setup/password", json!({"password": LONG})).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let (status, ..) = post(&e, "/api/setup/recovery/generate", json!({})).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let (status, ..) = post(
+        &e,
+        "/api/setup/allowlist",
+        json!({"decision": "allow_current"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let (status, ..) = finish(&e).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    common::unblock_audit(&e.st.db).await;
+
+    let s = state_of(&e).await;
+    assert_eq!(s["password_set"], false);
+    assert_eq!(s["recovery_acknowledged"], true, "generate rolled back");
+    assert_eq!(s["allowlist_decision"], "skipped");
+    // Setup is still open: finishing now works.
+    assert_eq!(finish(&e).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn setup_passkey_audit_failure_stores_nothing_and_burns_the_challenge() {
+    let mut e = env().await;
+    owner(&e).await;
+    let (_, _, start) = post(&e, "/api/setup/passkey/start", json!({})).await;
+    let options: CreationChallengeResponse =
+        serde_json::from_value(start["options"].clone()).unwrap();
+    let cred = e
+        .key
+        .do_registration(e.st.config.public_url.clone(), options)
+        .unwrap();
+    let body = json!({"challenge_id": start["challenge_id"], "credential": cred});
+    common::block_audit(&e.st.db).await;
+    let (status, ..) = post(&e, "/api/setup/passkey/finish", body.clone()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    common::unblock_audit(&e.st.db).await;
+    assert_eq!(state_of(&e).await["passkeys"], json!([]));
+    let (status, ..) = post(&e, "/api/setup/passkey/finish", body).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }

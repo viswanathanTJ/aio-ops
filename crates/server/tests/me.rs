@@ -11,6 +11,7 @@ use common::acct::{
 };
 use common::post_json;
 use serde_json::{Value, json};
+use webauthn_authenticator_rs::{WebauthnAuthenticator, softpasskey::SoftPasskey};
 
 const LONG_ENOUGH: &str = "a brand new passphrase";
 
@@ -627,4 +628,83 @@ async fn read_only_routes_and_rename_need_no_sudo() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn passkey_delete_audit_failure_keeps_passkey() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, true, false).await;
+    let who = login_sudo(&e, &a).await;
+    let (_, _, list) = get_as(&e.app, "/api/me/passkeys", &who).await;
+    let id = list[0]["id"].as_str().unwrap().to_owned();
+    common::block_audit(&e.st.db).await;
+    let (status, _, body) = delete(&e.app, &format!("/api/me/passkeys/{id}"), &who).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    common::unblock_audit(&e.st.db).await;
+    assert_eq!(me(&e, &who).await["passkeys"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn passkey_finish_audit_failure_rolls_back_and_burns_the_challenge() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, true, false).await;
+    let who = login_sudo(&e, &a).await;
+    let (status, _, start) = post(&e.app, "/api/me/passkeys/start", &who, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{start}");
+    let ccr = serde_json::from_value(start["options"].clone()).unwrap();
+    let cred = SoftPasskey::new(true)
+        .do_registration(e.st.config.public_url.clone(), ccr)
+        .unwrap();
+    let body = json!({"challenge_id": start["challenge_id"], "credential": cred, "name": "New"});
+
+    common::block_audit(&e.st.db).await;
+    let (status, _, reply) = post(&e.app, "/api/me/passkeys/finish", &who, body.clone()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{reply}");
+    common::unblock_audit(&e.st.db).await;
+    assert_eq!(me(&e, &who).await["passkeys"].as_array().unwrap().len(), 1);
+
+    // The rollback must not bring the single-use challenge back.
+    let (status, _, reply) = post(&e.app, "/api/me/passkeys/finish", &who, body).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{reply}");
+    assert_eq!(me(&e, &who).await["passkeys"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn password_audit_failure_keeps_the_old_password() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, true, false).await;
+    let who = login_sudo(&e, &a).await;
+    let change = json!({"current_password": PASSWORD, "new_password": LONG_ENOUGH});
+    common::block_audit(&e.st.db).await;
+    let (status, _, body) = post(&e.app, "/api/me/password", &who, change.clone()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    common::unblock_audit(&e.st.db).await;
+    // The old password still verifies, so the same change goes through.
+    let (status, _, body) = post(&e.app, "/api/me/password", &who, change).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
+#[tokio::test]
+async fn me_changes_roll_back_when_the_audit_entry_fails() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, true, true).await;
+    let who = login_sudo(&e, &a).await;
+    let codes_before = me(&e, &who).await["recovery_codes_left"].clone();
+    common::block_audit(&e.st.db).await;
+    let (status, ..) = delete(&e.app, "/api/me/totp", &who).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let (status, ..) = post(&e.app, "/api/me/recovery-codes/regenerate", &who, json!({})).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let (status, ..) = delete(
+        &e.app,
+        &format!("/api/me/sessions/{}", who.session_id),
+        &who,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    common::unblock_audit(&e.st.db).await;
+    let m = me(&e, &who).await;
+    assert_eq!(m["totp_enabled"], true);
+    assert_eq!(m["has_password"], true);
+    assert_eq!(m["recovery_codes_left"], codes_before);
 }

@@ -18,7 +18,7 @@ use webauthn_rs_proto::{PublicKeyCredential, RequestChallengeResponse};
 use crate::audit_ctx;
 use crate::cookies;
 use crate::extract::{ApiJson, AuthSession, ReqMeta, sensitive_ip_gate};
-use crate::util::{internal, rfc3339};
+use crate::util::{audit_in, commit, immediate, internal, rfc3339};
 use crate::{ApiError, AppState, ErrorBody};
 
 /// How the user can confirm it is them.
@@ -289,11 +289,7 @@ pub(crate) async fn sudo_finish(
         Err(e) => return Err(e.into()),
     }
 
-    let mut tx = state
-        .db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|e| internal(e, "cannot start the sudo transaction"))?;
+    let mut tx = immediate(&state).await?;
     // The session was revoked while the user was confirming: nothing to elevate.
     let (token, session) = sessions::rotate(
         &mut tx,
@@ -311,10 +307,20 @@ pub(crate) async fn sudo_finish(
     if matches!(way, Way::Password) {
         second_factor::clear_user_lock(&mut tx, &auth.user.username).await?;
     }
-    tx.commit()
-        .await
-        .map_err(|e| internal(e, "cannot commit the sudo grant"))?;
-    audit(&state, "auth.sudo", &auth, &meta, way, AuditResult::Ok).await?;
+    audit_in(
+        &state,
+        &mut tx,
+        audit_ctx::entry(
+            "auth.sudo",
+            Some(&auth.user),
+            &meta,
+            None,
+            serde_json::json!({ "method": way.as_str() }),
+            AuditResult::Ok,
+        ),
+    )
+    .await?;
+    commit(tx).await?;
     Ok((
         jar.add(cookies::session_cookie(&token)),
         Json(SudoGranted {

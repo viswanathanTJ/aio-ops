@@ -13,7 +13,7 @@ use utoipa::ToSchema;
 use crate::audit_ctx;
 use crate::extract::{ApiJson, EnrolToken, ReqMeta};
 use crate::flows::{self, PasskeyChallenge, PasskeyFinishBody, PasskeyView, RecoveryCodes};
-use crate::util::internal;
+use crate::util::{audit_in, commit, immediate, internal};
 use crate::{ApiError, AppState, ErrorBody};
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -101,22 +101,40 @@ pub(crate) async fn enrol_passkey_finish(
     meta: ReqMeta,
     ApiJson(body): ApiJson<PasskeyFinishBody>,
 ) -> Result<Json<EnrolPasskeys>, ApiError> {
-    let user = user_for(&state, &token).await?;
-    let added = flows::passkey_register_finish(&state, &token.user_id, body).await?;
+    user_for(&state, &token).await?;
+    // The challenge is consumed in a committed step of its own, before the
+    // transaction: a rollback must not make it replayable.
+    let verified = flows::passkey_register_verify(&state, &token.user_id, &body).await?;
+    let mut tx = immediate(&state).await?;
+    let added = flows::passkey_register_finish_in(
+        &state,
+        &mut tx,
+        &token.user_id,
+        verified,
+        body.name.as_deref(),
+    )
+    .await?;
     // The passkey signs in at once, before Finish spends the link, so it is
-    // audited when it is added.
-    state
-        .audit
-        .append(audit_ctx::entry(
+    // audited when it is added. Enrolment-link rows are anonymous: the link
+    // is the credential, and the target is the user it belongs to (C18).
+    audit_in(
+        &state,
+        &mut tx,
+        audit_ctx::entry(
             "user.passkey_enrolled",
-            Some(&user),
+            None,
             &meta,
-            Some(added.id.clone()),
-            serde_json::json!({ "via": "enrolment_link", "link_id": token.link_id }),
+            Some(token.user_id.clone()),
+            serde_json::json!({
+                "via": "enrolment_link",
+                "link_id": token.link_id,
+                "passkey_id": added.id,
+            }),
             AuditResult::Ok,
-        ))
-        .await
-        .map_err(|e| internal(e, "cannot write the passkey audit entry"))?;
+        ),
+    )
+    .await?;
+    commit(tx).await?;
     let mut c = conn(&state).await?;
     let list = passkeys::list(&mut c, &token.user_id).await?;
     Ok(Json(EnrolPasskeys {
@@ -144,11 +162,7 @@ pub(crate) async fn enrol_finish(
     let now = now_unix(&*state.clock);
     // One IMMEDIATE transaction: the codes and the spent link commit together,
     // and a concurrent finisher gets the 404 of a used link.
-    let mut tx = state
-        .db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|e| internal(e, "cannot start a transaction"))?;
+    let mut tx = immediate(&state).await?;
     if passkeys::count(&mut tx, &user.id).await? == 0 {
         return Err(ApiError::conflict("Add a passkey first."));
     }
@@ -156,20 +170,19 @@ pub(crate) async fn enrol_finish(
         return Err(ApiError::not_found());
     }
     let codes = flows::recovery_new_set_in(&state, &mut tx, &user.id).await?;
-    tx.commit()
-        .await
-        .map_err(|e| internal(e, "cannot commit the enrolment"))?;
-    state
-        .audit
-        .append(audit_ctx::entry(
+    audit_in(
+        &state,
+        &mut tx,
+        audit_ctx::entry(
             "user.passkeys_reenrolled",
-            Some(&user),
+            None,
             &meta,
             Some(user.id.clone()),
-            serde_json::json!({ "username": user.username }),
+            serde_json::json!({ "via": "enrolment_link", "username": user.username }),
             AuditResult::Ok,
-        ))
-        .await
-        .map_err(|e| internal(e, "cannot write the enrolment audit entry"))?;
+        ),
+    )
+    .await?;
+    commit(tx).await?;
     Ok(Json(codes))
 }

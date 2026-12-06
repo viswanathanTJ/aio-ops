@@ -16,7 +16,7 @@ use utoipa::ToSchema;
 
 use crate::audit_ctx;
 use crate::extract::{ApiJson, ReqMeta, RequireOwner, RequireSudo};
-use crate::util::internal;
+use crate::util::{audit_in, commit, immediate, internal};
 use crate::{ApiError, AppState, ErrorBody};
 
 /// Which sign-in methods are turned on.
@@ -118,11 +118,7 @@ pub(crate) async fn put_auth(
         return Err(ApiError::validation("Turn on at least one sign-in method."));
     }
     let methods = Methods::from(body.methods);
-    let mut tx = state
-        .db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|e| internal(e, "cannot start a transaction"))?;
+    let mut tx = immediate(&state).await?;
     for user in users::list(&mut tx).await? {
         if user.role == Role::Owner
             && !guards::usable(methods, guards::factors(&mut tx, &user.id).await?)
@@ -134,12 +130,10 @@ pub(crate) async fn put_auth(
     }
     settings::set_auth_methods(&mut tx, methods).await?;
     settings::set_allowlist_scope(&mut tx, body.allowlist_scope.into()).await?;
-    tx.commit()
-        .await
-        .map_err(|e| internal(e, "cannot commit the settings"))?;
-    state
-        .audit
-        .append(audit_ctx::entry(
+    audit_in(
+        &state,
+        &mut tx,
+        audit_ctx::entry(
             "settings.auth_changed",
             Some(&owner.0.user),
             &meta,
@@ -150,8 +144,9 @@ pub(crate) async fn put_auth(
                 "allowlist_scope": body.allowlist_scope,
             }),
             AuditResult::Ok,
-        ))
-        .await
-        .map_err(|e| internal(e, "cannot write the settings audit entry"))?;
+        ),
+    )
+    .await?;
+    commit(tx).await?;
     Ok(Json(body))
 }
