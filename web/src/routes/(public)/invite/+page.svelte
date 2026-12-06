@@ -78,15 +78,20 @@
     const stopGuard = leaveGuard(() => phase === 'codes');
     void (async () => {
       const fromLink = new URLSearchParams(location.search).get('token');
-      if (fromLink) sessionStorage.setItem(TOKEN_KEY, fromLink);
+      if (fromLink) {
+        sessionStorage.setItem(TOKEN_KEY, fromLink);
+        // Before any request: the token must not stay in the address bar, history or a copied URL.
+        try {
+          replaceState(resolve('/(public)/invite'), {});
+        } catch {
+          // The router is not ready yet: edit the entry directly, which is the same thing.
+          history.replaceState(history.state, '', resolve('/(public)/invite'));
+        }
+      }
       token = sessionStorage.getItem(TOKEN_KEY) ?? '';
       // A live session in this browser makes the CSRF layer demand its token on every POST, so
       // pick the token up first; with no session this is a 401 and changes nothing.
       await loadSession().catch(() => undefined);
-      if (fromLink) {
-        // The token must not stay in the address bar, history or a copied URL.
-        replaceState(resolve('/(public)/invite'), {});
-      }
       if (!token) {
         phase = 'not-found';
         return;

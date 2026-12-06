@@ -161,13 +161,13 @@ describe('users page', () => {
   it('role change sends PATCH and shows last-owner message on 409', async () => {
     signInAs('owner');
     serve({
-      'PATCH /api/users/u2': () => json(409, { error: 'conflict', message: 'There must be at least one owner.' })
+      'PATCH /api/users/u2': () => json(409, { error: 'conflict', message: en['users.error.lastOwner'] })
     });
     render(Page);
     await screen.findByText('Pat Ops');
     const select = within(rowOf('Pat Ops')).getByRole('combobox');
     await fireEvent.change(select, { target: { value: 'viewer' } });
-    expect(await screen.findByText('There must be at least one owner.')).toBeVisible();
+    expect(await screen.findByText(en['users.error.lastOwner'])).toBeVisible();
     expect(bodyOf('PATCH /api/users/u2')).toEqual({ role: 'viewer' });
     await waitFor(() => expect(select).toHaveValue('operator'));
   });

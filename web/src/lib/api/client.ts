@@ -32,14 +32,15 @@ export class ApiFailure extends Error {
   readonly code: string;
   readonly serverMessage: string;
   /** Set when this 401 ended the session (see `call`): the app is already on its way to sign-in. */
-  sessionEnded = false;
+  readonly sessionEnded: boolean;
 
-  constructor(status: number, code: string, serverMessage = '') {
+  constructor(status: number, code: string, serverMessage = '', sessionEnded = false) {
     super(`${code} (${status})${serverMessage ? `: ${serverMessage}` : ''}`);
     this.name = 'ApiFailure';
     this.status = status;
     this.code = code;
     this.serverMessage = serverMessage;
+    this.sessionEnded = sessionEnded;
   }
 }
 
@@ -60,7 +61,7 @@ async function send(method: string, path: string, body: unknown, extra?: Record<
   return fetch(path, init);
 }
 
-async function failureOf(res: Response): Promise<ApiFailure> {
+async function failureOf(res: Response, sessionEnded = false): Promise<ApiFailure> {
   let code = 'unknown';
   let message = '';
   try {
@@ -70,7 +71,7 @@ async function failureOf(res: Response): Promise<ApiFailure> {
   } catch {
     // not JSON: keep the generic code
   }
-  return new ApiFailure(res.status, code, message);
+  return new ApiFailure(res.status, code, message, sessionEnded);
 }
 
 /**
@@ -121,9 +122,7 @@ async function call(method: string, path: string, body: unknown, opts: ApiOption
   const ended = res.status === 401 && !answersWith401(path);
   if (ended) sessionLost();
   if (!res.ok) {
-    const failure = await failureOf(res);
-    failure.sessionEnded = ended;
-    throw failure;
+    throw await failureOf(res, ended);
   }
   return res;
 }

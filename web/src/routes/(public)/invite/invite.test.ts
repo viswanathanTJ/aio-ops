@@ -99,6 +99,8 @@ describe('invite page', () => {
     sessionStorage.clear();
     history.replaceState(null, '', '/invite?token=fromlink');
     fetchMock.mockImplementation(async (url, init) => {
+      // The URL is cleaned before the first request goes out.
+      expect(replaceState).toHaveBeenCalledWith('/invite', {});
       if (String(url) === '/api/session') return json(401, { error: 'unauthorized', message: '' });
       expect(String(url)).not.toContain('fromlink');
       expect((init?.headers as Record<string, string>)['x-invite-token']).toBe('fromlink');
