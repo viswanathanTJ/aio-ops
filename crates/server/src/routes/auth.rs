@@ -105,7 +105,7 @@ async fn require_password_method(state: &AppState) -> Result<(), ApiError> {
 
 /// Runs `attempt` unless one of `keys` is already locked, and appends
 /// `auth.locked` when this very attempt tripped a lock.
-async fn guarded<T>(
+pub(crate) async fn guarded<T>(
     state: &AppState,
     meta: &ReqMeta,
     keys: &[String],

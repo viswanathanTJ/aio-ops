@@ -187,20 +187,9 @@ pub async fn totp_confirm(
     Ok(())
 }
 
-/// Replaces the user's recovery codes with a new set and returns it.
-#[expect(
-    dead_code,
-    reason = "the account page and enrolment are its next callers"
-)]
-pub async fn recovery_new_set(state: &AppState, user_id: &str) -> Result<RecoveryCodes, ApiError> {
-    let now = now_unix(&*state.clock);
-    let codes = recovery::generate();
-    recovery::replace(&state.db, &state.key, user_id, &codes, now).await?;
-    Ok(RecoveryCodes { codes })
-}
-
-/// [`recovery_new_set`] inside the caller's transaction, for routes that must
-/// commit other state (setup's acknowledgement reset) together with the swap.
+/// Replaces the user's recovery codes with a new set and returns it, inside the
+/// caller's transaction so the swap commits together with other state (setup's
+/// acknowledgement reset) and a failure leaves the old set in place.
 pub async fn recovery_new_set_in(
     state: &AppState,
     db: &mut aio_ops_db::sqlx::SqliteConnection,

@@ -1,13 +1,15 @@
 pub(crate) mod auth;
 pub(crate) mod health;
 pub(crate) mod host;
+pub(crate) mod me;
 pub(crate) mod pages;
 pub(crate) mod session;
 pub(crate) mod setup;
+pub(crate) mod sudo;
 
 use axum::Router;
 use axum::middleware::from_fn_with_state;
-use axum::routing::{any, get, post};
+use axum::routing::{any, get, patch, post};
 
 use crate::middleware::{client_ip, csrf, rate_limit};
 use crate::{ApiError, AppState, security_headers};
@@ -36,6 +38,29 @@ pub fn api_routes(state: AppState) -> Router {
         .route("/api/auth/password", post(auth::signin_password))
         .route("/api/auth/totp", post(auth::signin_totp))
         .route("/api/auth/recovery", post(auth::signin_recovery))
+        .route("/api/auth/sudo/start", post(sudo::sudo_start))
+        .route("/api/auth/sudo/finish", post(sudo::sudo_finish))
+        .route("/api/me", get(me::get_me))
+        .route("/api/me/sessions", get(me::list_sessions))
+        .route(
+            "/api/me/sessions/{id}",
+            axum::routing::delete(me::revoke_session),
+        )
+        .route("/api/me/passkeys", get(me::list_passkeys))
+        .route("/api/me/passkeys/start", post(me::me_passkey_start))
+        .route("/api/me/passkeys/finish", post(me::me_passkey_finish))
+        .route(
+            "/api/me/passkeys/{id}",
+            patch(me::passkey_rename).delete(me::passkey_delete),
+        )
+        .route("/api/me/password", post(me::me_set_password))
+        .route("/api/me/totp/start", post(me::me_totp_start))
+        .route("/api/me/totp/confirm", post(me::me_totp_confirm))
+        .route("/api/me/totp", axum::routing::delete(me::totp_delete))
+        .route(
+            "/api/me/recovery-codes/regenerate",
+            post(me::regenerate_recovery),
+        )
         .route("/api/setup/state", get(setup::get_state))
         .route("/api/setup/owner", post(setup::owner))
         .route("/api/setup/passkey/start", post(setup::passkey_start))
