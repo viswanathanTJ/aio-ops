@@ -1,5 +1,8 @@
 //! Sign-in method and allowlist-scope settings, stored as JSON in `settings`.
 
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
 use aio_ops_db::sqlx::{self, SqliteConnection};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -9,6 +12,9 @@ const METHODS_KEY: &str = "auth.methods";
 pub(crate) const SCOPE_KEY: &str = "allowlist.scope";
 const RETENTION_KEY: &str = "audit_retention_days";
 const DEFAULT_RETENTION_DAYS: i64 = 365;
+/// The longest retention honoured (about 100 years). Past it the cutoff date
+/// would leave the calendar range, so a larger value reads as the default.
+pub const MAX_RETENTION_DAYS: i64 = 36_500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthMethods {
@@ -41,14 +47,32 @@ fn decode_fault(key: &str, e: &serde_json::Error) -> AuthError {
     ))
 }
 
+/// The last bad value warned about, per key. Settings are read on every
+/// request, so a bad value is logged once, and again only when it changes.
+static WARNED: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+/// Whether `raw` is a new bad value for `key` (and so worth a warning).
+fn first_report(key: &str, raw: &str) -> bool {
+    let mut warned = WARNED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if warned.get(key).is_some_and(|last| last == raw) {
+        return false;
+    }
+    warned.insert(key.to_owned(), raw.to_owned());
+    true
+}
+
 /// A stored JSON value, or the default when the key was never set or holds
-/// something unreadable. A bad value is logged and never locks the panel out:
-/// the defaults are the anti-lockout (both methods) and strictest (whole-panel
-/// allowlist) choices.
+/// something unreadable. A bad value is logged (once) and never locks the
+/// panel out: the defaults are the anti-lockout (both methods) and strictest
+/// (whole-panel allowlist) choices.
 fn decode<T: DeserializeOwned + Default>(key: &str, raw: Option<&str>) -> T {
     raw.map_or_else(T::default, |raw| {
         serde_json::from_str(raw).unwrap_or_else(|e| {
-            tracing::warn!(key, error = %e, "unreadable setting, using the default");
+            if first_report(key, raw) {
+                tracing::warn!(key, error = %e, "unreadable setting, using the default");
+            }
             T::default()
         })
     })
@@ -105,16 +129,29 @@ pub async fn set_allowlist_scope(
     set(db, SCOPE_KEY, &s).await
 }
 
-/// How many days of audit rows to keep. Missing, malformed or below 1 reads as
-/// 365, so a bad value can never make the daily job delete everything.
+/// How many days of audit rows to keep. Missing, malformed, below 1 or above
+/// [`MAX_RETENTION_DAYS`] reads as 365, so a bad value can never make the
+/// daily job delete everything or fail.
 pub async fn audit_retention_days(db: &mut SqliteConnection) -> Result<i64, AuthError> {
     let raw = sqlx::query_scalar!("SELECT value FROM settings WHERE key = ?", RETENTION_KEY)
         .fetch_optional(db)
         .await?;
-    Ok(raw
-        .and_then(|raw| serde_json::from_str::<i64>(&raw).ok())
-        .filter(|days| *days >= 1)
-        .unwrap_or(DEFAULT_RETENTION_DAYS))
+    let Some(raw) = raw else {
+        return Ok(DEFAULT_RETENTION_DAYS);
+    };
+    match serde_json::from_str::<i64>(&raw) {
+        Ok(days) if (1..=MAX_RETENTION_DAYS).contains(&days) => Ok(days),
+        _ => {
+            if first_report(RETENTION_KEY, &raw) {
+                tracing::warn!(
+                    key = RETENTION_KEY,
+                    max = MAX_RETENTION_DAYS,
+                    "retention must be a whole number of days from 1 to the max, using 365"
+                );
+            }
+            Ok(DEFAULT_RETENTION_DAYS)
+        }
+    }
 }
 
 pub async fn set_audit_retention_days(
@@ -183,5 +220,32 @@ mod tests {
         }
         set_audit_retention_days(&mut c, 30).await.unwrap();
         assert_eq!(audit_retention_days(&mut c).await.unwrap(), 30);
+    }
+
+    #[tokio::test]
+    async fn retention_days_out_of_range_reads_as_default() {
+        let (_d, pool) = conn().await;
+        let mut c = pool.acquire().await.unwrap();
+        for raw in ["36501", "99999999", &(i64::MAX - 1).to_string(), "1e30"] {
+            put_raw(&mut c, raw).await;
+            assert_eq!(audit_retention_days(&mut c).await.unwrap(), 365, "{raw}");
+        }
+        set_audit_retention_days(&mut c, MAX_RETENTION_DAYS)
+            .await
+            .unwrap();
+        assert_eq!(
+            audit_retention_days(&mut c).await.unwrap(),
+            MAX_RETENTION_DAYS
+        );
+    }
+
+    #[test]
+    fn a_bad_value_is_reported_once_until_it_changes() {
+        // Keys unique to this test: the record is process-wide.
+        assert!(first_report("test.once", "bad"));
+        assert!(!first_report("test.once", "bad"));
+        assert!(first_report("test.once", "worse"));
+        assert!(first_report("test.once", "bad"));
+        assert!(first_report("test.other", "bad"));
     }
 }

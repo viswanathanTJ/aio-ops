@@ -20,7 +20,13 @@ pub async fn run_once(state: &AppState) -> anyhow::Result<Option<PruneReport>> {
         let mut c = state.db.acquire().await?;
         settings::audit_retention_days(&mut c).await?
     };
-    let cutoff = state.clock.now() - TimeDuration::seconds(days.saturating_mul(86_400));
+    // The setting is capped, so this cannot leave the calendar; if it ever
+    // did, the job reports an error instead of panicking.
+    let cutoff = state
+        .clock
+        .now()
+        .checked_sub(TimeDuration::days(days))
+        .context("the audit retention cutoff is out of range")?;
     let report = state
         .audit
         .prune(cutoff)

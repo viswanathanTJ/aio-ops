@@ -49,3 +49,24 @@ async fn run_once_uses_the_setting_and_clock() {
     assert!(retention::run_once(&st).await.unwrap().is_none());
     assert!(st.audit.verify().await.unwrap().ok);
 }
+
+/// "Keep forever" written as a huge number must not panic the daily job:
+/// it reads as the 365-day default.
+#[tokio::test]
+async fn a_huge_retention_setting_reads_as_the_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = FakeClock::new();
+    let st = state_with_clock(dir.path(), "https://ops.example.com", clock.clone()).await;
+    let mut c = st.db.acquire().await.unwrap();
+    settings::set_audit_retention_days(&mut c, i64::MAX / 2)
+        .await
+        .unwrap();
+    drop(c);
+    st.audit.append(entry(1)).await.unwrap();
+    clock.advance(366 * 86400);
+    st.audit.append(entry(2)).await.unwrap();
+
+    let report = retention::run_once(&st).await.unwrap().unwrap();
+    assert_eq!(report.deleted, 1);
+    assert_eq!(seqs(&st).await, vec![2, 3]);
+}
