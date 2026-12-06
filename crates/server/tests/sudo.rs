@@ -270,3 +270,42 @@ async fn sudo_password_failures_lock() {
     assert_eq!(audit.iter().filter(|a| *a == "auth.sudo_failed").count(), 5);
     assert_eq!(audit.iter().filter(|a| *a == "auth.locked").count(), 1);
 }
+
+#[tokio::test]
+async fn sudo_honours_the_method_toggles() {
+    let e = env().await;
+    let mut a = add(&e, "alice", true, true, true, false).await;
+    let who = login(&e, &a).await;
+
+    // Passkey off: start offers the password path and a passkey answer is refused.
+    e.set_methods(false, true).await;
+    let (_, _, start) = post_as(&e.app, "/api/auth/sudo/start", &who, json!({})).await;
+    assert_eq!(start["method"], "password_totp", "{start}");
+    e.set_methods(true, true).await;
+    let (_, _, pk) = post_as(&e.app, "/api/auth/sudo/start", &who, json!({})).await;
+    assert_eq!(pk["method"], "passkey");
+    let credential = assertion(&e, &mut a, &pk["options"]);
+    e.set_methods(false, true).await;
+    let (status, _, body) = post_as(
+        &e.app,
+        "/api/auth/sudo/finish",
+        &who,
+        json!({"challenge_id": pk["challenge_id"], "credential": credential}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(probe_status(&e, &who.cookie).await.0, StatusCode::FORBIDDEN);
+
+    // Password off: the passkey is offered and the password path is refused.
+    e.set_methods(true, false).await;
+    let (_, _, start) = post_as(&e.app, "/api/auth/sudo/start", &who, json!({})).await;
+    assert_eq!(start["method"], "passkey");
+    let (status, _, body) = sudo_password(&e, &who, PASSWORD, &a.code(&e)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    // Password-only account with the password method off has nothing to offer.
+    let b = add(&e, "bob", true, true, false, false).await;
+    let b_in = login(&e, &b).await;
+    let (status, _, _) = post_as(&e.app, "/api/auth/sudo/start", &b_in, json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}

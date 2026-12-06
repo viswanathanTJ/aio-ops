@@ -17,7 +17,7 @@ use utoipa::ToSchema;
 
 use crate::audit_ctx;
 use crate::cookies;
-use crate::extract::{ApiJson, AuthSession, ReqMeta};
+use crate::extract::{ApiJson, AuthSession, ReqMeta, RequireSudo};
 use crate::flows::{
     self, PasskeyChallenge, PasskeyFinishBody, PasskeyView, RecoveryCodes, TotpConfirmBody,
     TotpEnrolment,
@@ -257,13 +257,14 @@ pub(crate) async fn list_passkeys(
     post,
     path = "/api/me/passkeys/start",
     responses(
+        (status = 403, description = "Confirm it's you first (`sudo_required`)", body = ErrorBody),
         (status = 200, description = "WebAuthn creation options", body = PasskeyChallenge),
         (status = 401, description = "Not signed in", body = ErrorBody),
     )
 )]
 pub(crate) async fn me_passkey_start(
     State(state): State<AppState>,
-    auth: AuthSession,
+    RequireSudo(auth): RequireSudo,
 ) -> Result<Json<PasskeyChallenge>, ApiError> {
     Ok(Json(
         flows::passkey_register_start(&state, &auth.user).await?,
@@ -276,13 +277,14 @@ pub(crate) async fn me_passkey_start(
     path = "/api/me/passkeys/finish",
     request_body = PasskeyFinishBody,
     responses(
+        (status = 403, description = "Confirm it's you first (`sudo_required`)", body = ErrorBody),
         (status = 200, description = "The new passkey", body = PasskeyView),
         (status = 401, description = "The browser's answer did not verify", body = ErrorBody),
     )
 )]
 pub(crate) async fn me_passkey_finish(
     State(state): State<AppState>,
-    auth: AuthSession,
+    RequireSudo(auth): RequireSudo,
     meta: ReqMeta,
     ApiJson(body): ApiJson<PasskeyFinishBody>,
 ) -> Result<Json<PasskeyView>, ApiError> {
@@ -334,6 +336,7 @@ pub(crate) async fn passkey_rename(
     path = "/api/me/passkeys/{id}",
     params(("id" = String, Path, description = "Passkey id")),
     responses(
+        (status = 403, description = "Confirm it's you first (`sudo_required`)", body = ErrorBody),
         (status = 204, description = "Passkey removed"),
         (status = 404, description = "Not one of your passkeys", body = ErrorBody),
         (status = 409, description = "It is the last usable way to sign in", body = ErrorBody),
@@ -341,7 +344,7 @@ pub(crate) async fn passkey_rename(
 )]
 pub(crate) async fn passkey_delete(
     State(state): State<AppState>,
-    auth: AuthSession,
+    RequireSudo(auth): RequireSudo,
     meta: ReqMeta,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
@@ -368,6 +371,7 @@ pub(crate) async fn passkey_delete(
     path = "/api/me/password",
     request_body = PasswordChange,
     responses(
+        (status = 403, description = "Confirm it's you first (`sudo_required`)", body = ErrorBody),
         (status = 204, description = "Password set"),
         (status = 400, description = "Too short, too long or the current password is missing", body = ErrorBody),
         (status = 401, description = "The current password is wrong", body = ErrorBody),
@@ -376,7 +380,7 @@ pub(crate) async fn passkey_delete(
 )]
 pub(crate) async fn me_set_password(
     State(state): State<AppState>,
-    auth: AuthSession,
+    RequireSudo(auth): RequireSudo,
     meta: ReqMeta,
     ApiJson(body): ApiJson<PasswordChange>,
 ) -> Result<StatusCode, ApiError> {
@@ -422,13 +426,14 @@ pub(crate) async fn me_set_password(
     post,
     path = "/api/me/totp/start",
     responses(
+        (status = 403, description = "Confirm it's you first (`sudo_required`)", body = ErrorBody),
         (status = 200, description = "The seed and QR code", body = TotpEnrolment),
         (status = 401, description = "Not signed in", body = ErrorBody),
     )
 )]
 pub(crate) async fn me_totp_start(
     State(state): State<AppState>,
-    auth: AuthSession,
+    RequireSudo(auth): RequireSudo,
 ) -> Result<Json<TotpEnrolment>, ApiError> {
     Ok(Json(flows::totp_start(&state, &auth.user.id).await?))
 }
@@ -439,6 +444,7 @@ pub(crate) async fn me_totp_start(
     path = "/api/me/totp/confirm",
     request_body = TotpConfirmBody,
     responses(
+        (status = 403, description = "Confirm it's you first (`sudo_required`)", body = ErrorBody),
         (status = 204, description = "Authenticator app enabled"),
         (status = 401, description = "That didn't match", body = ErrorBody),
         (status = 404, description = "The enrolment expired", body = ErrorBody),
@@ -446,7 +452,7 @@ pub(crate) async fn me_totp_start(
 )]
 pub(crate) async fn me_totp_confirm(
     State(state): State<AppState>,
-    auth: AuthSession,
+    RequireSudo(auth): RequireSudo,
     meta: ReqMeta,
     ApiJson(body): ApiJson<TotpConfirmBody>,
 ) -> Result<StatusCode, ApiError> {
@@ -462,13 +468,14 @@ pub(crate) async fn me_totp_confirm(
     delete,
     path = "/api/me/totp",
     responses(
+        (status = 403, description = "Confirm it's you first (`sudo_required`)", body = ErrorBody),
         (status = 204, description = "Authenticator app and password removed"),
         (status = 409, description = "No passkey would be left to sign in with", body = ErrorBody),
     )
 )]
 pub(crate) async fn totp_delete(
     State(state): State<AppState>,
-    auth: AuthSession,
+    RequireSudo(auth): RequireSudo,
     meta: ReqMeta,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = immediate(&state).await?;
@@ -497,13 +504,14 @@ pub(crate) async fn totp_delete(
     post,
     path = "/api/me/recovery-codes/regenerate",
     responses(
+        (status = 403, description = "Confirm it's you first (`sudo_required`)", body = ErrorBody),
         (status = 200, description = "The new codes; the old ones stop working", body = RecoveryCodes),
         (status = 401, description = "Not signed in", body = ErrorBody),
     )
 )]
 pub(crate) async fn regenerate_recovery(
     State(state): State<AppState>,
-    auth: AuthSession,
+    RequireSudo(auth): RequireSudo,
     meta: ReqMeta,
 ) -> Result<Json<RecoveryCodes>, ApiError> {
     let mut tx = immediate(&state).await?;

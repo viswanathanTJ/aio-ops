@@ -271,3 +271,13 @@ pub async fn add_passkey_via_api(e: &Env, who: &Login, name: &str) -> (SoftPassk
     .await;
     (key, reply)
 }
+
+/// Starts a session for `a` that already has a sudo window.
+pub async fn login_sudo(e: &Env, a: &Acct) -> Login {
+    let who = login(e, a).await;
+    let mut c = e.st.db.acquire().await.unwrap();
+    sessions::grant(&mut c, &who.session_id, sessions::StepUp::Sudo, e.now())
+        .await
+        .unwrap();
+    who
+}

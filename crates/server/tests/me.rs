@@ -7,7 +7,7 @@ use aio_ops_auth::{recovery, users};
 use axum::http::{Method, StatusCode, header};
 use common::acct::{
     Env, Login, PASSWORD, add, add_passkey_via_api, call, delete, env, get_as, login, login_as,
-    post,
+    login_sudo, post,
 };
 use common::post_json;
 use serde_json::{Value, json};
@@ -24,7 +24,7 @@ async fn me(e: &Env, who: &Login) -> Value {
 async fn me_shows_the_account() {
     let e = env().await;
     let a = add(&e, "alice", true, true, true, true).await;
-    let who = login(&e, &a).await;
+    let who = login_sudo(&e, &a).await;
     let body = me(&e, &who).await;
     assert_eq!(body["id"], a.id);
     assert_eq!(body["username"], "alice");
@@ -52,7 +52,7 @@ async fn me_requires_a_session() {
 async fn me_never_returns_secrets() {
     let e = env().await;
     let a = add(&e, "alice", true, true, true, true).await;
-    let who = login(&e, &a).await;
+    let who = login_sudo(&e, &a).await;
     let phc = {
         let mut c = e.st.db.acquire().await.unwrap();
         users::password_hash(&mut c, &a.id).await.unwrap().unwrap()
@@ -87,7 +87,7 @@ async fn me_never_returns_secrets() {
 async fn sessions_list_marks_the_current_one() {
     let e = env().await;
     let a = add(&e, "alice", false, false, true, false).await;
-    let here = login(&e, &a).await;
+    let here = login_sudo(&e, &a).await;
     let there = login_as(&e, &a.id, "192.0.2.9", "other-browser").await;
     let (status, _, body) = get_as(&e.app, "/api/me/sessions", &here).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -108,7 +108,7 @@ async fn sessions_list_marks_the_current_one() {
 async fn revoke_other_own_session_stops_it_next_request() {
     let e = env().await;
     let a = add(&e, "alice", false, false, true, false).await;
-    let here = login(&e, &a).await;
+    let here = login_sudo(&e, &a).await;
     let there = login_as(&e, &a.id, "192.0.2.9", "other-browser").await;
     assert_eq!(get_as(&e.app, "/api/me", &there).await.0, StatusCode::OK);
     let uri = format!("/api/me/sessions/{}", there.session_id);
@@ -133,8 +133,8 @@ async fn cannot_revoke_another_users_session() {
     let e = env().await;
     let alice = add(&e, "alice", false, false, true, false).await;
     let bob = add(&e, "bob", false, false, true, false).await;
-    let a_in = login(&e, &alice).await;
-    let b_in = login(&e, &bob).await;
+    let a_in = login_sudo(&e, &alice).await;
+    let b_in = login_sudo(&e, &bob).await;
     let uri = format!("/api/me/sessions/{}", b_in.session_id);
     let (status, _, body) = delete(&e.app, &uri, &a_in).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
@@ -147,7 +147,7 @@ async fn cannot_revoke_another_users_session() {
 async fn revoking_the_current_session_signs_out() {
     let e = env().await;
     let a = add(&e, "alice", false, false, true, false).await;
-    let here = login(&e, &a).await;
+    let here = login_sudo(&e, &a).await;
     let uri = format!("/api/me/sessions/{}", here.session_id);
     let (status, headers, _) = delete(&e.app, &uri, &here).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
@@ -167,7 +167,7 @@ async fn revoking_the_current_session_signs_out() {
 async fn adding_a_passkey_lists_it() {
     let e = env().await;
     let a = add(&e, "alice", false, false, true, false).await;
-    let who = login(&e, &a).await;
+    let who = login_sudo(&e, &a).await;
     let (_key, (status, _, body)) = add_passkey_via_api(&e, &who, "Laptop").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["name"], "Laptop");
@@ -185,8 +185,8 @@ async fn passkey_can_be_renamed_by_its_owner_only() {
     let e = env().await;
     let alice = add(&e, "alice", false, false, true, false).await;
     let bob = add(&e, "bob", false, false, true, false).await;
-    let a_in = login(&e, &alice).await;
-    let b_in = login(&e, &bob).await;
+    let a_in = login_sudo(&e, &alice).await;
+    let b_in = login_sudo(&e, &bob).await;
     let (_, _, list) = get_as(&e.app, "/api/me/passkeys", &a_in).await;
     let id = list[0]["id"].as_str().unwrap().to_owned();
     let uri = format!("/api/me/passkeys/{id}");
@@ -230,7 +230,7 @@ async fn passkey_can_be_renamed_by_its_owner_only() {
 async fn last_passkey_guard() {
     let e = env().await;
     let a = add(&e, "alice", false, false, true, false).await;
-    let who = login(&e, &a).await;
+    let who = login_sudo(&e, &a).await;
     let (_, _, list) = get_as(&e.app, "/api/me/passkeys", &who).await;
     let first = list[0]["id"].as_str().unwrap().to_owned();
     let (status, _, body) = delete(&e.app, &format!("/api/me/passkeys/{first}"), &who).await;
@@ -258,7 +258,7 @@ async fn last_passkey_guard() {
 async fn last_passkey_removable_when_password_and_totp_usable() {
     let e = env().await;
     let a = add(&e, "alice", true, true, true, false).await;
-    let who = login(&e, &a).await;
+    let who = login_sudo(&e, &a).await;
     let (_, _, list) = get_as(&e.app, "/api/me/passkeys", &who).await;
     let id = list[0]["id"].as_str().unwrap();
     let (status, _, body) = delete(&e.app, &format!("/api/me/passkeys/{id}"), &who).await;
@@ -276,7 +276,7 @@ async fn passkey_removal_refused_when_password_method_off() {
     let e = env().await;
     let a = add(&e, "alice", true, true, true, false).await;
     e.set_methods(true, false).await;
-    let who = login(&e, &a).await;
+    let who = login_sudo(&e, &a).await;
     let (_, _, list) = get_as(&e.app, "/api/me/passkeys", &who).await;
     let id = list[0]["id"].as_str().unwrap();
     let (status, _, body) = delete(&e.app, &format!("/api/me/passkeys/{id}"), &who).await;
@@ -292,7 +292,7 @@ async fn passkey_removal_refused_when_password_method_off() {
 async fn totp_enrol_confirm_then_password_signin() {
     let e = env().await;
     let a = add(&e, "alice", true, false, true, false).await;
-    let who = login(&e, &a).await;
+    let who = login_sudo(&e, &a).await;
     let (status, _, start) = post(&e.app, "/api/me/totp/start", &who, json!({})).await;
     assert_eq!(status, StatusCode::OK, "{start}");
     let secret = aio_ops_auth::totp::TotpSecret::from_bytes(data_encoding_decode(
@@ -368,7 +368,7 @@ fn data_encoding_decode(s: &str) -> Vec<u8> {
 async fn delete_totp_clears_password_and_needs_passkey() {
     let e = env().await;
     let a = add(&e, "alice", true, true, false, false).await;
-    let who = login(&e, &a).await;
+    let who = login_sudo(&e, &a).await;
     let (status, _, body) = delete(&e.app, "/api/me/totp", &who).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(
@@ -400,7 +400,7 @@ async fn delete_totp_refused_when_passkey_method_off() {
     let e = env().await;
     let a = add(&e, "alice", true, true, true, false).await;
     e.set_methods(false, true).await;
-    let who = login(&e, &a).await;
+    let who = login_sudo(&e, &a).await;
     let (status, _, body) = delete(&e.app, "/api/me/totp", &who).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(
@@ -414,7 +414,7 @@ async fn delete_totp_refused_when_passkey_method_off() {
 async fn password_change_requires_current() {
     let e = env().await;
     let a = add(&e, "alice", true, true, true, false).await;
-    let who = login(&e, &a).await;
+    let who = login_sudo(&e, &a).await;
     let uri = "/api/me/password";
     let (status, _, body) = post(&e.app, uri, &who, json!({"new_password": LONG_ENOUGH})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -470,7 +470,7 @@ async fn password_change_requires_current() {
 async fn first_password_needs_no_current() {
     let e = env().await;
     let a = add(&e, "alice", false, false, true, false).await;
-    let who = login(&e, &a).await;
+    let who = login_sudo(&e, &a).await;
     let (status, _, body) = post(
         &e.app,
         "/api/me/password",
@@ -486,7 +486,7 @@ async fn first_password_needs_no_current() {
 async fn wrong_current_password_counts_toward_lockout() {
     let e = env().await;
     let a = add(&e, "alice", true, true, true, false).await;
-    let who = login(&e, &a).await;
+    let who = login_sudo(&e, &a).await;
     for _ in 0..4 {
         let (status, _, _) = post(
             &e.app,
@@ -512,7 +512,7 @@ async fn wrong_current_password_counts_toward_lockout() {
 async fn regenerate_invalidates_old_codes() {
     let e = env().await;
     let a = add(&e, "alice", false, false, true, true).await;
-    let who = login(&e, &a).await;
+    let who = login_sudo(&e, &a).await;
     let (status, _, body) =
         post(&e.app, "/api/me/recovery-codes/regenerate", &who, json!({})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -545,7 +545,7 @@ async fn regenerate_invalidates_old_codes() {
 async fn mutations_need_a_csrf_token() {
     let e = env().await;
     let a = add(&e, "alice", false, false, true, true).await;
-    let who = login(&e, &a).await;
+    let who = login_sudo(&e, &a).await;
     let (status, _, body) = common::send(
         &e.app,
         common::request(
@@ -558,4 +558,73 @@ async fn mutations_need_a_csrf_token() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+}
+
+#[tokio::test]
+async fn credential_routes_need_sudo() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, true, true).await;
+    let plain = login(&e, &a).await;
+    let (_, _, list) = get_as(&e.app, "/api/me/passkeys", &plain).await;
+    let pid = list[0]["id"].as_str().unwrap().to_owned();
+    let gated: Vec<(Method, String, Option<Value>)> = vec![
+        (
+            Method::POST,
+            "/api/me/passkeys/start".into(),
+            Some(json!({})),
+        ),
+        (
+            Method::POST,
+            "/api/me/passkeys/finish".into(),
+            Some(json!({"challenge_id": "x", "credential": {}})),
+        ),
+        (Method::DELETE, format!("/api/me/passkeys/{pid}"), None),
+        (
+            Method::POST,
+            "/api/me/password".into(),
+            Some(json!({"current_password": PASSWORD, "new_password": LONG_ENOUGH})),
+        ),
+        (Method::POST, "/api/me/totp/start".into(), Some(json!({}))),
+        (
+            Method::POST,
+            "/api/me/totp/confirm".into(),
+            Some(json!({"enrolment_id": "x", "code": "123456"})),
+        ),
+        (Method::DELETE, "/api/me/totp".into(), None),
+        (
+            Method::POST,
+            "/api/me/recovery-codes/regenerate".into(),
+            Some(json!({})),
+        ),
+    ];
+    let sudo = login_sudo(&e, &a).await;
+    for (method, uri, body) in gated {
+        let (status, _, reply) = call(&e.app, method.clone(), &uri, &plain, body.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {reply}");
+        assert_eq!(reply["error"], "sudo_required", "{method} {uri}");
+        let (status, _, reply) = call(&e.app, method.clone(), &uri, &sudo, body).await;
+        assert_ne!(reply["error"], "sudo_required", "{method} {uri}: {reply}");
+        assert_ne!(status, StatusCode::FORBIDDEN, "{method} {uri}: {reply}");
+    }
+}
+
+#[tokio::test]
+async fn read_only_routes_and_rename_need_no_sudo() {
+    let e = env().await;
+    let a = add(&e, "alice", false, false, true, false).await;
+    let who = login(&e, &a).await;
+    for uri in ["/api/me", "/api/me/sessions", "/api/me/passkeys"] {
+        assert_eq!(get_as(&e.app, uri, &who).await.0, StatusCode::OK, "{uri}");
+    }
+    let (_, _, list) = get_as(&e.app, "/api/me/passkeys", &who).await;
+    let uri = format!("/api/me/passkeys/{}", list[0]["id"].as_str().unwrap());
+    let (status, _, _) = call(
+        &e.app,
+        Method::PATCH,
+        &uri,
+        &who,
+        Some(json!({"name": "Phone"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 }

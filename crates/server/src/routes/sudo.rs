@@ -7,7 +7,7 @@
 use aio_ops_audit::AuditResult;
 use aio_ops_auth::sessions::{self, StepUp};
 use aio_ops_auth::token::now_unix;
-use aio_ops_auth::{AuthError, csrf, guards, lockout, second_factor};
+use aio_ops_auth::{AuthError, csrf, guards, lockout, second_factor, settings};
 use axum::Json;
 use axum::extract::State;
 use axum_extra::extract::CookieJar;
@@ -70,6 +70,7 @@ impl Way {
 }
 
 /// Offers the strongest way this user can confirm: a passkey if they have one.
+/// Only methods turned on in the sign-in settings are offered.
 #[utoipa::path(
     post,
     path = "/api/auth/sudo/start",
@@ -90,8 +91,9 @@ pub(crate) async fn sudo_start(
         .await
         .map_err(|e| internal(e, "cannot get a database connection"))?;
     let factors = guards::factors(&mut c, &auth.user.id).await?;
+    let methods = settings::auth_methods(&mut c).await?;
     drop(c);
-    if factors.passkeys > 0 {
+    if methods.passkey && factors.passkeys > 0 {
         let (challenge_id, options) = state
             .passkeys
             .start_reauth(&state.db, &auth.user.id, now)
@@ -102,7 +104,7 @@ pub(crate) async fn sudo_start(
             options: Some(options),
         }));
     }
-    if factors.has_password && factors.totp_enabled {
+    if methods.password_totp && factors.has_password && factors.totp_enabled {
         return Ok(Json(SudoStart {
             method: Way::Password.as_str().to_owned(),
             challenge_id: None,
@@ -179,7 +181,22 @@ pub(crate) async fn sudo_finish(
 ) -> Result<(CookieJar, Json<SudoGranted>), ApiError> {
     let now = now_unix(&*state.clock);
     let user_id = auth.user.id.as_str();
+    let methods = {
+        let mut c = state
+            .db
+            .acquire()
+            .await
+            .map_err(|e| internal(e, "cannot get a database connection"))?;
+        settings::auth_methods(&mut c).await?
+    };
     let (way, attempt) = match body {
+        SudoFinish {
+            challenge_id: Some(_),
+            credential: Some(_),
+            ..
+        } if !methods.passkey => {
+            return Err(ApiError::forbidden("Passkey sign-in is turned off."));
+        }
         SudoFinish {
             challenge_id: Some(challenge_id),
             credential: Some(credential),
@@ -191,6 +208,13 @@ pub(crate) async fn sudo_finish(
                 .finish_reauth(&state.db, &challenge_id, user_id, &credential, now)
                 .await,
         ),
+        SudoFinish {
+            password: Some(_),
+            code: Some(_),
+            ..
+        } if !methods.password_totp => {
+            return Err(ApiError::forbidden("Password sign-in is turned off."));
+        }
         SudoFinish {
             password: Some(password),
             code: Some(code),

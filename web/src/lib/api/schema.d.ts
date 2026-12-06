@@ -111,7 +111,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Offers the strongest way this user can confirm: a passkey if they have one. */
+        /**
+         * Offers the strongest way this user can confirm: a passkey if they have one.
+         *     Only methods turned on in the sign-in settings are offered.
+         */
         post: operations["sudo_start"];
         delete?: never;
         options?: never;
@@ -1342,6 +1345,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description Confirm it's you first (`sudo_required`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     me_passkey_start: {
@@ -1371,6 +1383,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description Confirm it's you first (`sudo_required`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     passkey_delete: {
@@ -1391,6 +1412,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Confirm it's you first (`sudo_required`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
             };
             /** @description Not one of your passkeys */
             404: {
@@ -1495,6 +1525,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description Confirm it's you first (`sudo_required`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Locked out */
             429: {
                 headers: {
@@ -1526,6 +1565,15 @@ export interface operations {
             };
             /** @description Not signed in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Confirm it's you first (`sudo_required`) */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1619,6 +1667,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Confirm it's you first (`sudo_required`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description No passkey would be left to sign in with */
             409: {
                 headers: {
@@ -1659,6 +1716,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description Confirm it's you first (`sudo_required`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description The enrolment expired */
             404: {
                 headers: {
@@ -1690,6 +1756,15 @@ export interface operations {
             };
             /** @description Not signed in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Confirm it's you first (`sudo_required`) */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
