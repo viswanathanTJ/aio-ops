@@ -14,6 +14,11 @@ pub fn handle(op: Op) -> Result<OpResult, AgentError> {
             protocol: PROTOCOL_VERSION,
         }),
         Op::HostInfo => Ok(OpResult::HostInfo(host_info())),
+        // The lane groups are empty until their lanes land.
+        Op::Observe(o) => match o {},
+        Op::Deploy(o) => match o {},
+        Op::Vault(o) => match o {},
+        Op::Backup(o) => match o {},
     }
 }
 

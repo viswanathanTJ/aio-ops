@@ -83,7 +83,7 @@ async fn connect(path: &Path) -> UnixStream {
     send(&mut s, &hello()).await;
     let reply: Hello =
         serde_json::from_slice(&read_frame(&mut s).await.expect("hello reply")).unwrap();
-    assert_eq!(reply.protocol, 1);
+    assert_eq!(reply.protocol, PROTOCOL_VERSION);
     s
 }
 
@@ -121,7 +121,7 @@ async fn ping_and_hostinfo_roundtrip() {
         o => panic!("unexpected {o:?}"),
     }
     match call(&mut s, 3, Op::Version).await.outcome {
-        Outcome::Ok(OpResult::Version { protocol, .. }) => assert_eq!(protocol, 1),
+        Outcome::Ok(OpResult::Version { protocol, .. }) => assert_eq!(protocol, PROTOCOL_VERSION),
         o => panic!("unexpected {o:?}"),
     }
 }
@@ -295,7 +295,7 @@ async fn connection_cap_queues_and_recovers() {
     // The agent is not wedged: freeing a slot serves the waiting peer.
     drop(c1);
     let reply: Hello = serde_json::from_slice(&read_frame(&mut c3).await.expect("served")).unwrap();
-    assert_eq!(reply.protocol, 1);
+    assert_eq!(reply.protocol, PROTOCOL_VERSION);
     assert_eq!(
         call(&mut c2, 9, Op::Ping).await.outcome,
         Outcome::Ok(OpResult::Pong)

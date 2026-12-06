@@ -1,4 +1,5 @@
 use aio_ops_auth::{AuthError, lockout};
+use aio_ops_proto::AgentError;
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -44,6 +45,24 @@ impl ApiError {
             StatusCode::SERVICE_UNAVAILABLE,
             "agent_unavailable",
             "the privileged agent is not available",
+        )
+    }
+
+    /// The agent is at its job or task limit; the caller may retry.
+    pub fn agent_busy() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "agent_busy",
+            "the privileged agent is busy, try again shortly",
+        )
+    }
+
+    /// The agent declined with a typed domain reason (a stable code).
+    pub fn refused(reason: &str) -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            "refused",
+            format!("the privileged agent refused the operation: {reason}"),
         )
     }
 
@@ -185,9 +204,14 @@ fn auth_kind(e: &AuthError) -> &'static str {
 
 impl From<AgentCallError> for ApiError {
     fn from(e: AgentCallError) -> Self {
-        // Details stay in the log; callers only learn that the agent is out.
+        // Details stay in the log; callers learn only the class of failure
+        // (and a refusal's stable reason code, never its free-text detail).
         tracing::warn!(error = %e, "agent call failed");
-        Self::agent_unavailable()
+        match e {
+            AgentCallError::Agent(AgentError::Busy) => Self::agent_busy(),
+            AgentCallError::Agent(AgentError::Refused(r)) => Self::refused(&r.reason),
+            _ => Self::agent_unavailable(),
+        }
     }
 }
 
@@ -203,5 +227,36 @@ impl IntoResponse for ApiError {
                 .insert(header::RETRY_AFTER, HeaderValue::from(s));
         }
         res
+    }
+}
+
+#[cfg(test)]
+mod agent_mapping_tests {
+    use super::*;
+    use aio_ops_proto::Refusal;
+
+    #[test]
+    fn busy_maps_to_503_agent_busy() {
+        let e = ApiError::from(AgentCallError::Agent(AgentError::Busy));
+        assert_eq!(e.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(e.code, "agent_busy");
+    }
+
+    #[test]
+    fn refused_maps_to_409_without_detail() {
+        let e = ApiError::from(AgentCallError::Agent(AgentError::Refused(Refusal {
+            reason: "path_denied".into(),
+            detail: "/secret/place".into(),
+        })));
+        assert_eq!(e.status, StatusCode::CONFLICT);
+        assert_eq!(e.code, "refused");
+        assert!(e.message.contains("path_denied"));
+        assert!(!e.message.contains("/secret/place"));
+    }
+
+    #[test]
+    fn other_agent_errors_stay_unavailable() {
+        let e = ApiError::from(AgentCallError::Agent(AgentError::Denied));
+        assert_eq!(e.code, "agent_unavailable");
     }
 }
