@@ -134,6 +134,26 @@ pub async fn serve_with(
     limits: Limits,
     shutdown: impl Future<Output = ()>,
 ) -> io::Result<()> {
+    serve_loop(listener, cfg, limits, shutdown).await
+}
+
+/// Source of incoming connections; a seam so tests can inject accept errors.
+trait Acceptor: Send {
+    fn accept(&self) -> impl Future<Output = io::Result<UnixStream>> + Send;
+}
+
+impl Acceptor for UnixListener {
+    async fn accept(&self) -> io::Result<UnixStream> {
+        UnixListener::accept(self).await.map(|(stream, _)| stream)
+    }
+}
+
+async fn serve_loop<A: Acceptor>(
+    acceptor: A,
+    cfg: AgentConfig,
+    limits: Limits,
+    shutdown: impl Future<Output = ()>,
+) -> io::Result<()> {
     tokio::pin!(shutdown);
     let permits = Arc::new(Semaphore::new(limits.max_connections));
     let mut backoff = limits.accept_backoff_min;
@@ -147,8 +167,8 @@ pub async fn serve_with(
         };
         tokio::select! {
             () = &mut shutdown => break Ok(()),
-            accepted = listener.accept() => match accepted {
-                Ok((stream, _)) => {
+            accepted = acceptor.accept() => match accepted {
+                Ok(stream) => {
                     backoff = limits.accept_backoff_min;
                     let allowed_uid = cfg.allowed_uid;
                     let idle = limits.idle_timeout;
@@ -260,6 +280,63 @@ mod tests {
             d = next_backoff(d, &l);
         }
         assert_eq!(d, Duration::from_secs(1));
+    }
+
+    /// Fake acceptor: fails with EMFILE `errors` times, then yields one real
+    /// stream, then fails once more, then pends. Records each accept instant.
+    struct Flaky {
+        calls: std::sync::Mutex<Vec<tokio::time::Instant>>,
+        stream: std::sync::Mutex<Option<UnixStream>>,
+    }
+
+    impl Acceptor for Arc<Flaky> {
+        async fn accept(&self) -> io::Result<UnixStream> {
+            let n = {
+                let mut c = self.calls.lock().unwrap();
+                c.push(tokio::time::Instant::now());
+                c.len()
+            };
+            match n {
+                1..=4 | 6 => Err(io::Error::from_raw_os_error(24)),
+                5 => Ok(self.stream.lock().unwrap().take().unwrap()),
+                _ => std::future::pending().await,
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn accept_errors_back_off_exponentially() {
+        let (server_side, _client) = UnixStream::pair().unwrap();
+        let flaky = Arc::new(Flaky {
+            calls: Default::default(),
+            stream: std::sync::Mutex::new(Some(server_side)),
+        });
+        let cfg = AgentConfig {
+            socket: std::env::temp_dir().join("aio-ops-backoff-test.sock"),
+            allowed_uid: 0,
+            socket_gid: None,
+        };
+        let task = tokio::spawn(serve_loop(
+            flaky.clone(),
+            cfg,
+            Limits::default(),
+            std::future::pending::<()>(),
+        ));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        task.abort();
+        let calls = flaky.calls.lock().unwrap().clone();
+        let gaps: Vec<u128> = calls
+            .windows(2)
+            .map(|w| (w[1] - w[0]).as_millis())
+            .collect();
+        // 4 errors: waits 10, 20, 40, 80 ms; the 5th call succeeds and the
+        // loop re-accepts at once; the error after it waits 10 ms (reset).
+        assert_eq!(gaps[..3], [10, 20, 40]);
+        assert_eq!(gaps[3], 80);
+        assert_eq!(gaps[4], 0);
+        assert_eq!(calls.len(), 7);
+        // The call after the post-success error comes 10 ms later (reset).
+        assert_eq!(gaps[5], 10);
     }
 
     #[test]

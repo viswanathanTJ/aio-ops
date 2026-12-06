@@ -233,7 +233,12 @@ UNIT_EOF
 		# The public URL becomes the passkey origin and setup link; starting
 		# with the placeholder would bake in a wrong one.
 		systemctl daemon-reload
-		echo "Not starting the services: public_url in $CONF_DIR/config.toml is still ops.example.com."
+		if systemctl is-active --quiet aio-ops-server.service; then
+			# An upgrade of a running install: the new binary must run.
+			systemctl restart aio-ops-agent.service aio-ops-server.service
+			echo "Restarted the running services onto the new binary."
+		fi
+		echo "Warning: public_url in $CONF_DIR/config.toml is still ops.example.com; no services were enabled or started."
 		echo "Edit $CONF_DIR/config.toml, then run:"
 		echo "  systemctl enable --now aio-ops-agent.service aio-ops-server.service"
 	elif [ "$START" -eq 1 ]; then
