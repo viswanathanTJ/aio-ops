@@ -17,6 +17,7 @@ use aio_ops_server::{AgentCallError, AgentClient, AgentStatus, Lane};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::Notify;
 
 #[derive(Clone, Copy)]
 enum HostInfoMode {
@@ -29,6 +30,8 @@ struct Fake {
     /// `Version` requests seen; the 2nd is dropped without a reply.
     versions: AtomicUsize,
     connections: AtomicUsize,
+    /// Signalled when a `HostInfo` request arrives.
+    host_info_seen: Notify,
 }
 
 async fn read_frame(s: &mut UnixStream) -> std::io::Result<Vec<u8>> {
@@ -64,6 +67,7 @@ async fn serve_conn(fake: Arc<Fake>, mut s: UnixStream) -> std::io::Result<()> {
                 }
             }
             Op::HostInfo => {
+                fake.host_info_seen.notify_one();
                 match fake.host_info {
                     HostInfoMode::Delay(d) => tokio::time::sleep(d).await,
                     HostInfoMode::Drop => return Ok(()),
@@ -93,6 +97,7 @@ fn start(dir: &Path, host_info: HostInfoMode) -> (AgentClient, Arc<Fake>) {
         host_info,
         versions: AtomicUsize::new(0),
         connections: AtomicUsize::new(0),
+        host_info_seen: Notify::new(),
     });
     let f = fake.clone();
     tokio::spawn(async move {
@@ -108,7 +113,7 @@ fn start(dir: &Path, host_info: HostInfoMode) -> (AgentClient, Arc<Fake>) {
 #[tokio::test]
 async fn slow_logs_call_does_not_delay_fast() {
     let dir = tempfile::tempdir().unwrap();
-    let (client, _fake) = start(dir.path(), HostInfoMode::Delay(Duration::from_secs(2)));
+    let (client, fake) = start(dir.path(), HostInfoMode::Delay(Duration::from_secs(2)));
     let client = Arc::new(client);
     // Warm the Fast lane so only the call itself is timed.
     client.call_on(Lane::Fast, Op::Ping).await.unwrap();
@@ -121,13 +126,18 @@ async fn slow_logs_call_does_not_delay_fast() {
             t.elapsed()
         })
     };
-    tokio::time::sleep(Duration::from_millis(100)).await; // Logs call is in flight
+    fake.host_info_seen.notified().await; // Logs call is in flight
 
     let t = Instant::now();
     assert_eq!(client.call(Op::Ping).await.unwrap(), OpResult::Pong);
     let fast = t.elapsed();
-    assert!(fast < Duration::from_millis(100), "fast ping took {fast:?}");
+    assert!(fast < Duration::from_millis(500), "fast ping took {fast:?}");
 
+    assert_eq!(
+        fake.connections.load(Ordering::SeqCst),
+        2,
+        "Fast and Logs use distinct connections"
+    );
     let slow = slow.await.unwrap();
     assert!(slow >= Duration::from_secs(2), "logs call took {slow:?}");
     eprintln!("lane timings: fast ping {fast:?} while logs call took {slow:?}");

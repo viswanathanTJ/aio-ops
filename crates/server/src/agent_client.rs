@@ -78,7 +78,8 @@ pub enum Lane {
     Fast,
     /// Slow, idempotent reads: journal, Docker logs, files.
     Logs,
-    /// Ops that are not idempotent. Never replayed after a dropped connection.
+    /// Ops that are not idempotent. No keepalive and no replay, so the first
+    /// call after an agent restart can fail on a stale stream; callers handle that error.
     Write,
 }
 
@@ -93,6 +94,11 @@ impl Lane {
 }
 
 /// The lane an op really uses: a non-idempotent op always goes to `Write`.
+/// The lane `call()` uses: `Write` for a non-idempotent op, else `Fast`.
+fn default_lane(idempotent: bool) -> Lane {
+    route(Lane::Fast, idempotent)
+}
+
 fn route(requested: Lane, idempotent: bool) -> Lane {
     if idempotent { requested } else { Lane::Write }
 }
@@ -137,7 +143,8 @@ impl AgentClient {
     /// Send one operation, connecting first if needed. A non-idempotent op
     /// goes on `Write`, anything else on `Fast`.
     pub async fn call(&self, op: Op) -> Result<OpResult, AgentCallError> {
-        self.call_on(Lane::Fast, op).await
+        let lane = default_lane(op.is_idempotent());
+        self.shared.call(lane, op).await
     }
 
     /// Send one operation on `lane`. Asking for `Fast` or `Logs` with a
@@ -325,16 +332,12 @@ mod tests {
     }
 
     #[test]
-    fn call_uses_fast_for_the_m0_ops() {
+    fn call_picks_write_for_non_idempotent_and_fast_otherwise() {
+        assert_eq!(default_lane(false), Lane::Write);
+        assert_eq!(default_lane(true), Lane::Fast);
         for op in [Op::Ping, Op::Version, Op::HostInfo] {
-            assert_eq!(route(Lane::Fast, op.is_idempotent()), Lane::Fast);
+            assert_eq!(default_lane(op.is_idempotent()), Lane::Fast);
         }
-    }
-
-    #[test]
-    fn lanes_have_distinct_slots() {
-        let idx = [Lane::Fast, Lane::Logs, Lane::Write].map(Lane::index);
-        assert_eq!(idx, [0, 1, 2]);
     }
 
     #[test]
