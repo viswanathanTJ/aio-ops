@@ -461,3 +461,74 @@ async fn verify_reports_retention_and_anchor() {
     assert_eq!(b["anchor_seq"], 3);
     assert_eq!(b["retention_days"], 365);
 }
+
+/// Prunes four daily rows down to the last two and signs the owner in again.
+/// Returns the login and the anchor seq.
+async fn pruned(e: &Env) -> (Login, i64) {
+    let (owner, ..) = team(e).await;
+    for _ in 0..4 {
+        append(e, ActorKind::System, None, "a.b").await;
+        e.clock.advance(86_400);
+    }
+    let cutoff = e.st.clock.now() - time::Duration::days(2);
+    let report = e.st.audit.prune(cutoff).await.unwrap().unwrap();
+    (login(e, &owner).await, report.anchor_seq)
+}
+
+async fn untrigger(e: &Env, drop_trigger: &'static str) {
+    sqlx::query(drop_trigger).execute(&e.st.db).await.unwrap();
+}
+
+#[tokio::test]
+async fn verify_after_prune_reports_a_tampered_row_past_the_anchor() {
+    let e = env().await;
+    let (ow, anchor) = pruned(&e).await;
+    let (_, _, b) = get_as(&e.app, "/api/audit/verify", &ow).await;
+    assert_eq!(
+        (b["ok"].clone(), b["anchor_seq"].clone()),
+        (json!(true), json!(anchor)),
+        "{b}"
+    );
+    let bad = anchor + 1;
+    untrigger(&e, "DROP TRIGGER audit_no_update").await;
+    sqlx::query("UPDATE audit_log SET action = 'x.edited' WHERE seq = ?")
+        .bind(bad)
+        .execute(&e.st.db)
+        .await
+        .unwrap();
+    let (s, _, b) = get_as(&e.app, "/api/audit/verify", &ow).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        (
+            b["ok"].clone(),
+            b["first_bad_seq"].clone(),
+            b["anchor_seq"].clone()
+        ),
+        (json!(false), json!(bad), json!(anchor)),
+        "{b}"
+    );
+}
+
+#[tokio::test]
+async fn verify_after_prune_reports_a_deleted_anchor_row() {
+    let e = env().await;
+    let (ow, anchor) = pruned(&e).await;
+    untrigger(&e, "DROP TRIGGER audit_no_delete").await;
+    sqlx::query("DELETE FROM audit_log WHERE seq = ?")
+        .bind(anchor)
+        .execute(&e.st.db)
+        .await
+        .unwrap();
+    let next: i64 = sqlx::query_scalar("SELECT MIN(seq) FROM audit_log")
+        .fetch_one(&e.st.db)
+        .await
+        .unwrap();
+    assert!(next > anchor);
+    let (s, _, b) = get_as(&e.app, "/api/audit/verify", &ow).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        (b["ok"].clone(), b["first_bad_seq"].clone()),
+        (json!(false), json!(next)),
+        "{b}"
+    );
+}
