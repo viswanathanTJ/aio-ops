@@ -131,7 +131,11 @@ impl Shared {
         // drops it and the next call starts from a fresh connection.
         let cached = slot.take();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let attempt = timeout(CALL_TIMEOUT, exchange(&self.socket, cached, id, op)).await;
+        let attempt = timeout(
+            CALL_TIMEOUT,
+            exchange_with_retry(&self.socket, cached, id, op),
+        )
+        .await;
         match attempt {
             Ok(Ok((stream, outcome))) => {
                 self.set_status(AgentStatus::Up);
@@ -154,6 +158,25 @@ impl Shared {
                 Err(AgentCallError::Timeout)
             }
         }
+    }
+}
+
+/// Run one exchange. When it used a cached stream and failed at the
+/// transport level (write/read error, EOF, undecodable reply), the stream is
+/// presumed stale (agent restarted): reconnect once and retry once. Agent
+/// error responses and version mismatches are answers, never retried.
+async fn exchange_with_retry(
+    socket: &Path,
+    cached: Option<UnixStream>,
+    id: u64,
+    op: Op,
+) -> Result<(UnixStream, Outcome), AgentCallError> {
+    let had_cached = cached.is_some();
+    match exchange(socket, cached, id, op.clone()).await {
+        Err(AgentCallError::Io(_) | AgentCallError::Protocol(_)) if had_cached => {
+            exchange(socket, None, id, op).await
+        }
+        other => other,
     }
 }
 

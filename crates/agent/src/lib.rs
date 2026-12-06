@@ -9,7 +9,7 @@ pub mod handlers;
 pub mod listener;
 
 pub use handlers::handle;
-pub use listener::{bind, peer_allowed, serve};
+pub use listener::{Limits, bind, peer_allowed, serve, serve_with};
 
 /// Runtime settings of the agent.
 #[derive(Debug, Clone)]

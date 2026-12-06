@@ -2,7 +2,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use aio_ops_agent::{AgentConfig, bind, serve};
+use aio_ops_agent::{AgentConfig, Limits, bind, serve, serve_with};
 use aio_ops_proto::{
     AgentError, Hello, MAX_FRAME, Op, OpResult, Outcome, PROTOCOL_VERSION, Request, Response,
     encode_frame,
@@ -36,6 +36,19 @@ fn start(cfg: AgentConfig) -> Running {
     let (tx, rx) = oneshot::channel::<()>();
     tokio::spawn(async move {
         let _ = serve(listener, cfg, async {
+            let _ = rx.await;
+        })
+        .await;
+    });
+    Running { socket, _stop: tx }
+}
+
+fn start_with(cfg: AgentConfig, limits: Limits) -> Running {
+    let listener = bind(&cfg).expect("bind");
+    let socket = cfg.socket.clone();
+    let (tx, rx) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _ = serve_with(listener, cfg, limits, async {
             let _ = rx.await;
         })
         .await;
@@ -235,4 +248,68 @@ async fn client_call_works() {
         .await
         .unwrap();
     assert_eq!(r, OpResult::Pong);
+}
+
+#[tokio::test]
+async fn idle_connection_is_closed() {
+    let d = tempfile::tempdir().unwrap();
+    let limits = Limits {
+        idle_timeout: Duration::from_millis(200),
+        ..Limits::default()
+    };
+    let a = start_with(cfg(d.path(), current_uid()), limits);
+    let mut s = connect(&a.socket).await;
+    // Active within the window: still served.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        call(&mut s, 1, Op::Ping).await.outcome,
+        Outcome::Ok(OpResult::Pong)
+    );
+    // Then silent past the timeout: the agent hangs up.
+    assert!(is_eof(&mut s).await);
+}
+
+#[tokio::test]
+async fn connection_cap_queues_and_recovers() {
+    let d = tempfile::tempdir().unwrap();
+    let limits = Limits {
+        max_connections: 2,
+        ..Limits::default()
+    };
+    let a = start_with(cfg(d.path(), current_uid()), limits);
+    let c1 = connect(&a.socket).await;
+    let mut c2 = connect(&a.socket).await;
+
+    // Third peer is over the cap: it connects (kernel backlog) but is not
+    // served while the two slots are held.
+    let mut c3 = UnixStream::connect(&a.socket).await.unwrap();
+    send(&mut c3, &hello()).await;
+    let mut b = [0u8; 1];
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), c3.read(&mut b))
+            .await
+            .is_err(),
+        "over-cap peer must not be served"
+    );
+
+    // The agent is not wedged: freeing a slot serves the waiting peer.
+    drop(c1);
+    let reply: Hello = serde_json::from_slice(&read_frame(&mut c3).await.expect("served")).unwrap();
+    assert_eq!(reply.protocol, 1);
+    assert_eq!(
+        call(&mut c2, 9, Op::Ping).await.outcome,
+        Outcome::Ok(OpResult::Pong)
+    );
+}
+
+#[tokio::test]
+async fn bind_with_gid_works_without_root() {
+    if Uid::effective().is_root() {
+        return; // chown succeeds as root; covered by the container test
+    }
+    let d = tempfile::tempdir().unwrap();
+    let mut c = cfg(d.path(), current_uid());
+    c.socket_gid = Some(0);
+    let a = start(c);
+    assert!(a.socket.exists());
 }

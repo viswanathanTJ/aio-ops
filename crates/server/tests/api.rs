@@ -262,3 +262,56 @@ async fn full_router_serves_spa_and_api_with_headers_once() {
         );
     }
 }
+
+/// An agent on its own runtime: shutting the runtime down kills the agent
+/// and every open connection, like a process restart.
+struct ProcessLikeAgent(Option<tokio::runtime::Runtime>);
+
+impl ProcessLikeAgent {
+    fn start(dir: &Path) -> Self {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let cfg = AgentConfig {
+            socket: dir.join("agent.sock"),
+            allowed_uid: std::fs::metadata(dir).unwrap().uid(),
+            socket_gid: None,
+        };
+        // `block_on` is not allowed inside the test's runtime; spawn and wait
+        // on a std channel until the socket is bound.
+        let (bound, ready) = std::sync::mpsc::channel();
+        rt.spawn(async move {
+            let listener = bind(&cfg).unwrap();
+            bound.send(()).unwrap();
+            let _ = serve(listener, cfg, std::future::pending()).await;
+        });
+        ready.recv().unwrap();
+        Self(Some(rt))
+    }
+
+    fn kill(self) {}
+}
+
+impl Drop for ProcessLikeAgent {
+    fn drop(&mut self) {
+        // Dropping a runtime inside an async context panics; this does not.
+        if let Some(rt) = self.0.take() {
+            rt.shutdown_background();
+        }
+    }
+}
+
+#[tokio::test]
+async fn agent_restart_is_invisible_to_the_next_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), HTTP).await;
+    let first = ProcessLikeAgent::start(dir.path());
+    assert_eq!(s.agent.call(Op::Ping).await.unwrap(), OpResult::Pong);
+    first.kill();
+    let _second = ProcessLikeAgent::start(dir.path());
+    // The cached stream is dead; the call must reconnect and succeed.
+    assert_eq!(s.agent.call(Op::Ping).await.unwrap(), OpResult::Pong);
+    assert_eq!(s.agent.status(), AgentStatus::Up);
+}

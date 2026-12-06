@@ -4,11 +4,15 @@ use std::future::Future;
 use std::io;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::UnixStream as StdUnixStream;
+use std::sync::Arc;
+use std::time::Duration;
 
 use aio_ops_proto::{AgentError, Hello, Outcome, PROTOCOL_VERSION, Response, parse_request};
 use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
 use nix::unistd::{Gid, Uid, chown};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::Semaphore;
+use tokio::time::sleep;
 use tracing::{debug, info, warn};
 
 use crate::AgentConfig;
@@ -18,6 +22,42 @@ use crate::handlers::handle;
 /// Only root and the configured server uid may talk to the agent.
 pub fn peer_allowed(uid: u32, allowed_uid: u32) -> bool {
     uid == 0 || uid == allowed_uid
+}
+
+/// Tunables of the accept loop. The defaults are production values; tests
+/// shrink the timeouts so they run fast.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Concurrent connections served at once.
+    pub max_connections: usize,
+    /// A connection with no request frame for this long is closed.
+    pub idle_timeout: Duration,
+    /// First delay after a failed `accept`; doubles per failure.
+    pub accept_backoff_min: Duration,
+    /// Upper bound of the accept backoff.
+    pub accept_backoff_max: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_connections: 32,
+            idle_timeout: Duration::from_secs(60),
+            accept_backoff_min: Duration::from_millis(10),
+            accept_backoff_max: Duration::from_secs(1),
+        }
+    }
+}
+
+/// Delay after a failed accept: `current` doubled, clamped to the maximum.
+fn next_backoff(current: Duration, limits: &Limits) -> Duration {
+    (current * 2).min(limits.accept_backoff_max)
+}
+
+/// Whether the socket may be chowned: only root can change ownership, so a
+/// non-root agent (developer machine, tests) leaves the file as created.
+fn can_chown(euid: Uid) -> bool {
+    euid.is_root()
 }
 
 /// Bind the agent socket.
@@ -54,37 +94,80 @@ pub fn bind(cfg: &AgentConfig) -> io::Result<UnixListener> {
     let listener = UnixListener::bind(&cfg.socket)?;
     std::fs::set_permissions(&cfg.socket, std::fs::Permissions::from_mode(0o660))?;
     if let Some(gid) = cfg.socket_gid {
-        chown(
-            &cfg.socket,
-            Some(Uid::from_raw(0)),
-            Some(Gid::from_raw(gid)),
-        )
-        .map_err(io::Error::from)?;
+        if can_chown(Uid::effective()) {
+            chown(
+                &cfg.socket,
+                Some(Uid::from_raw(0)),
+                Some(Gid::from_raw(gid)),
+            )
+            .map_err(io::Error::from)?;
+        } else {
+            debug!(
+                gid,
+                "not running as root, leaving socket ownership unchanged"
+            );
+        }
     }
     Ok(listener)
 }
 
 /// Accept connections until `shutdown` completes; one task per connection.
-/// The socket file is removed on the way out.
+/// The socket file is removed on the way out. Uses [`Limits::default`].
 pub async fn serve(
     listener: UnixListener,
     cfg: AgentConfig,
     shutdown: impl Future<Output = ()>,
 ) -> io::Result<()> {
+    serve_with(listener, cfg, Limits::default(), shutdown).await
+}
+
+/// [`serve`] with explicit [`Limits`].
+///
+/// Cap policy: a permit is taken *before* `accept`, so at the cap the agent
+/// stops accepting and further peers wait in the kernel backlog until a
+/// connection ends (no fd or task is spent on them). Accept errors (EMFILE
+/// and friends) back off exponentially instead of spinning; the delay resets
+/// after the next success.
+pub async fn serve_with(
+    listener: UnixListener,
+    cfg: AgentConfig,
+    limits: Limits,
+    shutdown: impl Future<Output = ()>,
+) -> io::Result<()> {
     tokio::pin!(shutdown);
+    let permits = Arc::new(Semaphore::new(limits.max_connections));
+    let mut backoff = limits.accept_backoff_min;
     let result = loop {
+        let permit = tokio::select! {
+            () = &mut shutdown => break Ok(()),
+            p = permits.clone().acquire_owned() => match p {
+                Ok(p) => p,
+                Err(_) => break Ok(()),
+            },
+        };
         tokio::select! {
             () = &mut shutdown => break Ok(()),
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
+                    backoff = limits.accept_backoff_min;
                     let allowed_uid = cfg.allowed_uid;
+                    let idle = limits.idle_timeout;
                     tokio::spawn(async move {
-                        if let Err(e) = connection(stream, allowed_uid).await {
+                        if let Err(e) = connection(stream, allowed_uid, idle).await {
                             debug!(error = %e, "connection closed");
                         }
+                        drop(permit);
                     });
                 }
-                Err(e) => warn!(error = %e, "accept failed"),
+                Err(e) => {
+                    warn!(error = %e, retry_in = ?backoff, "accept failed");
+                    drop(permit);
+                    tokio::select! {
+                        () = &mut shutdown => break Ok(()),
+                        () = sleep(backoff) => {}
+                    }
+                    backoff = next_backoff(backoff, &limits);
+                }
             },
         }
     };
@@ -92,7 +175,11 @@ pub async fn serve(
     result
 }
 
-async fn connection(mut stream: UnixStream, allowed_uid: u32) -> io::Result<()> {
+async fn connection(
+    mut stream: UnixStream,
+    allowed_uid: u32,
+    idle_timeout: Duration,
+) -> io::Result<()> {
     let cred = getsockopt(&stream, PeerCredentials).map_err(io::Error::from)?;
     if !peer_allowed(cred.uid(), allowed_uid) {
         warn!(
@@ -124,10 +211,11 @@ async fn connection(mut stream: UnixStream, allowed_uid: u32) -> io::Result<()> 
     };
     write_frame(&mut stream, &mine).await?;
 
-    // Requests: the server's connection is long-lived, so waiting for the
-    // next header is unbounded; a started frame must finish within 5 s.
+    // Requests: the server's connection is long-lived, but its keepalive
+    // pings every few seconds, so a peer silent for `idle_timeout` is closed.
+    // A started frame must finish within 5 s.
     loop {
-        let body = match read_frame(&mut stream, None).await {
+        let body = match read_frame(&mut stream, Some(idle_timeout)).await {
             Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
             Err(e) => return Err(e),
@@ -159,5 +247,24 @@ mod tests {
         assert!(peer_allowed(995, 995));
         assert!(!peer_allowed(996, 995));
         assert!(!peer_allowed(1000, 995));
+    }
+
+    #[test]
+    fn backoff_grows_and_caps() {
+        let l = Limits::default();
+        let mut d = l.accept_backoff_min;
+        assert_eq!(d, Duration::from_millis(10));
+        d = next_backoff(d, &l);
+        assert_eq!(d, Duration::from_millis(20));
+        for _ in 0..20 {
+            d = next_backoff(d, &l);
+        }
+        assert_eq!(d, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn chown_only_as_root() {
+        assert!(can_chown(Uid::from_raw(0)));
+        assert!(!can_chown(Uid::from_raw(1000)));
     }
 }
