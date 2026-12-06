@@ -4,7 +4,6 @@ use std::net::IpAddr;
 
 use aio_ops_auth::invites::{self, Invite, Lookup};
 use aio_ops_auth::sessions::{self, Session, StepUp};
-use aio_ops_auth::settings::{self, AllowlistScope};
 use aio_ops_auth::{Role, User, allowlist, enrol, setup, token::now_unix, users};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, FromRequestParts, Request};
@@ -13,7 +12,7 @@ use axum::http::request::Parts;
 use axum_extra::extract::CookieJar;
 
 use crate::cookies::SESSION_COOKIE;
-use crate::middleware::ClientIp;
+use crate::middleware::{ClientIp, audit_blocked, snapshot};
 use crate::{ApiError, AppState};
 
 /// Where a request came from.
@@ -100,19 +99,31 @@ impl FromRequestParts<AppState> for AuthSession {
 }
 
 /// Refuses sensitive actions from an unlisted address when the allowlist only
-/// guards those (the whole-panel scope is enforced by the middleware).
-pub(crate) async fn sensitive_ip_gate(state: &AppState, ip: IpAddr) -> Result<(), ApiError> {
-    let mut c = state.db.acquire().await.map_err(|e| {
-        tracing::error!(error = %e, "cannot get a database connection");
-        ApiError::internal()
-    })?;
-    if settings::allowlist_scope(&mut c).await? == AllowlistScope::SensitiveOnly {
-        let entries = allowlist::list(&mut c).await?;
-        if !allowlist::allows(&entries, ip) {
-            return Err(ApiError::ip_blocked());
-        }
+/// guards those (the whole-panel scope is enforced by the middleware). A
+/// refusal is audited as `access.blocked`, throttled per address.
+pub(crate) async fn sensitive_ip_gate(state: &AppState, meta: &ReqMeta) -> Result<(), ApiError> {
+    let snap = snapshot(state).await?;
+    if allowlist::permits(&snap, meta.ip, true) {
+        return Ok(());
     }
-    Ok(())
+    audit_blocked(state, meta, "sensitive_only").await;
+    Err(ApiError::ip_blocked())
+}
+
+/// A signed-in user on an address the allowlist lets act on sensitive
+/// endpoints. Checks the address before the session, in the order
+/// [`RequireSudo`] does, so an unlisted address learns nothing about sessions.
+#[derive(Debug, Clone)]
+pub struct GatedSession(pub AuthSession);
+
+impl FromRequestParts<AppState> for GatedSession {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let meta = ReqMeta::from_request_parts(parts, state).await?;
+        sensitive_ip_gate(state, &meta).await?;
+        Ok(Self(AuthSession::from_request_parts(parts, state).await?))
+    }
 }
 
 /// A signed-in user whose session recently re-authenticated (sudo).
@@ -124,7 +135,7 @@ impl FromRequestParts<AppState> for RequireSudo {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
         let meta = ReqMeta::from_request_parts(parts, state).await?;
-        sensitive_ip_gate(state, meta.ip).await?;
+        sensitive_ip_gate(state, &meta).await?;
         let auth = AuthSession::from_request_parts(parts, state).await?;
         if auth.session.has(StepUp::Sudo, now_unix(&*state.clock)) {
             Ok(Self(auth))
@@ -163,7 +174,7 @@ impl FromRequestParts<AppState> for RequireOwnerSudo {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
         let meta = ReqMeta::from_request_parts(parts, state).await?;
-        sensitive_ip_gate(state, meta.ip).await?;
+        sensitive_ip_gate(state, &meta).await?;
         let auth = AuthSession::from_request_parts(parts, state).await?;
         if auth.user.role != Role::Owner {
             return Err(ApiError::forbidden("Only an owner can do this."));

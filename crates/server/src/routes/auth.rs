@@ -105,7 +105,7 @@ async fn require_password_method(state: &AppState) -> Result<(), ApiError> {
 }
 
 /// Runs `attempt` unless one of `keys` is already locked, and appends
-/// `auth.locked` when this very attempt tripped a lock.
+/// `auth.locked` (throttled per address) when this very attempt tripped a lock.
 pub(crate) async fn guarded<T>(
     state: &AppState,
     meta: &ReqMeta,
@@ -126,18 +126,20 @@ pub(crate) async fn guarded<T>(
     match attempt.await {
         Ok(v) => Ok(v),
         Err(e @ AuthError::Locked { .. }) => {
-            state
-                .audit
-                .append(audit_ctx::entry(
-                    "auth.locked",
-                    None,
-                    meta,
-                    None,
-                    serde_json::json!({ "scope": scope }),
-                    AuditResult::Denied,
-                ))
-                .await
-                .map_err(|e| internal(e, "cannot write the lockout audit entry"))?;
+            if state.failed_auth_log.admit_ip(meta.ip, now) {
+                state
+                    .audit
+                    .append(audit_ctx::entry(
+                        "auth.locked",
+                        None,
+                        meta,
+                        None,
+                        serde_json::json!({ "scope": scope }),
+                        AuditResult::Denied,
+                    ))
+                    .await
+                    .map_err(|e| internal(e, "cannot write the lockout audit entry"))?;
+            }
             Err(ApiError::from_auth(e, now))
         }
         Err(e) => Err(ApiError::from_auth(e, now)),
@@ -213,18 +215,22 @@ pub(crate) async fn signin_passkey_finish(
             Ok((jar, Json(signed_in)))
         }
         Err(AuthError::Mismatch) => {
-            state
-                .audit
-                .append(audit_ctx::entry(
-                    "auth.signin_failed",
-                    None,
-                    &meta,
-                    None,
-                    serde_json::json!({ "method": "passkey" }),
-                    AuditResult::Denied,
-                ))
-                .await
-                .map_err(|e| internal(e, "cannot write the failed sign-in audit entry"))?;
+            // Passkey failures never lock, so this is the path a flood takes:
+            // only the first few per address per minute reach the log.
+            if state.failed_auth_log.admit_ip(meta.ip, now) {
+                state
+                    .audit
+                    .append(audit_ctx::entry(
+                        "auth.signin_failed",
+                        None,
+                        &meta,
+                        None,
+                        serde_json::json!({ "method": "passkey" }),
+                        AuditResult::Denied,
+                    ))
+                    .await
+                    .map_err(|e| internal(e, "cannot write the failed sign-in audit entry"))?;
+            }
             Err(ApiError::mismatch())
         }
         Err(e) => Err(e.into()),

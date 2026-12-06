@@ -149,6 +149,47 @@ async fn blocked_audit_rate_limited() {
 }
 
 #[tokio::test]
+async fn blocked_flood_stays_ip_blocked() {
+    let (_d, st) = state_trusting_loopback(FakeClock::new()).await;
+    list_add(&st, "198.51.100.1").await;
+    let a = app(st.clone(), peer("203.0.113.9"));
+    for i in 0..101 {
+        let (status, _, body) = get(&a, "/api/health").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "request {i}");
+        assert_eq!(body["error"], "ip_blocked", "request {i}");
+    }
+    assert_eq!(blocked_rows(&st).await, 1, "the audit throttle still holds");
+}
+
+#[tokio::test]
+async fn sensitive_only_rejection_is_audited_once_per_window() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, false, false).await;
+    let who = login_sudo(&e, &a).await;
+    list_add(&e.st, "198.51.100.0/24").await;
+    {
+        let mut c = e.st.db.acquire().await.unwrap();
+        settings::set_allowlist_scope(&mut c, AllowlistScope::SensitiveOnly)
+            .await
+            .unwrap();
+    }
+    for _ in 0..2 {
+        let (status, _, body) = post_as(&e.app, "/api/auth/sudo/start", &who, json!({})).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"], "ip_blocked");
+    }
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT summary FROM audit_log WHERE action = 'access.blocked' ORDER BY seq",
+    )
+    .fetch_all(&e.st.db)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let summary: Value = serde_json::from_str(&rows[0]).unwrap();
+    assert_eq!(summary["scope"], "sensitive_only");
+}
+
+#[tokio::test]
 async fn blocked_audit_global_cap() {
     let (_d, st) = state_trusting_loopback(FakeClock::new()).await;
     list_add(&st, "203.0.113.0/24").await;

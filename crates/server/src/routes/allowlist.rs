@@ -6,7 +6,7 @@
 
 use aio_ops_audit::AuditResult;
 use aio_ops_auth::allowlist::{self, parse_entry};
-use aio_ops_auth::settings::{self, AllowlistScope as Scope};
+use aio_ops_auth::settings;
 use aio_ops_auth::token::now_unix;
 use aio_ops_auth::{AuthError, setup};
 use axum::Json;
@@ -210,13 +210,4 @@ pub(crate) async fn remove(
     .await?;
     commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-impl From<Scope> for AllowlistScope {
-    fn from(s: Scope) -> Self {
-        match s {
-            Scope::Panel => Self::Panel,
-            Scope::SensitiveOnly => Self::SensitiveOnly,
-        }
-    }
 }

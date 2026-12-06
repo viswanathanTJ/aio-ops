@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::AuthError;
 
 const METHODS_KEY: &str = "auth.methods";
-const SCOPE_KEY: &str = "allowlist.scope";
+pub(crate) const SCOPE_KEY: &str = "allowlist.scope";
 const RETENTION_KEY: &str = "audit_retention_days";
 const DEFAULT_RETENTION_DAYS: i64 = 365;
 
@@ -41,6 +41,14 @@ fn decode_fault(key: &str, e: &serde_json::Error) -> AuthError {
     ))
 }
 
+/// A stored JSON value, or the default when the key was never set.
+fn decode<T: DeserializeOwned + Default>(key: &str, raw: Option<&str>) -> Result<T, AuthError> {
+    raw.map_or_else(
+        || Ok(T::default()),
+        |raw| serde_json::from_str(raw).map_err(|e| decode_fault(key, &e)),
+    )
+}
+
 async fn get<T: DeserializeOwned + Default>(
     db: &mut SqliteConnection,
     key: &str,
@@ -48,10 +56,7 @@ async fn get<T: DeserializeOwned + Default>(
     let raw = sqlx::query_scalar!("SELECT value FROM settings WHERE key = ?", key)
         .fetch_optional(db)
         .await?;
-    raw.map_or_else(
-        || Ok(T::default()),
-        |raw| serde_json::from_str(&raw).map_err(|e| decode_fault(key, &e)),
-    )
+    decode(key, raw.as_deref())
 }
 
 async fn set<T: Serialize>(
@@ -81,6 +86,11 @@ pub async fn set_auth_methods(db: &mut SqliteConnection, m: AuthMethods) -> Resu
 
 pub async fn allowlist_scope(db: &mut SqliteConnection) -> Result<AllowlistScope, AuthError> {
     get(db, SCOPE_KEY).await
+}
+
+/// The scope from its stored JSON; `None` (never set) is the default.
+pub(crate) fn decode_scope(raw: Option<&str>) -> Result<AllowlistScope, AuthError> {
+    decode(SCOPE_KEY, raw)
 }
 
 pub async fn set_allowlist_scope(

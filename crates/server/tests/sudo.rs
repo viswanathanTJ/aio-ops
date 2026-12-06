@@ -2,6 +2,8 @@
 
 mod common;
 
+use aio_ops_auth::allowlist::{self, parse_entry};
+use aio_ops_auth::settings::{self, AllowlistScope};
 use aio_ops_server::extract::RequireSudo;
 use axum::Router;
 use axum::http::{HeaderMap, Method, StatusCode, header};
@@ -284,6 +286,86 @@ async fn sudo_password_failures_lock() {
     let audit = e.audit_actions().await;
     assert_eq!(audit.iter().filter(|a| *a == "auth.sudo_failed").count(), 5);
     assert_eq!(audit.iter().filter(|a| *a == "auth.locked").count(), 1);
+}
+
+#[tokio::test]
+async fn sudo_password_step_uses_lockout() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, false, false).await;
+    let who = login(&e, &a).await;
+    // The fifth wrong password trips the lock; the sixth attempt is refused
+    // unchecked, even with the right answer.
+    for _ in 0..4 {
+        let (status, ..) = sudo_password(&e, &who, "not the password at all", &a.code(&e)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    let (status, _, body) = sudo_password(&e, &who, "not the password at all", &a.code(&e)).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    let (status, headers, body) = sudo_password(&e, &who, PASSWORD, &a.code(&e)).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(body["error"], "locked");
+    assert!(headers.contains_key(header::RETRY_AFTER));
+    let locked = e
+        .audit_actions()
+        .await
+        .into_iter()
+        .filter(|a| a == "auth.locked")
+        .count();
+    assert_eq!(locked, 1, "one row for the lock, none for the refusal");
+}
+
+#[tokio::test]
+async fn sudo_finish_ip_blocked() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, false, false).await;
+    let who = login(&e, &a).await;
+    {
+        let mut c = e.st.db.acquire().await.unwrap();
+        allowlist::add(
+            &mut c,
+            parse_entry("198.51.100.0/24").unwrap(),
+            None,
+            "cli",
+            1,
+        )
+        .await
+        .unwrap();
+        settings::set_allowlist_scope(&mut c, AllowlistScope::SensitiveOnly)
+            .await
+            .unwrap();
+    }
+    let body = json!({"password": PASSWORD, "code": a.code(&e)});
+    // Before sign-in: the address is refused before the session is looked at.
+    let (status, _, err) =
+        common::post_json(&e.app, "/api/auth/sudo/finish", None, None, &body).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{err}");
+    assert_eq!(err["error"], "ip_blocked");
+    // After sign-in: the same refusal, and nothing is granted.
+    let (status, _, err) = sudo_password(&e, &who, PASSWORD, &a.code(&e)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{err}");
+    assert_eq!(err["error"], "ip_blocked");
+    assert_eq!(probe_status(&e, &who.cookie).await.0, StatusCode::FORBIDDEN);
+    assert!(!e.audit_actions().await.contains(&"auth.sudo".to_owned()));
+}
+
+#[tokio::test]
+async fn sudo_finish_bad_credential_is_401_and_audited() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, false, false).await;
+    let who = login(&e, &a).await;
+    let (status, _, body) = sudo_password(&e, &who, "not the password at all", &a.code(&e)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["error"], "unauthorized");
+    let (status, _, body) = sudo_password(&e, &who, PASSWORD, &a.wrong_code(&e)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    let failed = e
+        .audit_actions()
+        .await
+        .into_iter()
+        .filter(|a| a == "auth.sudo_failed")
+        .count();
+    assert_eq!(failed, 2);
+    assert_eq!(probe_status(&e, &who.cookie).await.0, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

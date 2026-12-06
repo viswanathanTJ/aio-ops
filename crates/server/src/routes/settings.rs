@@ -69,6 +69,15 @@ impl From<AllowlistScope> for Scope {
     }
 }
 
+impl From<Scope> for AllowlistScope {
+    fn from(s: Scope) -> Self {
+        match s {
+            Scope::Panel => Self::Panel,
+            Scope::SensitiveOnly => Self::SensitiveOnly,
+        }
+    }
+}
+
 /// The current sign-in settings.
 #[utoipa::path(
     get,

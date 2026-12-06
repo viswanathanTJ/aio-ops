@@ -316,6 +316,42 @@ async fn passkey_failure_is_401_and_audited() {
     );
 }
 
+/// A passkey finish whose challenge id was never issued.
+async fn bogus_finish(e: &Env, credential: &Value, n: u32) -> Reply {
+    let body = json!({"challenge_id": format!("bogus-{n}"), "credential": credential});
+    post_json(&e.app, "/api/auth/passkey/finish", None, None, &body).await
+}
+
+#[tokio::test]
+async fn failed_signin_audit_is_throttled() {
+    // Passkey failures never lock, so they are the flood path.
+    let e = env().await;
+    let mut a = add(&e, "alice", true, true, true, true).await;
+    let (_, _, start) = passkey_start(&e.app).await;
+    let credential = passkey_assertion(&e, &mut a, &start["options"]).await;
+    let failed_rows = || async {
+        audit_rows(&e)
+            .await
+            .iter()
+            .filter(|(action, _)| action == "auth.signin_failed")
+            .count()
+    };
+    for n in 0..15 {
+        assert_eq!(
+            bogus_finish(&e, &credential, n).await.0,
+            StatusCode::UNAUTHORIZED,
+            "attempt {n}"
+        );
+    }
+    assert_eq!(failed_rows().await, 10);
+    e.clock.advance(61);
+    assert_eq!(
+        bogus_finish(&e, &credential, 99).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(failed_rows().await, 11);
+}
+
 #[tokio::test]
 async fn password_without_second_factor_rejected() {
     let e = env().await;
