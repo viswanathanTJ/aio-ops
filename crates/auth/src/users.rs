@@ -2,12 +2,13 @@
 
 use std::str::FromStr;
 
+use aio_ops_audit::LocalKey;
 use aio_ops_db::sqlx::{self, SqliteConnection};
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 use uuid::Uuid;
 
-use crate::AuthError;
+use crate::{AuthError, seal, totp::TotpSecret};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -243,4 +244,100 @@ pub async fn list(db: &mut SqliteConnection) -> Result<Vec<User>, AuthError> {
     .into_iter()
     .map(User::try_from)
     .collect()
+}
+
+/// Sets or clears (`None`) the stored password hash.
+pub async fn set_password_hash(
+    db: &mut SqliteConnection,
+    id: &str,
+    phc: Option<&str>,
+) -> Result<(), AuthError> {
+    let updated = sqlx::query!("UPDATE users SET password_hash = ? WHERE id = ?", phc, id)
+        .execute(db)
+        .await?
+        .rows_affected();
+    if updated == 0 {
+        return Err(AuthError::NotFound);
+    }
+    Ok(())
+}
+
+pub async fn password_hash(
+    db: &mut SqliteConnection,
+    id: &str,
+) -> Result<Option<String>, AuthError> {
+    let hash = sqlx::query_scalar!("SELECT password_hash FROM users WHERE id = ?", id)
+        .fetch_optional(db)
+        .await?;
+    Ok(hash.flatten())
+}
+
+/// Stores `secret` sealed to the user's id and restarts the replay guard.
+pub async fn set_totp(
+    db: &mut SqliteConnection,
+    key: &LocalKey,
+    id: &str,
+    secret: &TotpSecret,
+) -> Result<(), AuthError> {
+    let sealed = seal::seal(key, id.as_bytes(), secret.as_bytes());
+    let updated = sqlx::query!(
+        "UPDATE users SET totp_secret = ?, totp_last_step = NULL WHERE id = ?",
+        sealed,
+        id
+    )
+    .execute(db)
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        return Err(AuthError::NotFound);
+    }
+    Ok(())
+}
+
+pub async fn totp_secret(
+    db: &mut SqliteConnection,
+    key: &LocalKey,
+    id: &str,
+) -> Result<Option<TotpSecret>, AuthError> {
+    let sealed = sqlx::query_scalar!("SELECT totp_secret FROM users WHERE id = ?", id)
+        .fetch_optional(db)
+        .await?
+        .flatten();
+    sealed
+        .map(|blob| {
+            seal::open(key, id.as_bytes(), &blob).map(|p| TotpSecret::from_bytes(p.to_vec()))
+        })
+        .transpose()
+}
+
+/// Marks `step` as used. The only writer of `totp_last_step`: the conditional
+/// UPDATE lets exactly one of two concurrent uses of a step win, so a code
+/// cannot be replayed. `false` means the step (or a later one) was already used.
+pub async fn record_totp_step(
+    db: &mut SqliteConnection,
+    id: &str,
+    step: i64,
+) -> Result<bool, AuthError> {
+    let updated = sqlx::query!(
+        "UPDATE users SET totp_last_step = ?1 \
+         WHERE id = ?2 AND (totp_last_step IS NULL OR totp_last_step < ?1)",
+        step,
+        id
+    )
+    .execute(db)
+    .await?
+    .rows_affected();
+    Ok(updated == 1)
+}
+
+/// Removes the password hash and the TOTP seed together (account recovery).
+pub async fn clear_totp_and_password(db: &mut SqliteConnection, id: &str) -> Result<(), AuthError> {
+    sqlx::query!(
+        "UPDATE users SET password_hash = NULL, totp_secret = NULL, totp_last_step = NULL \
+         WHERE id = ?",
+        id
+    )
+    .execute(db)
+    .await?;
+    Ok(())
 }

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT totp_secret FROM users WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "totp_secret",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "totp_secret"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "1f1f79c1ff456d6aa3a843d55cd09417ac16fc26c7489f10e1b38b9ece58640d"
+}

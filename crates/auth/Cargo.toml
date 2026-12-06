@@ -14,16 +14,24 @@ name = "aio_ops_auth"
 workspace = true
 
 [dependencies]
+aes-gcm = "0.11"
+aio-ops-audit = { version = "0.0.0", path = "../audit" }
 aio-ops-core = { path = "../core" }
 aio-ops-db = { path = "../db" }
+argon2 = "0.6"
 base64 = "0.22"
 getrandom = "0.4.3"
+qrcodegen = "1"
 serde = { version = "1.0.229", features = ["derive"] }
 sha2 = "0.11.3"
 sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio", "macros"] }
+subtle = "2.6.1"
 thiserror = "2.0.21"
+tokio = { version = "1", features = ["sync", "rt"] }
+totp-rs = "6"
 ulid = { version = "3", features = ["uuid"] }
 uuid = "1"
+zeroize = "1.9.2"
 
 [dev-dependencies]
 tempfile = "3"
