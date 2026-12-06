@@ -13,7 +13,7 @@ export interface Owner {
 
 export const KIT_FILENAME = 'aio-ops-recovery-kit.txt';
 
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+const button = (page: Pick<Page, 'getByRole'>, name: string) => page.getByRole('button', { name, exact: true });
 const heading = (page: Page, name: string) => page.getByRole('heading', { name });
 
 /** The setup wizard, one step at a time, for the specs that exercise it and for `ensureOwner`. */
@@ -120,4 +120,25 @@ export async function signIn(page: Page, owner: Owner): Promise<VirtualAuthentic
   // The server remembers the sign count: the next import must carry the new one.
   owner.credentials = await auth.credentials();
   return auth;
+}
+
+/** Answers the "Confirm it's you" dialog with the passkey (the owner's authenticator must be present). */
+export async function confirmSudo(page: Page) {
+  const dialog = page.getByRole('dialog', { name: en['sudo.title'] });
+  await button(dialog, en['sudo.passkey']).click();
+  await expect(dialog).toBeHidden();
+}
+
+/** Opens My account from the profile menu in the top bar. */
+export async function openAccount(page: Page) {
+  await page.getByRole('button', { name: en['topbar.profile'] }).click();
+  await page.getByRole('menuitem', { name: en['topbar.myAccount'] }).click();
+  await expect(page.getByRole('heading', { name: en['passkeys.title'] })).toBeVisible();
+}
+
+/** Signs out from the profile menu and waits for the sign-in page. */
+export async function signOut(page: Page) {
+  await page.getByRole('button', { name: en['topbar.profile'] }).click();
+  await page.getByRole('menuitem', { name: en['topbar.signOut'] }).click();
+  await page.waitForURL((url) => url.pathname === '/signin');
 }

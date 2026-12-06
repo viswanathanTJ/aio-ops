@@ -1,9 +1,13 @@
 [
+  "account_circle",
+  "close",
   "dark_mode",
   "dashboard",
   "deployed_code",
   "error",
+  "info",
   "light_mode",
   "passkey",
+  "shield_lock",
   "warning"
 ]

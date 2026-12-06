@@ -12,3 +12,9 @@ export function formatUptime(seconds: number): string {
   parts.push(t('duration.minutes', { n: minutes }));
   return parts.join(' ');
 }
+
+/** A timestamp from the API in the reader's locale; the raw text if it doesn't parse. */
+export function formatDateTime(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+}
