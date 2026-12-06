@@ -218,6 +218,77 @@ async fn client_ip_follows_trusted_proxy_xff() {
     assert_eq!(xff(untrusted).await, "203.0.113.7");
 }
 
+async fn state_behind_proxy(dir: &std::path::Path) -> aio_ops_server::AppState {
+    let mut st = state(dir, HTTP).await;
+    let mut cfg = (*st.config).clone();
+    cfg.trusted_proxies = vec!["127.0.0.1/32".parse().unwrap()];
+    st.config = std::sync::Arc::new(cfg);
+    st
+}
+
+#[tokio::test]
+async fn multiple_xff_headers_are_joined() {
+    use aio_ops_server::middleware::ClientIp;
+    use axum::Json;
+    use axum::extract::Extension;
+    use axum::routing::get as route_get;
+
+    async fn whoami(Extension(ClientIp(ip)): Extension<ClientIp>) -> Json<String> {
+        Json(ip.to_string())
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let st = state_behind_proxy(dir.path()).await;
+    let app = common::probe_app(
+        st,
+        peer("127.0.0.1"),
+        axum::Router::new().route("/who", route_get(whoami)),
+    );
+    // The proxy appended a second header: the last one is the nearest hop.
+    let req = Request::get("/who")
+        .header("x-forwarded-for", "198.51.100.9")
+        .header("x-forwarded-for", "198.51.100.77")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&app, req).await.2, "198.51.100.77");
+}
+
+#[tokio::test]
+async fn limiter_keys_on_the_forwarded_client_behind_a_trusted_proxy() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(state_behind_proxy(dir.path()).await, peer("127.0.0.1"));
+    let post = |client: &'static str| {
+        Request::post("/api/auth/nope")
+            .header("x-forwarded-for", client)
+            .body(Body::empty())
+            .unwrap()
+    };
+    for i in 1..=30 {
+        let (status, _, _) = send(&app, post("198.51.100.1")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "request {i}");
+    }
+    let (status, _, _) = send(&app, post("198.51.100.1")).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    // A different client behind the same proxy has its own bucket.
+    let (status, _, _) = send(&app, post("198.51.100.2")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[cfg(not(feature = "e2e-test-hooks"))]
+#[tokio::test]
+async fn test_clock_route_is_absent_without_the_feature() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = common::full_app(state(dir.path(), HTTP).await, peer("127.0.0.1"));
+    let (status, _, _) = common::post_json(
+        &app,
+        "/__test/clock",
+        None,
+        None,
+        &serde_json::json!({"advance_s": 600}),
+    )
+    .await;
+    assert!(!status.is_success(), "{status}");
+}
+
 #[cfg(feature = "e2e-test-hooks")]
 #[tokio::test]
 async fn test_clock_advances_and_persists() {

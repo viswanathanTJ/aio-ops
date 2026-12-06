@@ -110,7 +110,10 @@ if [[ "$INDEX_CODE" == "200" && "$TEST_CODE" == "200" && ( "$POST_CODE" == "404"
 report "ui-embedded (title 'AIO Ops')" "$([[ $UI_OK -eq 0 ]] && echo yes || echo no)" "yes" "$UI_OK"
 report "test-route-leak (/__test/clock serves index.html)" \
   "$([[ $LEAK_OK -eq 0 ]] && echo "index.html, POST $POST_CODE" || echo "GET $TEST_CODE, POST $POST_CODE, or body differs")" "index.html, POST 404/405" "$LEAK_OK"
-if strings "$BIN" | grep -q '__test/clock'; then
+# Not `strings | grep -q`: grep exits early, strings can die of SIGPIPE, and
+# pipefail then turns that into a wrong answer.
+strings "$BIN" >"$TMP/strings.txt"
+if grep -q '__test/clock' "$TMP/strings.txt"; then
   report test-hooks-absent present absent 1
 else
   report test-hooks-absent absent absent 0

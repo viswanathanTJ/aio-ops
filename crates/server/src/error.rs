@@ -153,7 +153,12 @@ fn auth_kind(e: &AuthError) -> &'static str {
     match e {
         AuthError::Db(_) => "db",
         AuthError::Crypto(_) => "crypto",
-        _ => "webauthn",
+        AuthError::Webauthn(_) => "webauthn",
+        AuthError::Validation(_) => "validation",
+        AuthError::Conflict(_) => "conflict",
+        AuthError::NotFound => "not_found",
+        AuthError::Mismatch => "mismatch",
+        AuthError::Locked { .. } => "locked",
     }
 }
 
