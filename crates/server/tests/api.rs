@@ -263,9 +263,15 @@ async fn full_router_serves_spa_and_api_with_headers_once() {
     }
 }
 
-/// An agent on its own runtime: shutting the runtime down kills the agent
-/// and every open connection, like a process restart.
-struct ProcessLikeAgent(Option<tokio::runtime::Runtime>);
+/// An agent on its own runtime, like a separate process: `kill` stops it
+/// gracefully, waits until the serve task has returned (listener closed,
+/// socket file removed) and then drops the runtime, which closes every
+/// open connection. No sleeps: it returns only once the old agent is gone.
+struct ProcessLikeAgent {
+    rt: Option<tokio::runtime::Runtime>,
+    stop: Option<oneshot::Sender<()>>,
+    done: Option<std::sync::mpsc::Receiver<()>>,
+}
 
 impl ProcessLikeAgent {
     fn start(dir: &Path) -> Self {
@@ -280,26 +286,53 @@ impl ProcessLikeAgent {
             socket_gid: None,
         };
         // `block_on` is not allowed inside the test's runtime; spawn and wait
-        // on a std channel until the socket is bound.
-        let (bound, ready) = std::sync::mpsc::channel();
+        // on std channels instead.
+        let (bound_tx, bound_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
         rt.spawn(async move {
             let listener = bind(&cfg).unwrap();
-            bound.send(()).unwrap();
-            let _ = serve(listener, cfg, std::future::pending()).await;
+            bound_tx.send(()).unwrap();
+            let _ = serve(listener, cfg, async {
+                let _ = stop_rx.await;
+            })
+            .await;
+            done_tx.send(()).unwrap();
         });
-        ready.recv().unwrap();
-        Self(Some(rt))
+        bound_rx.recv().unwrap();
+        Self {
+            rt: Some(rt),
+            stop: Some(stop_tx),
+            done: Some(done_rx),
+        }
     }
 
-    fn kill(self) {}
+    fn kill(mut self) {
+        self.stop_now();
+    }
+
+    fn stop_now(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(done) = self.done.take() {
+            done.recv_timeout(Duration::from_secs(10))
+                .expect("agent serve task did not finish");
+        }
+        // Dropping a runtime inside an async context panics, so do it on a
+        // plain thread and join it. This cancels the connection tasks, which
+        // closes their streams before `kill` returns.
+        if let Some(rt) = self.rt.take() {
+            std::thread::spawn(move || rt.shutdown_timeout(Duration::from_secs(10)))
+                .join()
+                .unwrap();
+        }
+    }
 }
 
 impl Drop for ProcessLikeAgent {
     fn drop(&mut self) {
-        // Dropping a runtime inside an async context panics; this does not.
-        if let Some(rt) = self.0.take() {
-            rt.shutdown_background();
-        }
+        self.stop_now();
     }
 }
 
