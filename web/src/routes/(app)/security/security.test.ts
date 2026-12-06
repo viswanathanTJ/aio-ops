@@ -44,12 +44,25 @@ describe('security page', () => {
     banners.allowlistEmpty = false;
   });
 
+  it('warns when the address it sees is the reverse proxy', async () => {
+    signInAs(owner);
+    fetchMock.mockImplementation(async (url, init) => {
+      const route = `${init?.method ?? 'GET'} ${String(url)}`;
+      if (route === 'GET /api/allowlist')
+        return json(200, { entries: [], your_ip: '127.0.0.1', your_ip_is_proxy: true, decision: 'skipped', scope: 'panel' });
+      if (route === 'GET /api/settings/auth') return json(200, settings);
+      throw new Error(`unexpected ${route}`);
+    });
+    render(Page);
+    expect(await screen.findByText(en['allowlist.proxyWarning'].replace('{ip}', '127.0.0.1'))).toBeVisible();
+  });
+
   it('self-block 409 reveals typed confirm and resends with confirm_self_block', async () => {
     signInAs(owner);
     let entries: unknown[] = [];
     fetchMock.mockImplementation(async (url, init) => {
       const route = `${init?.method ?? 'GET'} ${String(url)}`;
-      if (route === 'GET /api/allowlist') return json(200, { entries, your_ip: '203.0.113.5', decision: 'skipped', scope: 'panel' });
+      if (route === 'GET /api/allowlist') return json(200, { entries, your_ip: '203.0.113.5', your_ip_is_proxy: false, decision: 'skipped', scope: 'panel' });
       if (route === 'GET /api/settings/auth') return json(200, settings);
       if (route === 'POST /api/allowlist') {
         const body = JSON.parse(String(init?.body));

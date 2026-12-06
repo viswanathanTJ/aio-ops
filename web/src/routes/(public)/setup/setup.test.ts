@@ -23,6 +23,7 @@ const base = {
   password_set: false,
   totp_enabled: false,
   client_ip: '203.0.113.5',
+  client_ip_is_proxy: false,
   can_finish: false
 };
 const codesOf = (prefix: string) => Array.from({ length: 10 }, (_, i) => `${prefix}${String(i).padStart(4, '0')}-ABCDE`);
@@ -77,6 +78,18 @@ describe('setup wizard', () => {
     });
     render(Page);
     await waitFor(() => expect(screen.getByRole('button', { name: en['setup.finish'] })).toBeEnabled());
+  });
+
+  it('warns on the allowlist step when the address is the proxy', async () => {
+    const ready = { recovery_generated: true, recovery_acknowledged: true, kit_downloaded: true };
+    serve({ ...base, ...ready, client_ip: '127.0.0.1', client_ip_is_proxy: true });
+    const first = render(Page);
+    expect(await screen.findByText(en['allowlist.proxyWarning'].replace('{ip}', '127.0.0.1'))).toBeVisible();
+    first.unmount();
+    serve({ ...base, ...ready });
+    render(Page);
+    expect(await screen.findByRole('heading', { name: en['setup.allowlist.title'] })).toBeVisible();
+    expect(screen.queryByText(/reverse proxy, not as you/)).toBeNull();
   });
 
   it('skip shows the warning text', async () => {

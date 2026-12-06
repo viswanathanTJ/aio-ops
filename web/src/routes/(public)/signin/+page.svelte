@@ -4,13 +4,13 @@
   import { api, ApiFailure } from '#lib/api/client.ts';
   import { errorText } from '#lib/api/errors.ts';
   import type { components } from '#lib/api/client.ts';
-  import { setSignedIn, type SignedIn } from '#lib/auth/session.svelte.ts';
+  import { loadSession, session, setSignedIn, type SignedIn } from '#lib/auth/session.svelte.ts';
   import { usePasskey } from '#lib/auth/webauthn.ts';
   import Banner from '#lib/components/Banner.svelte';
   import Icon from '#lib/components/Icon.svelte';
   import TextField from '#lib/components/TextField.svelte';
   import { t } from '#lib/i18n/en.ts';
-  import { tick } from 'svelte';
+  import { onMount, tick } from 'svelte';
 
   type PasswordStep = components['schemas']['PasswordStep'];
   type PasskeyChallenge = components['schemas']['PasskeySigninChallenge'];
@@ -57,6 +57,18 @@
     if (viaRecovery) sessionStorage.setItem('aio.recoveryLeft', String(signedIn.recovery_codes_left));
     await goto(resolve('/(app)'));
   }
+
+  // A live session needs its CSRF token before any POST, so load it here; a
+  // signed-in visitor has nothing to do on this page and goes home.
+  onMount(() => {
+    void loadSession()
+      .then(() => {
+        if (session.value) return goto(resolve('/(app)'));
+      })
+      .catch(() => {
+        // Unreachable server: the form shows the failure when it is used.
+      });
+  });
 
   let heading = $state<HTMLHeadingElement>();
 

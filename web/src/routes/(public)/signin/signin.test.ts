@@ -21,8 +21,10 @@ function json(status: number, body: unknown): Response {
 }
 
 const fetchMock = vi.fn<typeof fetch>();
-const calls = () => fetchMock.mock.calls.map(([url, init]) => `${init?.method ?? 'GET'} ${String(url)}`);
-const bodyOf = (i: number) => JSON.parse(String(fetchMock.mock.calls[i][1]?.body));
+// The page asks /api/session once on mount; the sign-in flows below start after that.
+const calls = () => fetchMock.mock.calls.map(([url, init]) => `${init?.method ?? 'GET'} ${String(url)}`).slice(1);
+const bodyOf = (i: number) => JSON.parse(String(fetchMock.mock.calls[i + 1][1]?.body));
+const signedOut = () => json(401, { error: 'unauthorized', message: 'Sign in.' });
 
 async function submitPassword() {
   await fireEvent.click(screen.getByRole('button', { name: en['signin.password.link'] }));
@@ -37,6 +39,23 @@ describe('sign-in page', () => {
     vi.stubGlobal('fetch', fetchMock);
     sessionStorage.clear();
     clearSession();
+    fetchMock.mockResolvedValueOnce(signedOut());
+  });
+
+  it('loads the session on mount and goes home when already signed in', async () => {
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValueOnce(json(200, { csrf_token: 'csrf-live', user }));
+    render(Page);
+    await waitFor(() => expect(goto).toHaveBeenCalledWith('/'));
+    expect(session.csrf).toBe('csrf-live');
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual(['/api/session']);
+  });
+
+  it('stays on the page when signed out', async () => {
+    render(Page);
+    await waitFor(() => expect(session.loaded).toBe(true));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(goto).not.toHaveBeenCalled();
   });
 
   it('password then totp calls endpoints in order and navigates home', async () => {
@@ -117,7 +136,7 @@ describe('sign-in page', () => {
     render(Page);
     await fireEvent.click(screen.getByRole('button', { name: en['signin.passkey'] }));
     expect(await screen.findByRole('alert')).toHaveTextContent(en['error.passkeyFailed']);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('shows the forbidden copy when passkey sign-in is turned off', async () => {

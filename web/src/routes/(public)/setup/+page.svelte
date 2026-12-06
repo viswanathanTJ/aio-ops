@@ -322,6 +322,9 @@
           <h1 tabindex="-1" bind:this={heading}>{t('setup.allowlist.title')}</h1>
           <p class="muted">{t('setup.allowlist.hint')}</p>
         </div>
+        {#if setup?.client_ip_is_proxy}
+          <Banner kind="warning" message={t('allowlist.proxyWarning', { ip: setup.client_ip })} />
+        {/if}
         <form class="step" onsubmit={saveAllowlist}>
           <fieldset disabled={lockout}>
             <legend class="sr-only">{t('setup.allowlist.title')}</legend>

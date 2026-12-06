@@ -112,6 +112,8 @@ export const en = {
   'setup.allowlist.current': 'Allow my current address ({ip})',
   'setup.allowlist.ranges': 'Add addresses or ranges',
   'setup.allowlist.rangesLabel': 'Addresses or ranges, one per line (for example 203.0.113.0/24)',
+  'allowlist.proxyWarning':
+    'AIO Ops sees this address ({ip}) as your reverse proxy, not as you. The proxy is probably not passing visitor addresses on (X-Forwarded-For), so allowing it would allow everyone. Fix the proxy first; see the README.',
   'setup.allowlist.skip': 'Skip the allowlist',
   'setup.allowlist.skipWarning':
     'Without an IP allowlist, anyone on the internet can reach your login page. You can add one later in Security.',
@@ -126,7 +128,7 @@ export const en = {
   'setup.password.set': 'Password is set.',
   'enrol.title': 'Register a new passkey',
   'enrol.heading': 'Register a new passkey for {username}',
-  'enrol.hint': 'Your earlier passkeys and recovery codes stop working once you finish.',
+  'enrol.hint': 'Your earlier passkeys and recovery codes were removed. Register a new passkey to continue.',
   'enrol.create': 'Create a passkey',
   'enrol.added': 'Passkeys added: {n}',
   'enrol.finish': 'Finish',

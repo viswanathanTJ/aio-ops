@@ -56,6 +56,7 @@
 </script>
 
 <p class="muted">{t('security.allowlist.yourIp', { ip: view.your_ip })}</p>
+{#if view.your_ip_is_proxy}<Banner kind="warning" message={t('allowlist.proxyWarning', { ip: view.your_ip })} />{/if}
 {#if error}<Banner kind="error" message={error} />{/if}
 {#if view.entries.length === 0}
   <p class="muted">{t('security.allowlist.empty')}</p>

@@ -781,6 +781,11 @@ export interface components {
             scope: components["schemas"]["AllowlistScope"];
             /** @description The address this request came from, as the server sees it. */
             your_ip: string;
+            /**
+             * @description True when `your_ip` is loopback or a trusted proxy: the proxy is not
+             *     passing visitors' addresses on, so one entry would allow everyone.
+             */
+            your_ip_is_proxy: boolean;
         };
         /** @description Which sign-in methods are turned on. */
         AuthMethods: {
@@ -961,6 +966,11 @@ export interface components {
             can_finish: boolean;
             /** @description The address this request came from, as the server sees it. */
             client_ip: string;
+            /**
+             * @description True when `client_ip` is loopback or a trusted proxy: the proxy is not
+             *     passing the visitor's address on, so "allow my address" would allow everyone.
+             */
+            client_ip_is_proxy: boolean;
             kit_downloaded: boolean;
             owner?: components["schemas"]["OwnerInfo"] | null;
             passkeys: components["schemas"]["PasskeyView"][];
@@ -2445,7 +2455,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description A step is missing (code `validation`) */
+            /** @description A step is missing (code `conflict`) */
             409: {
                 headers: {
                     [name: string]: unknown;
