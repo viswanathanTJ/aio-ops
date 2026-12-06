@@ -191,6 +191,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aio-ops-observe-api"
+version = "0.0.2"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "aio-ops-proto"
 version = "0.0.2"
 dependencies = [
