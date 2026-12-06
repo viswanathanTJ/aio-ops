@@ -36,6 +36,17 @@ describe('api client', () => {
     expect(fetchMock.mock.calls[1][1]?.body).toBe('{"a":1}');
   });
 
+  it('sends X-AIO-Background only for background calls', async () => {
+    fetchMock.mockImplementation(async () => json(200, { ok: true }));
+    await api('GET', '/api/me');
+    await api('GET', '/api/me', undefined, { background: true, headers: { 'x-extra': 'y' } });
+    await api('GET', '/api/me', undefined, { background: false });
+    expect(headersOf(0).get('x-aio-background')).toBeNull();
+    expect(headersOf(1).get('x-aio-background')).toBe('1');
+    expect(headersOf(1).get('x-extra')).toBe('y');
+    expect(headersOf(2).get('x-aio-background')).toBeNull();
+  });
+
   it('resolves undefined on 204', async () => {
     fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
     await expect(api('POST', '/api/auth/logout')).resolves.toBeUndefined();

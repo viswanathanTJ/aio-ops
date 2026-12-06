@@ -48,6 +48,14 @@ export interface ApiOptions {
   headers?: Record<string, string>;
   /** Fail on `403 sudo_required` instead of asking the user to confirm and retrying. */
   noSudoRetry?: boolean;
+  /** A background poll: sends `X-AIO-Background: 1`, so the server reads the session without keeping it alive. */
+  background?: boolean;
+}
+
+/** The extra request headers for `opts`. */
+function headersOf(opts: ApiOptions): Record<string, string> | undefined {
+  if (!opts.background) return opts.headers;
+  return { ...opts.headers, 'x-aio-background': '1' };
 }
 
 async function send(method: string, path: string, body: unknown, extra?: Record<string, string>): Promise<Response> {
@@ -107,7 +115,8 @@ function sessionLost(): void {
  * Resolves to the response only when it is 2xx.
  */
 async function call(method: string, path: string, body: unknown, opts: ApiOptions): Promise<Response> {
-  let res = await send(method, path, body, opts.headers);
+  const extra = headersOf(opts);
+  let res = await send(method, path, body, extra);
   if (res.status === 403 && !opts.noSudoRetry) {
     const failure = await failureOf(res.clone());
     if (failure.code === 'sudo_required') {
@@ -116,7 +125,7 @@ async function call(method: string, path: string, body: unknown, opts: ApiOption
       } catch {
         throw failure;
       }
-      res = await send(method, path, body, opts.headers);
+      res = await send(method, path, body, extra);
     }
   }
   const ended = res.status === 401 && !answersWith401(path);
