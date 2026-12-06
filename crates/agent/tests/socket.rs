@@ -21,6 +21,8 @@ fn cfg(dir: &Path, allowed_uid: u32) -> AgentConfig {
         socket: dir.join("agent.sock"),
         allowed_uid,
         socket_gid: None,
+        agent: Default::default(),
+        allow_root_apps: false,
     }
 }
 

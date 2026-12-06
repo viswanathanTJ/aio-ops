@@ -28,4 +28,8 @@ pub struct AgentConfig {
     pub allowed_uid: u32,
     /// Group that owns the socket file; `None` leaves ownership untouched.
     pub socket_gid: Option<u32>,
+    /// The `[agent]` table of the config: roots and protected containers.
+    pub agent: aio_ops_core::AgentConfig,
+    /// Top-level `allow_root_apps`: whether root process apps may be deployed.
+    pub allow_root_apps: bool,
 }

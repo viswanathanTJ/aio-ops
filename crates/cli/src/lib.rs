@@ -11,10 +11,15 @@ use clap::{Parser, Subcommand};
 mod agent_cmd;
 mod allowlist_cmd;
 mod audit_cmd;
+pub mod backup;
 pub mod db_cmd;
+pub mod deploy;
+pub mod doctor;
+pub mod observe;
 mod server_cmd;
 mod setup_cmd;
 mod user_cmd;
+pub mod vault;
 
 /// Crate version, shared by the whole workspace.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -86,6 +91,14 @@ pub enum Command {
         #[arg(long)]
         socket: Option<PathBuf>,
     },
+    #[command(flatten)]
+    Observe(observe::Commands),
+    #[command(flatten)]
+    Deploy(deploy::Commands),
+    #[command(flatten)]
+    Vault(vault::Commands),
+    #[command(flatten)]
+    Backup(backup::Commands),
 }
 
 /// Execute a parsed command line and return the process exit code.
@@ -106,6 +119,10 @@ pub fn run(cli: Cli) -> ExitCode {
         Command::User { command } => user_cmd::run(command),
         Command::Audit { command } => audit_cmd::run(command),
         Command::Server { config } => server_cmd::run_server(config),
+        Command::Observe(c) => match c {},
+        Command::Deploy(c) => match c {},
+        Command::Vault(c) => match c {},
+        Command::Backup(c) => match c {},
     }
 }
 

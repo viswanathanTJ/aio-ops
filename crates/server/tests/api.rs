@@ -20,6 +20,8 @@ fn start_agent(dir: &Path) -> oneshot::Sender<()> {
         socket: dir.join("agent.sock"),
         allowed_uid: std::fs::metadata(dir).unwrap().uid(),
         socket_gid: None,
+        agent: Default::default(),
+        allow_root_apps: false,
     };
     let listener = bind(&cfg).unwrap();
     let (tx, rx) = oneshot::channel::<()>();
@@ -265,6 +267,8 @@ impl ProcessLikeAgent {
             socket: dir.join("agent.sock"),
             allowed_uid: std::fs::metadata(dir).unwrap().uid(),
             socket_gid: None,
+            agent: Default::default(),
+            allow_root_apps: false,
         };
         // `block_on` is not allowed inside the test's runtime; spawn and wait
         // on std channels instead.

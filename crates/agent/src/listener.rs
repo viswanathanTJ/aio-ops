@@ -157,7 +157,9 @@ async fn serve_loop<A: Acceptor>(
 ) -> io::Result<()> {
     tokio::pin!(shutdown);
     let permits = Arc::new(Semaphore::new(limits.max_connections));
-    let ctx = Arc::new(AgentCtx::new(AgentRoots::default()));
+    let mut roots = AgentRoots::from(&cfg.agent);
+    roots.allow_root_apps = cfg.allow_root_apps;
+    let ctx = Arc::new(AgentCtx::new(roots));
     let mut backoff = limits.accept_backoff_min;
     let result = loop {
         let permit = tokio::select! {
@@ -322,6 +324,8 @@ mod tests {
             socket: std::path::PathBuf::new(),
             allowed_uid: 0,
             socket_gid: None,
+            agent: aio_ops_core::AgentConfig::default(),
+            allow_root_apps: false,
         };
         let task = tokio::spawn(serve_loop(
             flaky.clone(),

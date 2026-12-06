@@ -59,6 +59,8 @@ pub fn run_agent(config: Option<PathBuf>) -> ExitCode {
         socket: cfg.agent_socket,
         allowed_uid,
         socket_gid,
+        agent: cfg.agent,
+        allow_root_apps: cfg.allow_root_apps,
     };
 
     let result = runtime().and_then(|rt| {

@@ -47,6 +47,21 @@ impl Default for AgentRoots {
     }
 }
 
+impl From<&aio_ops_core::AgentConfig> for AgentRoots {
+    /// The roots from the `[agent]` table. `allow_root_apps` is a top-level key,
+    /// so the caller sets it from `Config::allow_root_apps`.
+    fn from(c: &aio_ops_core::AgentConfig) -> Self {
+        Self {
+            log_roots: c.log_roots.clone(),
+            env_import_roots: c.env_import_roots.clone(),
+            backup_roots: c.backup_roots.clone(),
+            local_repo_roots: c.local_repo_roots.clone(),
+            backup_protected_containers: c.backup_protected_containers.clone(),
+            allow_root_apps: false,
+        }
+    }
+}
+
 /// Everything an operation may need besides its own arguments.
 #[derive(Debug)]
 pub struct AgentCtx {
@@ -86,5 +101,26 @@ mod tests {
         assert_eq!(r.local_repo_roots, paths(&["/var/backups/aio-ops"]));
         assert!(r.backup_protected_containers.is_empty());
         assert!(!r.allow_root_apps);
+    }
+
+    #[test]
+    fn config_defaults_and_agent_defaults_agree() {
+        assert_eq!(
+            AgentRoots::from(&aio_ops_core::AgentConfig::default()),
+            AgentRoots::default()
+        );
+    }
+
+    #[test]
+    fn roots_follow_the_agent_table() {
+        let cfg = aio_ops_core::AgentConfig {
+            log_roots: vec![PathBuf::from("/srv/logs")],
+            backup_protected_containers: vec!["keep".to_owned()],
+            ..Default::default()
+        };
+        let r = AgentRoots::from(&cfg);
+        assert_eq!(r.log_roots, vec![PathBuf::from("/srv/logs")]);
+        assert_eq!(r.backup_protected_containers, ["keep"]);
+        assert_eq!(r.env_import_roots, paths(&["/opt", "/srv"]));
     }
 }

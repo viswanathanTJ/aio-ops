@@ -6,4 +6,7 @@ pub mod config;
 
 pub use client_ip::client_ip;
 pub use clock::{Clock, SystemClock};
-pub use config::{Config, ConfigError, DEFAULT_CONFIG_PATH, config_path, validate_public_url};
+pub use config::{
+    AgentConfig, Config, ConfigError, DEFAULT_CONFIG_PATH, VaultConfig, config_path,
+    validate_public_url,
+};
