@@ -13,6 +13,10 @@ repository = "https://github.com/viswanathanTJ/aio-ops"
 async-trait = "0.1.92"
 secrecy = "0.10.3"
 zeroize = "1.9.2"
+regex = "1.13.2"
+aho-corasick = "1.1.5"
+url = "2.5.9"
+proptest = "1.12.0"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
