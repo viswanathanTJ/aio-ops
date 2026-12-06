@@ -106,6 +106,11 @@ impl ApiError {
         }
     }
 
+    /// A link that was good once and has run out (410).
+    pub fn expired(msg: impl Into<String>) -> Self {
+        Self::new(StatusCode::GONE, "expired", msg)
+    }
+
     pub fn validation(msg: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, "validation", msg)
     }

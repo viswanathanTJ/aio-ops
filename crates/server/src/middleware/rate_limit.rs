@@ -15,7 +15,7 @@ use crate::{ApiError, AppState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LimitClass {
-    /// `/api/auth/*`: 10 requests/s, burst 30.
+    /// `/api/auth/*` and `/api/invite/*`: 10 requests/s, burst 30.
     Auth,
     /// Everything else: 50 requests/s, burst 100.
     General,
@@ -109,7 +109,8 @@ pub async fn rate_limit(State(state): State<AppState>, req: Request, next: Next)
         tracing::error!("rate_limit ran without the client_ip layer");
         return ApiError::internal().into_response();
     };
-    let class = if req.uri().path().starts_with("/api/auth/") {
+    let path = req.uri().path();
+    let class = if path.starts_with("/api/auth/") || path.starts_with("/api/invite/") {
         LimitClass::Auth
     } else {
         LimitClass::General

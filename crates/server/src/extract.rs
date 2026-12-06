@@ -2,6 +2,7 @@
 
 use std::net::IpAddr;
 
+use aio_ops_auth::invites::{self, Invite, Lookup};
 use aio_ops_auth::sessions::{self, Session, StepUp};
 use aio_ops_auth::settings::{self, AllowlistScope};
 use aio_ops_auth::{Role, User, allowlist, enrol, setup, token::now_unix, users};
@@ -175,6 +176,16 @@ impl FromRequestParts<AppState> for RequireOwnerSudo {
     }
 }
 
+/// The value of header `name`, or the 404 of an unknown route when it is
+/// missing or not text.
+fn token_header<'a>(parts: &'a Parts, name: &str) -> Result<&'a str, ApiError> {
+    parts
+        .headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(ApiError::not_found)
+}
+
 /// A request that carries a valid `X-Setup-Token`. Anything else is the same
 /// 404 an unknown route gives, so a probe cannot tell setup is open.
 #[derive(Clone)]
@@ -186,11 +197,7 @@ impl FromRequestParts<AppState> for SetupToken {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        let token = parts
-            .headers
-            .get(SETUP_TOKEN_HEADER)
-            .and_then(|v| v.to_str().ok())
-            .ok_or_else(ApiError::not_found)?;
+        let token = token_header(parts, SETUP_TOKEN_HEADER)?;
         let now = now_unix(&*state.clock);
         let mut c = state.db.acquire().await.map_err(|e| {
             tracing::error!(error = %e, "cannot get a database connection");
@@ -218,11 +225,7 @@ impl FromRequestParts<AppState> for EnrolToken {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        let token = parts
-            .headers
-            .get(ENROL_TOKEN_HEADER)
-            .and_then(|v| v.to_str().ok())
-            .ok_or_else(ApiError::not_found)?;
+        let token = token_header(parts, ENROL_TOKEN_HEADER)?;
         let now = now_unix(&*state.clock);
         let mut c = state.db.acquire().await.map_err(|e| {
             tracing::error!(error = %e, "cannot get a database connection");
@@ -231,6 +234,56 @@ impl FromRequestParts<AppState> for EnrolToken {
         match enrol::check(&mut c, token, now).await? {
             Some((link_id, user_id)) => Ok(Self { link_id, user_id }),
             None => Err(ApiError::not_found()),
+        }
+    }
+}
+
+/// A request that carries the token of a live invite in `X-Invite-Token`. A
+/// missing, wrong or used token is the 404 of an unknown route; an expired
+/// invite is 410 `expired`.
+#[derive(Debug, Clone)]
+pub struct InviteToken {
+    pub invite: Invite,
+}
+
+pub const INVITE_TOKEN_HEADER: &str = "x-invite-token";
+
+impl FromRequestParts<AppState> for InviteToken {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let token = token_header(parts, INVITE_TOKEN_HEADER)?;
+        let now = now_unix(&*state.clock);
+        let mut c = state.db.acquire().await.map_err(|e| {
+            tracing::error!(error = %e, "cannot get a database connection");
+            ApiError::internal()
+        })?;
+        match invites::lookup(&mut c, token, now).await? {
+            Lookup::Live(invite) => Ok(Self { invite }),
+            Lookup::Expired(_) => Err(ApiError::expired(
+                "This invite has expired. Ask for a new one.",
+            )),
+            Lookup::Unknown => Err(ApiError::not_found()),
+        }
+    }
+}
+
+/// An [`InviteToken`] whose invite has been claimed: the pending user it is
+/// bound to is in `user_id`. An unclaimed invite is 409.
+#[derive(Debug, Clone)]
+pub struct ClaimedInvite {
+    pub invite: Invite,
+    pub user_id: String,
+}
+
+impl FromRequestParts<AppState> for ClaimedInvite {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let InviteToken { invite } = InviteToken::from_request_parts(parts, state).await?;
+        match invite.user_id.clone() {
+            Some(user_id) => Ok(Self { invite, user_id }),
+            None => Err(ApiError::conflict("Choose a username first.")),
         }
     }
 }
