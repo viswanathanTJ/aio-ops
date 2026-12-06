@@ -7,6 +7,7 @@
   import { setAllowlistEmpty } from '#lib/banners.svelte.ts';
   import AllowlistEditor from '#lib/components/AllowlistEditor.svelte';
   import Banner from '#lib/components/Banner.svelte';
+  import Slot from '#lib/components/Slot.svelte';
   import { t } from '#lib/i18n/en.ts';
   import { onMount } from 'svelte';
 
@@ -131,6 +132,8 @@
     </fieldset>
   </section>
   {/key}
+
+  <Slot surface="security" ctx={{}} />
 {/if}
 
 <style>

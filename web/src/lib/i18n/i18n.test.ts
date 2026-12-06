@@ -2,6 +2,12 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { en, t } from './en';
+import { backup } from './en/backup';
+import { core } from './en/core';
+import { deploy } from './en/deploy';
+import { observe } from './en/observe';
+import { vault } from './en/vault';
+import { en_v001 } from './en.v0.0.1.snapshot';
 
 const src = resolve(__dirname, '../..');
 
@@ -35,5 +41,31 @@ describe('i18n', () => {
 
   it('fills placeholders', () => {
     expect(t('app.version', { version: '1.2.3' })).toBe('Version 1.2.3');
+  });
+
+  describe('per-lane files', () => {
+    const lanes: Record<string, [Record<string, string>, string]> = {
+      observe: [observe, 'observe.'],
+      deploy: [deploy, 'deploy.'],
+      vault: [vault, 'vault.'],
+      backup: [backup, 'backups.']
+    };
+
+    it('no key appears in two files', () => {
+      const all = [core, observe, deploy, vault, backup] as Record<string, string>[];
+      const keys = all.flatMap((o) => Object.keys(o));
+      expect(keys.filter((k, i) => keys.indexOf(k) !== i)).toEqual([]);
+      expect(Object.keys(en).length).toBe(keys.length);
+    });
+
+    for (const [name, [obj, prefix]] of Object.entries(lanes)) {
+      it(`every ${name} key starts with ${prefix}`, () => {
+        expect(Object.keys(obj).filter((k) => !k.startsWith(prefix))).toEqual([]);
+      });
+    }
+
+    it('en/core.ts equals the v0.0.1 en object', () => {
+      expect(core).toEqual(en_v001);
+    });
   });
 });

@@ -24,4 +24,16 @@ describe('NavRail', () => {
     expect(screen.queryByRole('link', { name: en['nav.users'] })).toBeNull();
     expect(screen.getByRole('link', { name: en['nav.dashboard'] })).toBeVisible();
   });
+
+  it('renders the v0.0.1 order for an owner', () => {
+    signInAs('owner');
+    render(NavRail);
+    const names = screen.getAllByRole('link').map((a) => a.textContent?.replace(/\s+/g, ' ').trim());
+    expect(names.map((n) => n?.replace(/^\S+ /, ''))).toEqual([
+      en['nav.dashboard'],
+      en['nav.users'],
+      en['nav.security'],
+      en['nav.audit']
+    ]);
+  });
 });
