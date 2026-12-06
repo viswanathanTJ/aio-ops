@@ -1,0 +1,121 @@
+//! Request extractors: client metadata and the signed-in session.
+
+use std::net::IpAddr;
+
+use aio_ops_auth::sessions::{self, Session, StepUp};
+use aio_ops_auth::{Role, User, token::now_unix, users};
+use axum::extract::FromRequestParts;
+use axum::http::header::USER_AGENT;
+use axum::http::request::Parts;
+use axum_extra::extract::CookieJar;
+
+use crate::cookies::SESSION_COOKIE;
+use crate::middleware::ClientIp;
+use crate::{ApiError, AppState};
+
+/// Where a request came from.
+#[derive(Debug, Clone)]
+pub struct ReqMeta {
+    pub ip: IpAddr,
+    pub user_agent: Option<String>,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for ReqMeta {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
+        // The client-IP layer always runs first; its absence is a wiring bug.
+        let Some(ClientIp(ip)) = parts.extensions.get::<ClientIp>().copied() else {
+            tracing::error!("request without a resolved client ip");
+            return Err(ApiError::internal());
+        };
+        let user_agent = parts
+            .headers
+            .get(USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        Ok(Self { ip, user_agent })
+    }
+}
+
+/// A signed-in user: the live session, its user and the cookie's token.
+#[derive(Debug, Clone)]
+pub struct AuthSession {
+    pub session: Session,
+    pub user: User,
+    pub token: String,
+}
+
+/// The live session for the request's cookie, if any.
+pub(crate) async fn live_session(
+    state: &AppState,
+    jar: &CookieJar,
+) -> Result<Option<(String, Session)>, ApiError> {
+    let Some(token) = jar.get(SESSION_COOKIE).map(|c| c.value().to_owned()) else {
+        return Ok(None);
+    };
+    let now = now_unix(&*state.clock);
+    let mut c = state.db.acquire().await.map_err(|e| {
+        tracing::error!(error = %e, "cannot get a database connection");
+        ApiError::internal()
+    })?;
+    let session = sessions::lookup(&mut c, &token, now).await?;
+    Ok(session.map(|s| (token, s)))
+}
+
+impl FromRequestParts<AppState> for AuthSession {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let jar = CookieJar::from_headers(&parts.headers);
+        let Some((token, session)) = live_session(state, &jar).await? else {
+            return Err(ApiError::unauthorized());
+        };
+        let mut c = state.db.acquire().await.map_err(|e| {
+            tracing::error!(error = %e, "cannot get a database connection");
+            ApiError::internal()
+        })?;
+        let user = users::by_id(&mut c, &session.user_id)
+            .await?
+            .ok_or_else(ApiError::unauthorized)?;
+        Ok(Self {
+            session,
+            user,
+            token,
+        })
+    }
+}
+
+/// A signed-in user whose session recently re-authenticated (sudo).
+#[derive(Debug, Clone)]
+pub struct RequireSudo(pub AuthSession);
+
+impl FromRequestParts<AppState> for RequireSudo {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let auth = AuthSession::from_request_parts(parts, state).await?;
+        if auth.session.has(StepUp::Sudo, now_unix(&*state.clock)) {
+            Ok(Self(auth))
+        } else {
+            Err(ApiError::sudo_required())
+        }
+    }
+}
+
+/// A signed-in user with the owner role.
+#[derive(Debug, Clone)]
+pub struct RequireOwner(pub AuthSession);
+
+impl FromRequestParts<AppState> for RequireOwner {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let auth = AuthSession::from_request_parts(parts, state).await?;
+        if auth.user.role == Role::Owner {
+            Ok(Self(auth))
+        } else {
+            Err(ApiError::forbidden("Only an owner can do this."))
+        }
+    }
+}

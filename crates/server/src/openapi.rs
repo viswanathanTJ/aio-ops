@@ -5,8 +5,21 @@ use crate::routes::{HealthResponse, HostInfoResponse};
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(crate::routes::health::health, crate::routes::host::host),
-    components(schemas(HealthResponse, HostInfoResponse, ErrorBody, crate::AgentStatus))
+    paths(
+        crate::routes::health::health,
+        crate::routes::host::host,
+        crate::routes::session::session,
+        crate::routes::session::logout
+    ),
+    components(schemas(
+        HealthResponse,
+        HostInfoResponse,
+        ErrorBody,
+        crate::AgentStatus,
+        crate::routes::session::SessionInfo,
+        crate::routes::session::UserSummary,
+        crate::routes::session::SignedIn
+    ))
 )]
 struct ApiDoc;
 

@@ -1,7 +1,10 @@
 //! HTTP API, agent client and shared state for the AIO Ops web server.
 
 mod agent_client;
+mod audit_ctx;
+pub mod cookies;
 mod error;
+pub mod extract;
 mod headers;
 pub mod middleware;
 mod openapi;
