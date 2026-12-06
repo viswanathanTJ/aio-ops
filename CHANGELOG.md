@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.2](https://github.com/viswanathanTJ/aio-ops/compare/v0.0.1...v0.0.2) (2026-12-06)
+
+
+### Bug Fixes
+
+* **cli:** default to /etc/aio-ops/config.toml; README install guide ([#9](https://github.com/viswanathanTJ/aio-ops/issues/9)) ([8b4d08b](https://github.com/viswanathanTJ/aio-ops/commit/8b4d08b36744b68146f93a457696767660876a41))
+
 ## 0.0.1 (2026-12-06)
 
 
