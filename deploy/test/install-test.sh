@@ -118,10 +118,12 @@ ok "placeholder public_url: services not started, next step printed"
 IS_ACTIVE_RC=0 PATH="$W/fakebin:$PATH" bash "$D/install.sh" --from-file "$W/rel/$T" >"$W/up.out" 2>&1 || { cat "$W/up.out" >&2; fail "upgrade with placeholder url succeeds"; }
 grep -q 'restart aio-ops-agent.service aio-ops-server.service' "$SYSTEMCTL_LOG" || fail "upgrade_with_placeholder_restarts_active_units ($(cat "$SYSTEMCTL_LOG"))"
 grep -q 'ops.example.com' "$W/up.out" || fail "upgrade with placeholder still warns"
+if grep -q 'no services were enabled or started' "$W/up.out"; then fail "restart branch must not claim nothing was started"; fi
 # Inactive units: no restart, no enable --now.
 : >"$SYSTEMCTL_LOG"
 IS_ACTIVE_RC=3 PATH="$W/fakebin:$PATH" bash "$D/install.sh" --from-file "$W/rel/$T" >"$W/inactive.out" 2>&1 || fail "inactive placeholder install succeeds"
 if grep -Eq 'restart|enable --now' "$SYSTEMCTL_LOG"; then fail "inactive units are not started ($(cat "$SYSTEMCTL_LOG"))"; fi
+grep -q 'no services were enabled or started' "$W/inactive.out" || fail "inactive placeholder install says nothing was started"
 ok "upgrade_with_placeholder_restarts_active_units"
 
 # A real public_url starts them.

@@ -312,7 +312,8 @@ mod tests {
             stream: std::sync::Mutex::new(Some(server_side)),
         });
         let cfg = AgentConfig {
-            socket: std::env::temp_dir().join("aio-ops-backoff-test.sock"),
+            // Never bound: serve_loop only removes it on exit.
+            socket: std::path::PathBuf::new(),
             allowed_uid: 0,
             socket_gid: None,
         };
