@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum_extra::extract::CookieJar;
 
 use super::exempt;
-use crate::extract::live_session;
+use crate::extract::{is_background, live_session};
 use crate::{ApiError, AppState};
 
 const HEADER: &str = "x-csrf-token";
@@ -22,7 +22,7 @@ pub async fn csrf(State(state): State<AppState>, req: Request, next: Next) -> Re
         return next.run(req).await;
     }
     let jar = CookieJar::from_headers(req.headers());
-    let session = match live_session(&state, &jar, true).await {
+    let session = match live_session(&state, &jar, !is_background(req.headers())).await {
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };

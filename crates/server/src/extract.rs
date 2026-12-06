@@ -8,9 +8,9 @@ use aio_ops_auth::{Role, User, allowlist, enrol, setup, token::now_unix, users};
 use aio_ops_secrets::VaultState;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, FromRequestParts, Request};
-use axum::http::StatusCode;
 use axum::http::header::USER_AGENT;
 use axum::http::request::Parts;
+use axum::http::{HeaderMap, StatusCode};
 use axum_extra::extract::CookieJar;
 
 use crate::cookies::SESSION_COOKIE;
@@ -64,6 +64,14 @@ impl std::fmt::Debug for AuthSession {
 /// session without keeping it alive (M1 §11.5).
 pub const BACKGROUND_HEADER: &str = "x-aio-background";
 
+/// Whether the request is a background poll: [`BACKGROUND_HEADER`] is exactly
+/// `1`. Every session lookup for the request (CSRF layer and extractors)
+/// honours it, so a background request never keeps the session alive.
+pub(crate) fn is_background(h: &HeaderMap) -> bool {
+    h.get(BACKGROUND_HEADER)
+        .is_some_and(|v| v.as_bytes() == b"1")
+}
+
 /// The live session for the request's cookie, if any. `touch` updates its
 /// `last_seen_at` (see [`sessions::lookup`]).
 pub(crate) async fn live_session(
@@ -88,11 +96,8 @@ impl FromRequestParts<AppState> for AuthSession {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
         let jar = CookieJar::from_headers(&parts.headers);
-        let background = parts
-            .headers
-            .get(BACKGROUND_HEADER)
-            .is_some_and(|v| v.as_bytes() == b"1");
-        let Some((token, session)) = live_session(state, &jar, !background).await? else {
+        let touch = !is_background(&parts.headers);
+        let Some((token, session)) = live_session(state, &jar, touch).await? else {
             return Err(ApiError::unauthorized());
         };
         let mut c = state.db.acquire().await.map_err(|e| {
@@ -112,12 +117,15 @@ impl FromRequestParts<AppState> for AuthSession {
 
 /// Refuses sensitive actions from an unlisted address when the allowlist only
 /// guards those (the whole-panel scope is enforced by the middleware). A
-/// refusal is audited as `access.blocked`, throttled per address.
+/// refusal reaches the `access_blocked` signal and is audited as
+/// `access.blocked`, throttled per address. A request the middleware refused
+/// never reaches an extractor, so no refusal is signalled twice.
 pub(crate) async fn sensitive_ip_gate(state: &AppState, meta: &ReqMeta) -> Result<(), ApiError> {
     let snap = snapshot(state).await?;
     if allowlist::permits(&snap, meta.ip, true) {
         return Ok(());
     }
+    crate::signals::access_blocked(state, meta.ip);
     audit_blocked(state, meta, "sensitive_only").await;
     Err(ApiError::ip_blocked())
 }
@@ -160,6 +168,10 @@ impl FromRequestParts<AppState> for RequireSudo {
 /// A signed-in user cleared to change stored secrets. Until the Vault module
 /// (M3a) is set up this is exactly [`RequireSudo`]; once it is, M3a adds the
 /// secrets step-up here. Until then a set-up vault answers 503 `not_available`.
+///
+/// The vault's state is observable only after sudo: no session is 401, a
+/// session without sudo is 403 `sudo_required`, and only then does a set-up
+/// vault answer 503.
 #[derive(Debug, Clone)]
 pub struct RequireSecretsIfVault(pub AuthSession);
 
@@ -389,5 +401,76 @@ where
                 }))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, SocketAddr};
+    use std::sync::Arc;
+
+    use aio_ops_audit::LocalKey;
+    use aio_ops_auth::allowlist::{add, parse_entry};
+    use aio_ops_auth::settings::{AllowlistScope, set_allowlist_scope};
+    use aio_ops_core::{Config, SystemClock};
+    use axum::body::Body;
+    use axum::extract::connect_info::MockConnectInfo;
+    use axum::http::header::CONTENT_TYPE;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    use crate::signals::test_hook;
+    use crate::{AppState, api_router};
+
+    /// Under the sensitive-only scope the middleware lets everyone through and
+    /// the extractor refuses: each refusal reaches `access_blocked` exactly
+    /// once, including ones the audit throttle swallows; a listed address
+    /// does not.
+    #[tokio::test]
+    async fn sensitive_only_refusals_signal_access_blocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            public_url: "https://ops.example.com".parse().unwrap(),
+            data_dir: dir.path().to_owned(),
+            agent_socket: dir.path().join("agent.sock"),
+            ..Config::default()
+        };
+        let db = aio_ops_db::open(&dir.path().join("t.db")).await.unwrap();
+        let key = Arc::new(LocalKey::load_or_create(&dir.path().join("local.key")).unwrap());
+        let state = AppState::new(config, db, key, Arc::new(SystemClock)).unwrap();
+        {
+            let mut c = state.db.acquire().await.unwrap();
+            add(
+                &mut c,
+                parse_entry("203.0.113.0/24").unwrap(),
+                None,
+                "cli",
+                1,
+            )
+            .await
+            .unwrap();
+            set_allowlist_scope(&mut c, AllowlistScope::SensitiveOnly)
+                .await
+                .unwrap();
+        }
+        let send = |peer: IpAddr| {
+            let app =
+                api_router(state.clone()).layer(MockConnectInfo(SocketAddr::new(peer, 40000)));
+            async move {
+                let req = Request::post("/api/auth/sudo/finish")
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap();
+                app.oneshot(req).await.unwrap().status()
+            }
+        };
+
+        let blocked: IpAddr = "198.51.100.91".parse().unwrap();
+        let listed: IpAddr = "203.0.113.91".parse().unwrap();
+        assert_eq!(send(blocked).await, StatusCode::FORBIDDEN);
+        assert_eq!(send(blocked).await, StatusCode::FORBIDDEN);
+        assert_eq!(send(listed).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(test_hook::blocked_count(blocked), 2, "one call per refusal");
+        assert_eq!(test_hook::blocked_count(listed), 0);
     }
 }

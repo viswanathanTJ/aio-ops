@@ -674,6 +674,7 @@ pub(crate) async fn finish(
     let (session_token, signed_in) =
         sign_in_in(&state, &mut tx, &owner, &meta, &jar, "setup").await?;
     commit(tx).await?;
+    crate::signals::signed_in(&state, &owner.id, &meta);
     Ok((
         jar.add(crate::cookies::session_cookie(&session_token)),
         Json(signed_in),
