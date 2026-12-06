@@ -169,7 +169,7 @@ pub async fn totp_confirm(
     let now = now_unix(&*state.clock);
     let mut tx = state
         .db
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| internal(e, "cannot start a transaction"))?;
     totp_enrol::confirm(

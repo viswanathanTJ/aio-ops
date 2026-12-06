@@ -279,6 +279,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sign_in_revokes_the_same_users_live_session() {
+        let f = fixture().await;
+        let (alice, old) = user_with_session(&f.state, "alice").await;
+        assert!(lookup(&f.state, &old).await.is_some());
+
+        let (jar, _) = sign_in(&f.state, &alice, &f.meta, jar_with(&old), "test")
+            .await
+            .unwrap();
+
+        assert!(lookup(&f.state, &old).await.is_none());
+        let cookie = jar.get(SESSION_COOKIE).unwrap();
+        assert!(lookup(&f.state, cookie.value()).await.is_some());
+    }
+
+    #[tokio::test]
     async fn sign_in_with_a_stale_cookie_just_starts_a_session() {
         let f = fixture().await;
         let (alice, old) = user_with_session(&f.state, "alice").await;
