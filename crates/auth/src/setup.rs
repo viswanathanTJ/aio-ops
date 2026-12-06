@@ -100,18 +100,26 @@ pub async fn is_complete(db: &mut SqliteConnection) -> Result<bool, AuthError> {
 /// Mints a setup token (shown once) and retires every earlier one. Runs in one
 /// IMMEDIATE transaction. After setup is complete it is a `Conflict`.
 pub async fn issue_token(pool: &SqlitePool, now: i64) -> Result<String, AuthError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let token = issue_token_in(&mut tx, now).await?;
+    tx.commit().await?;
+    Ok(token)
+}
+
+/// [`issue_token`] inside the caller's `BEGIN IMMEDIATE` transaction, which the
+/// caller commits together with its audit row.
+pub async fn issue_token_in(db: &mut SqliteConnection, now: i64) -> Result<String, AuthError> {
     let (token, hash) = new_token();
     let hash = hash.as_slice();
     let expires_at = now + SETUP_TOKEN_TTL_S;
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    if is_complete(&mut tx).await? {
+    if is_complete(&mut *db).await? {
         return Err(AuthError::Conflict("Setup is already complete.".to_owned()));
     }
     sqlx::query!(
         "UPDATE setup_tokens SET used_at = ? WHERE used_at IS NULL",
         now
     )
-    .execute(&mut *tx)
+    .execute(&mut *db)
     .await?;
     sqlx::query!(
         "INSERT INTO setup_tokens (token_hash, created_at, expires_at) VALUES (?, ?, ?)",
@@ -119,9 +127,8 @@ pub async fn issue_token(pool: &SqlitePool, now: i64) -> Result<String, AuthErro
         now,
         expires_at
     )
-    .execute(&mut *tx)
+    .execute(&mut *db)
     .await?;
-    tx.commit().await?;
     Ok(token)
 }
 
@@ -236,9 +243,26 @@ pub async fn set_allowlist_decision(
 /// concurrent request after the caller's own check makes this `false` and
 /// leaves the token unspent and setup open.
 pub async fn complete(pool: &SqlitePool, token: &str, now: i64) -> Result<bool, AuthError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if complete_in(&mut tx, token, now).await? {
+        tx.commit().await?;
+        Ok(true)
+    } else {
+        tx.rollback().await?;
+        Ok(false)
+    }
+}
+
+/// [`complete`] inside the caller's `BEGIN IMMEDIATE` transaction. On `false`
+/// the caller must roll back: the token may already be marked spent. On `true`
+/// the caller commits, together with its audit row.
+pub async fn complete_in(
+    db: &mut SqliteConnection,
+    token: &str,
+    now: i64,
+) -> Result<bool, AuthError> {
     let hash = hash_token(token);
     let hash = hash.as_slice();
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let spent = sqlx::query!(
         "UPDATE setup_tokens SET used_at = ? \
          WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
@@ -246,7 +270,7 @@ pub async fn complete(pool: &SqlitePool, token: &str, now: i64) -> Result<bool, 
         hash,
         now
     )
-    .execute(&mut *tx)
+    .execute(&mut *db)
     .await?
     .rows_affected();
     let stamped = sqlx::query!(
@@ -257,14 +281,8 @@ pub async fn complete(pool: &SqlitePool, token: &str, now: i64) -> Result<bool, 
            AND EXISTS (SELECT 1 FROM passkeys WHERE user_id = setup_state.owner_user_id)",
         now
     )
-    .execute(&mut *tx)
+    .execute(&mut *db)
     .await?
     .rows_affected();
-    if spent == 1 && stamped == 1 {
-        tx.commit().await?;
-        Ok(true)
-    } else {
-        tx.rollback().await?;
-        Ok(false)
-    }
+    Ok(spent == 1 && stamped == 1)
 }

@@ -216,8 +216,24 @@ impl PasskeyService {
         now: i64,
     ) -> Result<PasskeyInfo, AuthError> {
         let mut db = pool.acquire().await?;
+        self.finish_registration_in(&mut db, challenge_id, user_id, cred, name, now)
+            .await
+    }
+
+    /// [`Self::finish_registration`] on the caller's connection, so a handler
+    /// can store the passkey and its audit row in one transaction. It writes
+    /// on `db` without opening a transaction of its own.
+    pub async fn finish_registration_in(
+        &self,
+        db: &mut SqliteConnection,
+        challenge_id: &str,
+        user_id: &str,
+        cred: &RegisterPublicKeyCredential,
+        name: Option<&str>,
+        now: i64,
+    ) -> Result<PasskeyInfo, AuthError> {
         let (owner, state) =
-            challenges::take(&mut db, challenge_id, ChallengeKind::PasskeyRegister, now)
+            challenges::take(&mut *db, challenge_id, ChallengeKind::PasskeyRegister, now)
                 .await?
                 .ok_or(AuthError::Mismatch)?;
         if owner.as_deref() != Some(user_id) {
