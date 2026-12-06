@@ -7,6 +7,7 @@ pub mod csrf;
 pub mod enrol;
 pub mod error;
 pub mod guards;
+pub mod invites;
 pub mod lockout;
 pub mod passkeys;
 pub mod password;
@@ -19,6 +20,7 @@ pub mod setup;
 pub mod token;
 pub mod totp;
 pub mod totp_enrol;
+pub mod user_admin;
 pub mod users;
 
 pub use error::AuthError;
