@@ -464,7 +464,7 @@ async fn ranges_excluding_self_need_confirm() {
     let other = json!({"decision": "ranges", "ranges": ["198.51.100.0/24"]});
     let (status, _, body) = post(&e, "/api/setup/allowlist", other.clone()).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(body["error"], "conflict");
+    assert_eq!(body["error"], "self_block");
     assert_eq!(
         body["message"],
         format!(

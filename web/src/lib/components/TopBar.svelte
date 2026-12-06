@@ -6,7 +6,7 @@
   import type { AgentStatus } from '#lib/api/client.ts';
   import { t } from '#lib/i18n/en.ts';
   import { initTheme, setTheme, type Theme } from '#lib/theme.ts';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import Icon from './Icon.svelte';
 
   let { title, agentStatus }: { title: string; agentStatus: AgentStatus | null } = $props();
@@ -22,6 +22,23 @@
 
   let menuOpen = $state(false);
   let menu = $state<HTMLElement>();
+  let trigger = $state<HTMLButtonElement>();
+  const listId = $props.id();
+
+  async function toggleMenu() {
+    menuOpen = !menuOpen;
+    if (menuOpen) {
+      await tick();
+      menu?.querySelector<HTMLElement>('li a, li button')?.focus();
+    }
+  }
+
+  function escape(event: KeyboardEvent) {
+    if (event.key === 'Escape' && menuOpen) {
+      menuOpen = false;
+      trigger?.focus();
+    }
+  }
 
   async function signOut() {
     menuOpen = false;
@@ -39,7 +56,7 @@
   }
 </script>
 
-<svelte:window onclick={outside} onkeydown={(e) => e.key === 'Escape' && (menuOpen = false)} />
+<svelte:window onclick={outside} onkeydown={escape} />
 
 <header class="topbar">
   <h1>{title}</h1>
@@ -66,20 +83,23 @@
     <button
       type="button"
       class="icon-btn"
+      bind:this={trigger}
       aria-label={t('topbar.profile')}
-      aria-haspopup="menu"
       aria-expanded={menuOpen}
-      onclick={() => (menuOpen = !menuOpen)}
+      aria-controls={listId}
+      onclick={toggleMenu}
     >
       <Icon name="account_circle" />
     </button>
     {#if menuOpen}
-      <div class="menu" role="menu">
+      <div class="menu">
         <p class="who">{session.value?.user.display_name ?? ''}</p>
-        <a role="menuitem" href={resolve('/(app)/account')} onclick={() => (menuOpen = false)}>
-          {t('topbar.myAccount')}
-        </a>
-        <button type="button" role="menuitem" onclick={signOut}>{t('topbar.signOut')}</button>
+        <ul id={listId}>
+          <li>
+            <a href={resolve('/(app)/account')} onclick={() => (menuOpen = false)}>{t('topbar.myAccount')}</a>
+          </li>
+          <li><button type="button" onclick={signOut}>{t('topbar.signOut')}</button></li>
+        </ul>
       </div>
     {/if}
   </div>
@@ -126,9 +146,15 @@
     font-size: var(--fs-label);
     color: var(--on-surface-variant);
   }
+  .menu ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
   .menu a,
   .menu button {
     display: block;
+    width: 100%;
     padding: 12px 16px;
     text-align: left;
     background: none;

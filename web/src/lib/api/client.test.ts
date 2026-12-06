@@ -1,3 +1,4 @@
+import { goto } from '$app/navigation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { en } from '#lib/i18n/en.ts';
 import { clearSession, registerSudoHandler, session, setCsrf } from '#lib/auth/session.svelte.ts';
@@ -13,6 +14,8 @@ const fetchMock = vi.fn<typeof fetch>();
 function headersOf(call: number): Headers {
   return new Headers(fetchMock.mock.calls[call][1]?.headers);
 }
+
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 describe('api client', () => {
   beforeEach(() => {
@@ -82,6 +85,31 @@ describe('api client', () => {
     expect(err).toBeInstanceOf(ApiFailure);
     expect(err.status).toBe(502);
     expect(err.code).toBe('unknown');
+  });
+});
+
+describe('session loss', () => {
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.mocked(goto).mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+    session.csrf = 'csrf';
+  });
+
+  it('a 401 on an authenticated call clears the session and goes to sign-in', async () => {
+    fetchMock.mockResolvedValue(json(401, { error: 'unauthorized', message: 'Sign in to continue.' }));
+    await expect(api('GET', '/api/me/sessions')).rejects.toMatchObject({ status: 401 });
+    expect(session.csrf).toBeNull();
+    expect(goto).toHaveBeenCalledWith('/signin');
+  });
+
+  it('a 401 on sign-in, setup, enrolment or credential confirmation is just a failure', async () => {
+    fetchMock.mockResolvedValue(json(401, { error: 'unauthorized', message: "That didn't match." }));
+    for (const path of ['/api/auth/password', '/api/auth/sudo/finish', '/api/setup/state', '/api/enrol/info', '/api/session', '/api/me/totp/confirm', '/api/me/passkeys/finish']) {
+      await expect(api('POST', path)).rejects.toMatchObject({ status: 401 });
+    }
+    expect(goto).not.toHaveBeenCalled();
+    expect(session.csrf).toBe('csrf');
   });
 });
 

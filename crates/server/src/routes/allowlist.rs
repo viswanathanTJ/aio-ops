@@ -58,7 +58,7 @@ async fn immediate(state: &AppState) -> Result<Tx, ApiError> {
 }
 
 fn self_block(meta: &ReqMeta) -> ApiError {
-    ApiError::conflict(format!(
+    ApiError::self_block(format!(
         "This change would block your current IP address ({}). Confirm to continue.",
         meta.ip
     ))
@@ -128,7 +128,7 @@ pub(crate) async fn list(
         (status = 201, description = "The new entry", body = EntryView),
         (status = 400, description = "Not an IP address or range", body = ErrorBody),
         (status = 403, description = "Not an owner, or sudo needed", body = ErrorBody),
-        (status = 409, description = "Already on the list, or it would block the caller", body = ErrorBody),
+        (status = 409, description = "Already on the list (code `conflict`), or it would block the caller (code `self_block`)", body = ErrorBody),
     )
 )]
 pub(crate) async fn add(
@@ -176,7 +176,7 @@ pub(crate) async fn add(
         (status = 204, description = "Removed"),
         (status = 403, description = "Not an owner, or sudo needed", body = ErrorBody),
         (status = 404, description = "No such entry", body = ErrorBody),
-        (status = 409, description = "It would block the caller", body = ErrorBody),
+        (status = 409, description = "It would block the caller (code `self_block`)", body = ErrorBody),
     )
 )]
 pub(crate) async fn remove(

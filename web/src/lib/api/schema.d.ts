@@ -1111,7 +1111,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Already on the list, or it would block the caller */
+            /** @description Already on the list (code `conflict`), or it would block the caller (code `self_block`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -1162,7 +1162,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description It would block the caller */
+            /** @description It would block the caller (code `self_block`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2407,7 +2407,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The ranges exclude the caller and were not confirmed */
+            /** @description The ranges exclude the caller and were not confirmed (code `self_block`) */
             409: {
                 headers: {
                     [name: string]: unknown;

@@ -11,11 +11,11 @@ const byCode: Record<string, MessageKey> = {
   internal: 'error.internal'
 };
 
-/** User-facing text for a failed API call. Server messages are shown only for `validation` and `conflict`. */
+/** User-facing text for a failed API call. Server messages are shown only for `validation`, `conflict` and `self_block`. */
 export function errorText(f: ApiFailure, context?: 'signin'): string {
   if (f.code === 'unauthorized' && context === 'signin') return en['error.mismatch'];
   const key = byCode[f.code];
   if (key) return en[key];
-  if ((f.code === 'validation' || f.code === 'conflict') && f.serverMessage) return f.serverMessage;
+  if ((f.code === 'validation' || f.code === 'conflict' || f.code === 'self_block') && f.serverMessage) return f.serverMessage;
   return en['error.internal'];
 }

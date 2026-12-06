@@ -114,6 +114,12 @@ impl ApiError {
         Self::new(StatusCode::CONFLICT, "conflict", msg)
     }
 
+    /// A change that would lock the caller's own address out. Same status as `conflict`; the code
+    /// lets the UI ask for a typed confirmation instead of showing a plain error.
+    pub fn self_block(msg: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, "self_block", msg)
+    }
+
     pub fn internal() -> Self {
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,

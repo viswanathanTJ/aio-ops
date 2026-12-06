@@ -149,7 +149,7 @@ describe('setup wizard', () => {
         Object.assign(state, { allowlist_decision: 'ranges' });
         return new Response(null, { status: 204 });
       }
-      return json(409, { error: 'conflict', message: "Those ranges don't include your address." });
+      return json(409, { error: 'self_block', message: "Those ranges don't include your address." });
     });
     render(Page);
     await fireEvent.click(await screen.findByLabelText(en['setup.allowlist.ranges']));

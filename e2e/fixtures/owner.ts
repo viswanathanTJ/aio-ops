@@ -132,13 +132,13 @@ export async function confirmSudo(page: Page) {
 /** Opens My account from the profile menu in the top bar. */
 export async function openAccount(page: Page) {
   await page.getByRole('button', { name: en['topbar.profile'] }).click();
-  await page.getByRole('menuitem', { name: en['topbar.myAccount'] }).click();
+  await page.getByRole('link', { name: en['topbar.myAccount'] }).click();
   await expect(page.getByRole('heading', { name: en['passkeys.title'] })).toBeVisible();
 }
 
 /** Signs out from the profile menu and waits for the sign-in page. */
 export async function signOut(page: Page) {
   await page.getByRole('button', { name: en['topbar.profile'] }).click();
-  await page.getByRole('menuitem', { name: en['topbar.signOut'] }).click();
+  await page.getByRole('banner').getByRole('button', { name: en['topbar.signOut'] }).click();
   await page.waitForURL((url) => url.pathname === '/signin');
 }

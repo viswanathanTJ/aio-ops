@@ -240,7 +240,7 @@ async fn self_block_needs_confirm() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(body["error"], "conflict");
+    assert_eq!(body["error"], "self_block");
     assert_eq!(
         body["message"],
         "This change would block your current IP address (203.0.113.5). Confirm to continue."
@@ -283,6 +283,7 @@ async fn self_block_needs_confirm() {
     let uri = format!("/api/allowlist/{}", mine["id"].as_str().unwrap());
     let (status, _, body) = delete(&e.app, &uri, &who).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "self_block");
     let (status, ..) = delete(&e.app, &format!("{uri}?confirm_self_block=true"), &who).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
@@ -437,4 +438,19 @@ async fn recovery_codes_do_not_count_as_a_usable_method() {
     let who = login_sudo(&e, &a).await;
     let (status, ..) = put_json(&e, "/api/settings/auth", &who, settings_body(true, false)).await;
     assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn duplicate_is_conflict_but_self_block_is_self_block() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, false, false).await;
+    let who = login_sudo(&e, &a).await;
+    let own = json!({"cidr": "203.0.113.5"});
+    let (status, ..) = post_as(&e.app, "/api/allowlist", &who, own.clone()).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _, body) = post_as(&e.app, "/api/allowlist", &who, own).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "conflict", "{body}");
+    assert_eq!(body["message"], "That range is already on the list.");
 }

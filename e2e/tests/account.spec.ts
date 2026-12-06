@@ -28,6 +28,8 @@ test('revoking a session signs the other browser out within 5 s', async ({ page,
       await expect(rows).toHaveCount(left);
     }
 
+    // Nothing is polled: the other browser notices on its next call to the server.
+    await otherPage.getByRole('navigation', { name: en['nav.label'] }).getByRole('link', { name: en['nav.security'] }).click();
     await otherPage.waitForURL((url) => url.pathname === '/signin', { timeout: 5000 });
   } finally {
     await other.close();

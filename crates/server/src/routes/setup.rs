@@ -467,7 +467,7 @@ fn ranges_for(body: &AllowlistBody, meta: &ReqMeta) -> Result<Vec<IpNet>, ApiErr
     responses(
         (status = 200, description = "The allowlist after the change", body = AllowlistEntries),
         (status = 400, description = "Invalid range", body = ErrorBody),
-        (status = 409, description = "The ranges exclude the caller and were not confirmed", body = ErrorBody),
+        (status = 409, description = "The ranges exclude the caller and were not confirmed (code `self_block`)", body = ErrorBody),
         (status = 404, description = "Setup is closed or the token is wrong", body = ErrorBody),
     )
 )]
@@ -491,7 +491,7 @@ pub(crate) async fn set_allowlist(
     let entries = allowlist::list(&mut tx).await?;
     if allowlist::would_block(&entries, meta.ip) && body.confirm_self_block != Some(true) {
         // Dropping `tx` rolls the whole change back.
-        return Err(ApiError::conflict(format!(
+        return Err(ApiError::self_block(format!(
             "These ranges don't include your current IP address ({}). You would be locked out.",
             meta.ip
         )));

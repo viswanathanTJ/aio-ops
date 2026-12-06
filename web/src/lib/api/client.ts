@@ -1,4 +1,6 @@
-import { requestSudo, session } from '#lib/auth/session.svelte.ts';
+import { goto } from '$app/navigation';
+import { resolve } from '$app/paths';
+import { clearSession, requestSudo, session } from '#lib/auth/session.svelte.ts';
 import type { components } from './schema';
 export type { components };
 
@@ -70,6 +72,27 @@ async function failureOf(res: Response): Promise<ApiFailure> {
 }
 
 /**
+ * Paths where a 401 means "that didn't match", not "your session ended": sign-in and step-up
+ * answers, the setup and enrolment flows, and the two confirmations of a new credential.
+ */
+function answersWith401(path: string): boolean {
+  return (
+    path === '/api/session' ||
+    path.startsWith('/api/auth/') ||
+    path.startsWith('/api/setup/') ||
+    path.startsWith('/api/enrol/') ||
+    path === '/api/me/passkeys/finish' ||
+    path === '/api/me/totp/confirm'
+  );
+}
+
+/** The server no longer knows this session (signed out elsewhere, expired): leave the app. */
+function sessionLost(): void {
+  clearSession();
+  if (!location.pathname.startsWith('/signin')) void goto(resolve('/(public)/signin'));
+}
+
+/**
  * JSON call to the server. Non-GET calls carry the CSRF token. A `403 sudo_required` asks the user
  * to confirm (see `requestSudo`) and retries once; if they cancel, the original failure is thrown.
  */
@@ -86,6 +109,7 @@ export async function api<T>(method: string, path: string, body?: unknown, opts:
       res = await send(method, path, body, opts.headers);
     }
   }
+  if (res.status === 401 && !answersWith401(path)) sessionLost();
   if (!res.ok) throw await failureOf(res);
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;

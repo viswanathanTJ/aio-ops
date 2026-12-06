@@ -211,7 +211,7 @@
         await postAllowlist(false);
       } catch (e) {
         // The ranges would lock this very address out: ask for a typed confirmation.
-        if (e instanceof ApiFailure && e.status === 409 && choice === 'ranges') {
+        if (e instanceof ApiFailure && e.code === 'self_block' && choice === 'ranges') {
           lockout = true;
           error = errorText(e);
         } else {

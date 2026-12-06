@@ -26,7 +26,7 @@
       blocked = null;
       onchange();
     } catch (e) {
-      if (e instanceof ApiFailure && e.status === 409 && !confirmed) blocked = { send };
+      if (e instanceof ApiFailure && e.code === 'self_block' && !confirmed) blocked = { send };
       error = e instanceof ApiFailure ? errorText(e) : t('error.network');
     } finally {
       busy = false;

@@ -54,7 +54,7 @@ describe('security page', () => {
       if (route === 'POST /api/allowlist') {
         const body = JSON.parse(String(init?.body));
         if (!body.confirm_self_block) {
-          return json(409, { error: 'conflict', message: 'This change would block your current IP address (203.0.113.5). Confirm to continue.' });
+          return json(409, { error: 'self_block', message: 'This change would block your current IP address (203.0.113.5). Confirm to continue.' });
         }
         entries = [{ id: 'e1', cidr: body.cidr, created_at: '2026-12-06T00:00:00Z', note: body.note }];
         return json(201, entries[0]);
@@ -88,6 +88,27 @@ describe('security page', () => {
     });
     expect(await screen.findByText('198.51.100.0/24', { selector: '.mono' })).toBeVisible();
     expect(banners.allowlistEmpty).toBe(false);
+  });
+
+  it('a duplicate-range 409 shows the plain error, not the typed confirm', async () => {
+    signInAs(owner);
+    fetchMock.mockImplementation(async (url, init) => {
+      const route = `${init?.method ?? 'GET'} ${String(url)}`;
+      if (route === 'GET /api/allowlist') return json(200, { entries: [], your_ip: '203.0.113.5', scope: 'panel' });
+      if (route === 'GET /api/settings/auth') return json(200, settings);
+      if (route === 'POST /api/allowlist') {
+        return json(409, { error: 'conflict', message: 'That range is already on the list.' });
+      }
+      throw new Error(`unexpected ${route}`);
+    });
+    render(Page);
+    await fireEvent.input(await screen.findByLabelText(en['security.allowlist.cidr']), {
+      target: { value: '198.51.100.0/24' }
+    });
+    await fireEvent.click(screen.getByRole('button', { name: en['security.allowlist.add'] }));
+    expect(await screen.findByText('That range is already on the list.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: en['typed.confirm'] })).toBeNull();
+    expect(screen.getByRole('button', { name: en['security.allowlist.add'] })).toBeEnabled();
   });
 
   it('refusing a method change shows the server message and puts the switch back', async () => {
