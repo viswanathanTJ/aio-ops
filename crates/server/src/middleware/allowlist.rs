@@ -5,6 +5,7 @@
 //! rate-limited so a scanner cannot flood the log (F24).
 
 use aio_ops_audit::AuditResult;
+use aio_ops_auth::AuthError;
 use aio_ops_auth::allowlist;
 use aio_ops_auth::token::now_unix;
 use axum::extract::{Request, State};
@@ -16,7 +17,6 @@ use axum::response::{IntoResponse, Response};
 use super::ClientIp;
 use crate::extract::ReqMeta;
 use crate::{ApiError, AppState, audit_ctx};
-use aio_ops_auth::AuthError;
 
 /// Paths that skip the allowlist: inbound webhooks come from third parties.
 pub const EXEMPT_PREFIXES: &[&str] = &["/hooks/"];

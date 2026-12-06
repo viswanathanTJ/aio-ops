@@ -106,8 +106,10 @@ async fn require_password_method(state: &AppState) -> Result<(), ApiError> {
 
 /// Runs `attempt` unless one of `keys` is already locked, and appends
 /// `auth.locked` (throttled per address) when this very attempt tripped a lock.
+/// `actor` is the signed-in user, for a step-up; `None` before sign-in.
 pub(crate) async fn guarded<T>(
     state: &AppState,
+    actor: Option<&User>,
     meta: &ReqMeta,
     keys: &[String],
     scope: &str,
@@ -131,7 +133,7 @@ pub(crate) async fn guarded<T>(
                     .audit
                     .append(audit_ctx::entry(
                         "auth.locked",
-                        None,
+                        actor,
                         meta,
                         None,
                         serde_json::json!({ "scope": scope }),
@@ -259,6 +261,7 @@ pub(crate) async fn signin_password(
     let keys = second_factor::attempt_keys(&body.username, meta.ip);
     let user = guarded(
         &state,
+        None,
         &meta,
         &keys,
         "password",
@@ -349,6 +352,7 @@ pub(crate) async fn signin_totp(
     let keys = lockout::password_keys(&user.username, meta.ip);
     guarded(
         &state,
+        None,
         &meta,
         &keys,
         "totp",
@@ -376,7 +380,7 @@ async fn spend_ticket(state: &AppState, ticket: &str, now: i64) -> Result<(), Ap
 /// Counts a failed recovery attempt and returns its error (`Locked` on the
 /// failure that trips the lock, else `Mismatch`).
 async fn recovery_denied(state: &AppState, meta: &ReqMeta, keys: &[String], now: i64) -> ApiError {
-    let counted = guarded(state, meta, keys, "recovery", async {
+    let counted = guarded(state, None, meta, keys, "recovery", async {
         Err::<std::convert::Infallible, _>(
             second_factor::recovery_failed(&state.db, meta.ip, now).await,
         )
@@ -410,7 +414,7 @@ pub(crate) async fn signin_recovery(
     // The lockout check and the lookup run before the write transaction; the
     // code's spend, the ticket, the session and both audit rows commit as one,
     // so any failure leaves the code unused.
-    let candidate = guarded(&state, &meta, &keys, "recovery", async {
+    let candidate = guarded(&state, None, &meta, &keys, "recovery", async {
         match (&body.ticket, &body.username) {
             (Some(ticket), _) => ticket_user(&state, ticket, now).await,
             (None, Some(name)) => {

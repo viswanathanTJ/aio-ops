@@ -14,6 +14,7 @@ pub(crate) mod sudo;
 pub(crate) mod users;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::middleware::from_fn_with_state;
 use axum::routing::{any, delete, get, patch, post};
 
@@ -22,6 +23,9 @@ use crate::{ApiError, AppState, security_headers};
 
 pub(crate) use health::HealthResponse;
 pub(crate) use host::HostInfoResponse;
+
+/// The largest request body any route reads (2 MiB). Larger is 413.
+pub(crate) const BODY_LIMIT: usize = 2 * 1024 * 1024;
 
 async fn not_found() -> ApiError {
     ApiError::not_found()
@@ -138,6 +142,7 @@ pub fn api_routes(state: AppState) -> Router {
     #[cfg(feature = "e2e-test-hooks")]
     let router = router.merge(crate::test_hooks::routes());
     router
+        .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .with_state(state.clone())
         .merge(pages::page_routes(state))
 }

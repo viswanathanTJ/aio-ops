@@ -4,6 +4,7 @@ mod common;
 
 use aio_ops_auth::allowlist::{self, parse_entry};
 use aio_ops_auth::settings::{self, AllowlistScope};
+use aio_ops_db::sqlx;
 use aio_ops_server::extract::RequireSudo;
 use axum::Router;
 use axum::http::{HeaderMap, Method, StatusCode, header};
@@ -286,6 +287,13 @@ async fn sudo_password_failures_lock() {
     let audit = e.audit_actions().await;
     assert_eq!(audit.iter().filter(|a| *a == "auth.sudo_failed").count(), 5);
     assert_eq!(audit.iter().filter(|a| *a == "auth.locked").count(), 1);
+    // The lock tripped during a step-up, so its row names who was signed in.
+    let actor: (String, Option<String>) =
+        sqlx::query_as("SELECT actor_kind, actor_id FROM audit_log WHERE action = 'auth.locked'")
+            .fetch_one(&e.st.db)
+            .await
+            .unwrap();
+    assert_eq!(actor, ("user".to_owned(), Some(a.id.clone())));
 }
 
 #[tokio::test]

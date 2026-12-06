@@ -4,8 +4,6 @@
 //! without passkeys, rotates the session (the old cookie dies) and stamps the
 //! new one with `sudo_until`.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use aio_ops_audit::AuditResult;
 use aio_ops_auth::sessions::{self, StepUp};
 use aio_ops_auth::token::now_unix;
@@ -267,17 +265,14 @@ pub(crate) async fn sudo_finish(
             // `guarded` refuses a locked account before anything is checked
             // or audited, and audits the attempt that trips the lock.
             let keys = second_factor::attempt_keys(&auth.user.username, meta.ip);
-            let failed = AtomicBool::new(false);
-            let result = guarded(&state, &meta, &keys, "sudo", async {
+            let mut failed = false;
+            let result = guarded(&state, Some(&auth.user), &meta, &keys, "sudo", async {
                 let result = confirm_password(&state, &auth, &meta, &password, &code, now).await;
-                failed.store(
-                    matches!(result, Err(AuthError::Mismatch | AuthError::Locked { .. })),
-                    Ordering::Relaxed,
-                );
+                failed = matches!(result, Err(AuthError::Mismatch | AuthError::Locked { .. }));
                 result
             })
             .await;
-            (Way::Password, result, failed.load(Ordering::Relaxed))
+            (Way::Password, result, failed)
         }
         _ => {
             return Err(ApiError::validation(

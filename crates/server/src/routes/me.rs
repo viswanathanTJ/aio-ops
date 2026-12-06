@@ -455,6 +455,7 @@ pub(crate) async fn me_set_password(
         let keys = second_factor::attempt_keys(&auth.user.username, meta.ip);
         guarded(
             &state,
+            Some(&auth.user),
             &meta,
             &keys,
             "password_change",

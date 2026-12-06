@@ -128,10 +128,6 @@ pub fn recovery_candidate(candidate: Option<User>) -> Option<User> {
 /// it was right and unused. The caller signs the user in in the same
 /// transaction. It neither checks nor counts lockouts: run `lockout::check`
 /// first, and on `false` roll back and call [`recovery_failed`].
-///
-/// Failures count against the IP's recovery key only: a locked-out account must
-/// stay recoverable from another address. A wrong or used code is `Mismatch`
-/// (or `Locked` on the failure that trips the lock).
 pub async fn spend_recovery_in(
     db: &mut aio_ops_db::sqlx::SqliteConnection,
     key: &LocalKey,
@@ -144,6 +140,9 @@ pub async fn spend_recovery_in(
 
 /// Counts a failed recovery attempt from `ip` and returns the error it earns:
 /// `Locked` if this failure tripped the lock, else `Mismatch`.
+///
+/// Failures count against the IP's recovery key only: a locked-out account must
+/// stay recoverable from another address.
 pub async fn recovery_failed(pool: &SqlitePool, ip: IpAddr, now: i64) -> AuthError {
     fail(pool, &lockout::recovery_keys(ip), now).await
 }
