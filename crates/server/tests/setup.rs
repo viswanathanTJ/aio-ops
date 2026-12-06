@@ -479,6 +479,13 @@ async fn ranges_excluding_self_need_confirm() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["entries"][0]["cidr"], "198.51.100.0/24");
 
+    // The confirmed range shuts this client out now. An operator undoes it from
+    // the CLI (modelled as a direct delete) before the wizard can go on.
+    aio_ops_db::sqlx::query("DELETE FROM allowlist")
+        .execute(&e.st.db)
+        .await
+        .unwrap();
+
     // Re-posting replaces the earlier setup entries; a range holding the client needs no flag.
     let (status, _, body) = post(
         &e,

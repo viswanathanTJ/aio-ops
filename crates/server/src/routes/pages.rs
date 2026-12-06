@@ -10,7 +10,7 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use axum::routing::get;
+use axum::routing::{any, get};
 use serde::Deserialize;
 
 use crate::AppState;
@@ -23,6 +23,8 @@ struct TokenQuery {
 pub(crate) fn page_routes(state: AppState) -> Router {
     Router::new()
         .route("/setup", get(setup_page))
+        // Inbound hooks arrive in a later milestone; until then every hook URL is unknown.
+        .route("/hooks/{*rest}", any(super::not_found))
         .with_state(state)
 }
 

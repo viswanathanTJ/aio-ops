@@ -3,7 +3,8 @@
 use std::net::IpAddr;
 
 use aio_ops_auth::sessions::{self, Session, StepUp};
-use aio_ops_auth::{Role, User, setup, token::now_unix, users};
+use aio_ops_auth::settings::{self, AllowlistScope};
+use aio_ops_auth::{Role, User, allowlist, setup, token::now_unix, users};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, FromRequestParts, Request};
 use axum::http::header::USER_AGENT;
@@ -87,6 +88,22 @@ impl FromRequestParts<AppState> for AuthSession {
     }
 }
 
+/// Refuses sensitive actions from an unlisted address when the allowlist only
+/// guards those (the whole-panel scope is enforced by the middleware).
+pub(crate) async fn sensitive_ip_gate(state: &AppState, ip: IpAddr) -> Result<(), ApiError> {
+    let mut c = state.db.acquire().await.map_err(|e| {
+        tracing::error!(error = %e, "cannot get a database connection");
+        ApiError::internal()
+    })?;
+    if settings::allowlist_scope(&mut c).await? == AllowlistScope::SensitiveOnly {
+        let entries = allowlist::list(&mut c).await?;
+        if !allowlist::allows(&entries, ip) {
+            return Err(ApiError::ip_blocked());
+        }
+    }
+    Ok(())
+}
+
 /// A signed-in user whose session recently re-authenticated (sudo).
 #[derive(Debug, Clone)]
 pub struct RequireSudo(pub AuthSession);
@@ -95,6 +112,8 @@ impl FromRequestParts<AppState> for RequireSudo {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let meta = ReqMeta::from_request_parts(parts, state).await?;
+        sensitive_ip_gate(state, meta.ip).await?;
         let auth = AuthSession::from_request_parts(parts, state).await?;
         if auth.session.has(StepUp::Sudo, now_unix(&*state.clock)) {
             Ok(Self(auth))

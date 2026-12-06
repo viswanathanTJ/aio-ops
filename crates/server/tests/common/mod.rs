@@ -54,9 +54,14 @@ pub async fn state(dir: &Path, public_url: &str) -> AppState {
 }
 
 pub async fn state_with_clock(dir: &Path, public_url: &str, clock: Arc<FakeClock>) -> AppState {
-    let db = aio_ops_db::open(&dir.join("t.db")).await.unwrap();
-    let key = Arc::new(LocalKey::load_or_create(&dir.join("local.key")).unwrap());
-    AppState::new(config(dir, public_url), db, key, clock).unwrap()
+    state_with_config(config(dir, public_url), clock).await
+}
+
+/// State for an arbitrary `cfg` (its `data_dir` holds the database and key).
+pub async fn state_with_config(cfg: Config, clock: Arc<FakeClock>) -> AppState {
+    let db = aio_ops_db::open(&cfg.data_dir.join("t.db")).await.unwrap();
+    let key = Arc::new(LocalKey::load_or_create(&cfg.data_dir.join("local.key")).unwrap());
+    AppState::new(cfg, db, key, clock).unwrap()
 }
 
 /// The API router as seen from `peer`.

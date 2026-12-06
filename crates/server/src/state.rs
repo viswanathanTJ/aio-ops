@@ -8,7 +8,7 @@ use aio_ops_db::sqlx::SqlitePool;
 use anyhow::Context;
 
 use crate::AgentClient;
-use crate::middleware::RateLimiter;
+use crate::middleware::{BlockedLog, RateLimiter};
 
 /// Everything a request handler needs, cheap to clone.
 #[derive(Clone)]
@@ -22,6 +22,8 @@ pub struct AppState {
     pub passwords: Arc<Passwords>,
     pub passkeys: Arc<PasskeyService>,
     pub limiter: Arc<RateLimiter>,
+    /// Decides which blocked requests get an `access.blocked` audit row.
+    pub blocked_log: Arc<BlockedLog>,
     /// Set only by builds with `e2e-test-hooks`, so the test routes can move the clock.
     #[cfg(feature = "e2e-test-hooks")]
     pub test_clock: Option<Arc<crate::test_hooks::OffsetClock>>,
@@ -43,6 +45,7 @@ impl AppState {
             passwords: Arc::new(Passwords::new()),
             passkeys: Arc::new(passkeys),
             limiter: Arc::new(RateLimiter::new(clock.clone())),
+            blocked_log: Arc::new(BlockedLog::new()),
             config: Arc::new(config),
             db,
             key,

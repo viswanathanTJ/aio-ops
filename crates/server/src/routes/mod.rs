@@ -1,17 +1,19 @@
+pub(crate) mod allowlist;
 pub(crate) mod auth;
 pub(crate) mod health;
 pub(crate) mod host;
 pub(crate) mod me;
 pub(crate) mod pages;
 pub(crate) mod session;
+pub(crate) mod settings;
 pub(crate) mod setup;
 pub(crate) mod sudo;
 
 use axum::Router;
 use axum::middleware::from_fn_with_state;
-use axum::routing::{any, get, patch, post};
+use axum::routing::{any, delete, get, patch, post};
 
-use crate::middleware::{client_ip, csrf, rate_limit};
+use crate::middleware::{allowlist_gate, client_ip, csrf, rate_limit};
 use crate::{ApiError, AppState, security_headers};
 
 pub(crate) use health::HealthResponse;
@@ -61,6 +63,12 @@ pub fn api_routes(state: AppState) -> Router {
             "/api/me/recovery-codes/regenerate",
             post(me::regenerate_recovery),
         )
+        .route("/api/allowlist", get(allowlist::list).post(allowlist::add))
+        .route("/api/allowlist/{id}", delete(allowlist::remove))
+        .route(
+            "/api/settings/auth",
+            get(settings::get_auth).put(settings::put_auth),
+        )
         .route("/api/setup/state", get(setup::get_state))
         .route("/api/setup/owner", post(setup::owner))
         .route("/api/setup/passkey/start", post(setup::passkey_start))
@@ -90,12 +98,13 @@ pub fn api_routes(state: AppState) -> Router {
 }
 
 /// The request layers shared by [`api_router`] and [`crate::app_router`],
-/// outermost first: security headers, client IP, rate limit, CSRF, then the routes.
+/// outermost first: security headers, client IP, allowlist, rate limit, CSRF, then the routes.
 pub(crate) fn with_layers(router: Router, state: &AppState, script_hashes: &[String]) -> Router {
     let hsts = state.config.public_url.scheme() == "https";
     router
         .layer(from_fn_with_state(state.clone(), csrf))
         .layer(from_fn_with_state(state.clone(), rate_limit))
+        .layer(from_fn_with_state(state.clone(), allowlist_gate))
         .layer(from_fn_with_state(state.clone(), client_ip))
         .layer(security_headers(script_hashes, hsts))
 }

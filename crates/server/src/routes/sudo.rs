@@ -17,7 +17,7 @@ use webauthn_rs_proto::{PublicKeyCredential, RequestChallengeResponse};
 
 use crate::audit_ctx;
 use crate::cookies;
-use crate::extract::{ApiJson, AuthSession, ReqMeta};
+use crate::extract::{ApiJson, AuthSession, ReqMeta, sensitive_ip_gate};
 use crate::util::{internal, rfc3339};
 use crate::{ApiError, AppState, ErrorBody};
 
@@ -77,13 +77,16 @@ impl Way {
     responses(
         (status = 200, description = "How to confirm", body = SudoStart),
         (status = 401, description = "Not signed in", body = ErrorBody),
+        (status = 403, description = "The allowlist guards sensitive actions and this address is not on it", body = ErrorBody),
         (status = 409, description = "The account has nothing to confirm with", body = ErrorBody),
     )
 )]
 pub(crate) async fn sudo_start(
     State(state): State<AppState>,
     auth: AuthSession,
+    meta: ReqMeta,
 ) -> Result<Json<SudoStart>, ApiError> {
+    sensitive_ip_gate(&state, meta.ip).await?;
     let now = now_unix(&*state.clock);
     let mut c = state
         .db
@@ -169,6 +172,7 @@ async fn audit(
         (status = 200, description = "Sudo granted; the new session cookie is set", body = SudoGranted),
         (status = 400, description = "Neither a passkey answer nor a password and code", body = ErrorBody),
         (status = 401, description = "That didn't match", body = ErrorBody),
+        (status = 403, description = "The allowlist guards sensitive actions and this address is not on it", body = ErrorBody),
         (status = 429, description = "Locked out", body = ErrorBody),
     )
 )]
@@ -179,6 +183,7 @@ pub(crate) async fn sudo_finish(
     jar: CookieJar,
     ApiJson(body): ApiJson<SudoFinish>,
 ) -> Result<(CookieJar, Json<SudoGranted>), ApiError> {
+    sensitive_ip_gate(&state, meta.ip).await?;
     let now = now_unix(&*state.clock);
     let user_id = auth.user.id.as_str();
     let methods = {
