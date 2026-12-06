@@ -1,17 +1,22 @@
+// Frozen: owned by the orchestrator (contracts §h). Lanes: do not edit.
 pub(crate) mod allowlist;
 pub(crate) mod audit;
 pub(crate) mod auth;
+pub(crate) mod backup;
+pub(crate) mod deploy;
 pub(crate) mod enrol;
 pub(crate) mod health;
 pub(crate) mod host;
 pub(crate) mod invite;
 pub(crate) mod me;
+pub(crate) mod observe;
 pub(crate) mod pages;
 pub(crate) mod session;
 pub(crate) mod settings;
 pub(crate) mod setup;
 pub(crate) mod sudo;
 pub(crate) mod users;
+pub(crate) mod vault;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -136,6 +141,11 @@ pub fn api_routes(state: AppState) -> Router {
         .route("/api/setup/totp/start", post(setup::totp_start))
         .route("/api/setup/totp/confirm", post(setup::totp_confirm))
         .route("/api/setup/finish", post(setup::finish))
+        // Lane routers (contracts §d.1), before the fallback.
+        .merge(observe::router())
+        .merge(deploy::router())
+        .merge(vault::router())
+        .merge(backup::router())
         .route("/api", any(not_found))
         .route("/api/", any(not_found))
         .route("/api/{*rest}", any(not_found));

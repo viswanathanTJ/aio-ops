@@ -1,0 +1,4671 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "aio-ops-server",
+    "description": "HTTP API, agent client and shared state for the AIO Ops web server",
+    "license": {
+      "name": "Apache-2.0",
+      "identifier": "Apache-2.0"
+    },
+    "version": "@VERSION@"
+  },
+  "paths": {
+    "/api/allowlist": {
+      "get": {
+        "tags": [
+          "crate::routes::allowlist"
+        ],
+        "summary": "The allowlist, with the caller's own address and what the setup decided.",
+        "operationId": "list",
+        "responses": {
+          "200": {
+            "description": "The allowlist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AllowlistView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "crate::routes::allowlist"
+        ],
+        "summary": "Adds an address or range. Refused (409) if the list would no longer include\nthe caller, unless `confirm_self_block` is true.",
+        "operationId": "add",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddEntryBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The new entry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntryView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not an IP address or range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an owner, or sudo needed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already on the list (code `conflict`), or it would block the caller (code `self_block`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/allowlist/{id}": {
+      "delete": {
+        "tags": [
+          "crate::routes::allowlist"
+        ],
+        "summary": "Removes an entry. Refused (409) if the list would no longer include the\ncaller, unless `confirm_self_block=true`.",
+        "operationId": "remove",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Entry id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "confirm_self_block",
+            "in": "query",
+            "description": "Proceed even if this blocks the caller",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "403": {
+            "description": "Not an owner, or sudo needed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such entry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It would block the caller (code `self_block`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/audit": {
+      "get": {
+        "tags": [
+          "crate::routes::audit"
+        ],
+        "summary": "The audit log, newest first, in pages. Any signed-in role.",
+        "operationId": "list_audit",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The `next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Rows per page: 1 to 200, default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "actor",
+            "in": "query",
+            "description": "A username, or one of `system`, `cli`, `anonymous`. A name nobody has\ngives an empty result.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "action",
+            "in": "query",
+            "description": "Comma-separated categories, each `word` or `word.word` (lowercase\nletters and `_`): `auth,user` or `user.role_changed`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "RFC 3339 with an offset; rows at or after this time. Inclusive.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "RFC 3339 with an offset; rows before this time. Exclusive.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of rows",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A bad filter, time or limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/audit/export": {
+      "get": {
+        "tags": [
+          "crate::routes::audit"
+        ],
+        "summary": "Downloads the log, oldest first, as JSON or CSV, honouring the list\nfilters. The export is recorded (`audit.exported`) before the first byte\nis sent. Any signed-in role with sudo.",
+        "description": "The body is streamed. A JSON export that is cut off by a server error has\nno closing `]`, so it does not parse; a CSV export just stops, with no end\nmarker, so compare its last `seq` with the log before trusting it as complete.",
+        "operationId": "export_audit",
+        "parameters": [
+          {
+            "name": "format",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ExportFormat"
+            }
+          },
+          {
+            "name": "actor",
+            "in": "query",
+            "description": "A username, or one of `system`, `cli`, `anonymous`. A name nobody has\ngives an empty result.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "action",
+            "in": "query",
+            "description": "Comma-separated categories, each `word` or `word.word` (lowercase\nletters and `_`): `auth,user` or `user.role_changed`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "RFC 3339 with an offset; rows at or after this time. Inclusive.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "RFC 3339 with an offset; rows before this time. Exclusive.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The rows, as an attachment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "text/csv; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A bad format, filter or time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sudo needed (`sudo_required`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/audit/verify": {
+      "get": {
+        "tags": [
+          "crate::routes::audit"
+        ],
+        "summary": "Recomputes the hash chain. Any signed-in role.",
+        "operationId": "verify_audit",
+        "responses": {
+          "200": {
+            "description": "The chain check",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "tags": [
+          "crate::routes::session"
+        ],
+        "summary": "Ends the current session.",
+        "operationId": "logout",
+        "responses": {
+          "204": {
+            "description": "Signed out"
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "CSRF token missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/passkey/finish": {
+      "post": {
+        "tags": [
+          "crate::routes::auth"
+        ],
+        "summary": "Finishes a passkey sign-in and starts a session.",
+        "operationId": "signin_passkey_finish",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeySigninBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Signed in; the session cookie is set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedIn"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The browser's answer did not verify",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Passkey sign-in is turned off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/passkey/start": {
+      "post": {
+        "tags": [
+          "crate::routes::auth"
+        ],
+        "summary": "Starts a passkey sign-in.",
+        "operationId": "signin_passkey_start",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeyStartBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "WebAuthn request options",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeySigninChallenge"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Passkey sign-in is turned off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/password": {
+      "post": {
+        "tags": [
+          "crate::routes::auth"
+        ],
+        "summary": "Checks the username and password; the second step follows.",
+        "operationId": "signin_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordSigninBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Password accepted; finish with a second factor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordStep"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown user or wrong password (indistinguishable)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Password sign-in is off, or the account has no second factor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Locked out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/recovery": {
+      "post": {
+        "tags": [
+          "crate::routes::auth"
+        ],
+        "summary": "Signs in with a one-time recovery code.",
+        "operationId": "signin_recovery",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecoverySigninBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Signed in; the session cookie is set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedIn"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown account, ticket or code (indistinguishable)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Locked out for this address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/sudo/finish": {
+      "post": {
+        "tags": [
+          "crate::routes::sudo"
+        ],
+        "summary": "Confirms the user and starts a sudo window on a fresh session.",
+        "operationId": "sudo_finish",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SudoFinish"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Sudo granted; the new session cookie is set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SudoGranted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Neither a passkey answer nor a password and code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "That didn't match",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`ip_blocked` (the allowlist guards sensitive actions and this address is not on it) or `forbidden` (that method is turned off, or a passkey is required)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Locked out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/sudo/start": {
+      "post": {
+        "tags": [
+          "crate::routes::sudo"
+        ],
+        "summary": "Offers the strongest way this user can confirm: a passkey if they have one.\nOnly methods turned on in the sign-in settings are offered.",
+        "operationId": "sudo_start",
+        "responses": {
+          "200": {
+            "description": "How to confirm",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SudoStart"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`ip_blocked`: the allowlist guards sensitive actions and this address is not on it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The account has nothing to confirm with",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/totp": {
+      "post": {
+        "tags": [
+          "crate::routes::auth"
+        ],
+        "summary": "Finishes a password sign-in with an authenticator-app code.",
+        "operationId": "signin_totp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TotpSigninBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Signed in; the session cookie is set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedIn"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown or expired ticket, or a wrong or used code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Password sign-in is turned off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Locked out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/enrol/finish": {
+      "post": {
+        "tags": [
+          "crate::routes::enrol"
+        ],
+        "summary": "Ends enrolment: needs at least one passkey, issues a fresh set of recovery\ncodes (shown once) and spends the link. It does not sign the user in.",
+        "operationId": "enrol_finish",
+        "responses": {
+          "200": {
+            "description": "The new recovery codes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryCodes"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The link is wrong, used or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No passkey added yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/enrol/info": {
+      "get": {
+        "tags": [
+          "crate::routes::enrol"
+        ],
+        "summary": "Who is enrolling and which passkeys they have added so far.",
+        "operationId": "enrol_info",
+        "responses": {
+          "200": {
+            "description": "The user and their passkeys",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrolInfo"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The link is wrong, used or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/enrol/passkey/finish": {
+      "post": {
+        "tags": [
+          "crate::routes::enrol"
+        ],
+        "summary": "Finishes registering a passkey for the user the link belongs to.",
+        "operationId": "enrol_passkey_finish",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeyFinishBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The passkeys registered so far",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrolPasskeys"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The browser's answer did not verify",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The link is wrong, used or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/enrol/passkey/start": {
+      "post": {
+        "tags": [
+          "crate::routes::enrol"
+        ],
+        "summary": "Starts registering a passkey for the user the link belongs to.",
+        "operationId": "enrol_passkey_start",
+        "responses": {
+          "200": {
+            "description": "WebAuthn creation options",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyChallenge"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The link is wrong, used or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/health": {
+      "get": {
+        "tags": [
+          "crate::routes::health"
+        ],
+        "summary": "Liveness plus agent status.",
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "description": "Server is up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/host": {
+      "get": {
+        "tags": [
+          "crate::routes::host"
+        ],
+        "summary": "Host facts from the privileged agent.",
+        "operationId": "host",
+        "responses": {
+          "200": {
+            "description": "Host information",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostInfoResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The agent is not available",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/invite/claim": {
+      "post": {
+        "tags": [
+          "crate::routes::invite"
+        ],
+        "summary": "Chooses the username. Creates the user, disabled, and binds the invite to them.",
+        "operationId": "invite_claim",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InviteClaim"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The pending account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClaimedView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The link is wrong or used",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Username taken, or the invite is already claimed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The invite has expired (code `expired`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/invite/finish": {
+      "post": {
+        "tags": [
+          "crate::routes::invite"
+        ],
+        "summary": "Ends acceptance: needs a usable way to sign in, enables the account, issues\nten recovery codes (shown once), spends the invite and signs the user in.\nOne transaction, so the codes cannot be lost to a failure after the invite\nis spent. Exactly one concurrent caller succeeds.",
+        "operationId": "invite_finish",
+        "responses": {
+          "200": {
+            "description": "Signed in, with the recovery codes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteFinished"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The link is wrong or used, including losing a race with a concurrent finisher",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No usable sign-in method yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The invite has expired (code `expired`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/invite/info": {
+      "get": {
+        "tags": [
+          "crate::routes::invite"
+        ],
+        "summary": "What the invite is for and what the invitee has done so far.",
+        "operationId": "invite_info",
+        "responses": {
+          "200": {
+            "description": "The invite",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteInfo"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The link is wrong or used",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The invite has expired (code `expired`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/invite/passkey/finish": {
+      "post": {
+        "tags": [
+          "crate::routes::invite"
+        ],
+        "summary": "Finishes registering a passkey for the invitee.",
+        "operationId": "invite_passkey_finish",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeyFinishBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The passkey",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The browser's answer did not verify",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The link is wrong or used",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No username chosen yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The invite has expired (code `expired`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/invite/passkey/start": {
+      "post": {
+        "tags": [
+          "crate::routes::invite"
+        ],
+        "summary": "Starts registering a passkey for the invitee.",
+        "operationId": "invite_passkey_start",
+        "responses": {
+          "200": {
+            "description": "WebAuthn creation options",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyChallenge"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The link is wrong or used",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No username chosen yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The invite has expired (code `expired`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/invite/password": {
+      "post": {
+        "tags": [
+          "crate::routes::invite"
+        ],
+        "summary": "Sets the invitee's password (a first step; it needs an authenticator app too).",
+        "operationId": "invite_set_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvitePassword"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Password set"
+          },
+          "400": {
+            "description": "Too short or too long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The link is wrong or used",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No username chosen yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The invite has expired (code `expired`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/invite/totp/confirm": {
+      "post": {
+        "tags": [
+          "crate::routes::invite"
+        ],
+        "summary": "Confirms the invitee's authenticator app with a code.",
+        "operationId": "invite_totp_confirm",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TotpConfirmBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Authenticator app enabled"
+          },
+          "401": {
+            "description": "That didn't match",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The link is wrong or used, or the enrolment expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No username chosen yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The invite has expired (code `expired`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/invite/totp/start": {
+      "post": {
+        "tags": [
+          "crate::routes::invite"
+        ],
+        "summary": "Starts an authenticator-app enrolment for the invitee.",
+        "operationId": "invite_totp_start",
+        "responses": {
+          "200": {
+            "description": "The seed, shown once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TotpEnrolment"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The link is wrong or used",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No username chosen yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The invite has expired (code `expired`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/invites": {
+      "get": {
+        "tags": [
+          "crate::routes::users"
+        ],
+        "summary": "Open invites (not yet finished), newest first. Never includes the link.",
+        "operationId": "list_invites",
+        "responses": {
+          "200": {
+            "description": "The invites",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/InviteView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an owner (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "crate::routes::users"
+        ],
+        "summary": "Makes a single-use invite link, valid for 48 hours. The link is returned\nonly in this response.",
+        "operationId": "create_invite",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InviteCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The invite and its link",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad role or email",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an owner (`forbidden`), or sudo needed (`sudo_required`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/invites/{id}": {
+      "delete": {
+        "tags": [
+          "crate::routes::users"
+        ],
+        "summary": "Revokes an invite. If someone claimed it but has not finished, that\nhalf-made account goes with it.",
+        "operationId": "revoke_invite",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Invite id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked"
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an owner (`forbidden`), or sudo needed (`sudo_required`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such invite",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/me": {
+      "get": {
+        "tags": [
+          "crate::routes::me"
+        ],
+        "summary": "The signed-in user's account.",
+        "operationId": "get_me",
+        "responses": {
+          "200": {
+            "description": "The account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/me/passkeys": {
+      "get": {
+        "tags": [
+          "crate::routes::me"
+        ],
+        "summary": "The user's passkeys.",
+        "operationId": "list_passkeys",
+        "responses": {
+          "200": {
+            "description": "Passkeys",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PasskeyView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/me/passkeys/finish": {
+      "post": {
+        "tags": [
+          "crate::routes::me"
+        ],
+        "summary": "Finishes registering a passkey.",
+        "operationId": "me_passkey_finish",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeyFinishBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The new passkey",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The browser's answer did not verify",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Confirm it's you first (`sudo_required`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/me/passkeys/start": {
+      "post": {
+        "tags": [
+          "crate::routes::me"
+        ],
+        "summary": "Starts registering another passkey.",
+        "operationId": "me_passkey_start",
+        "responses": {
+          "200": {
+            "description": "WebAuthn creation options",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyChallenge"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Confirm it's you first (`sudo_required`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/me/passkeys/{id}": {
+      "delete": {
+        "tags": [
+          "crate::routes::me"
+        ],
+        "summary": "Removes a passkey, unless that would leave no way to sign in.",
+        "operationId": "passkey_delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Passkey id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Passkey removed"
+          },
+          "403": {
+            "description": "Confirm it's you first (`sudo_required`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not one of your passkeys",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It is the last usable way to sign in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "crate::routes::me"
+        ],
+        "summary": "Renames a passkey.",
+        "operationId": "passkey_rename",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Passkey id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeyRename"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The renamed passkey",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Blank or too long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not one of your passkeys",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/me/password": {
+      "post": {
+        "tags": [
+          "crate::routes::me"
+        ],
+        "summary": "Sets or changes the password. Changing needs the current one.",
+        "description": "A wrong current password counts toward the same lockout keys as a password\nsign-in (`second_factor::attempt_keys`, via `guarded`), so guessing it here\nlocks the account and the address out of signing in too.",
+        "operationId": "me_set_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Password set"
+          },
+          "400": {
+            "description": "Too short, too long or the current password is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The current password is wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Confirm it's you first (`sudo_required`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Locked out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/me/recovery-codes/regenerate": {
+      "post": {
+        "tags": [
+          "crate::routes::me"
+        ],
+        "summary": "Replaces the recovery codes with a new set, shown once.",
+        "operationId": "regenerate_recovery",
+        "responses": {
+          "200": {
+            "description": "The new codes; the old ones stop working",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryCodes"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Confirm it's you first (`sudo_required`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/me/sessions": {
+      "get": {
+        "tags": [
+          "crate::routes::me"
+        ],
+        "summary": "The user's live sessions, newest first.",
+        "operationId": "list_sessions",
+        "responses": {
+          "200": {
+            "description": "Live sessions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SessionView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/me/sessions/{id}": {
+      "delete": {
+        "tags": [
+          "crate::routes::me"
+        ],
+        "summary": "Signs one of the user's own sessions out.",
+        "operationId": "revoke_session",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Session id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Session revoked"
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not one of your live sessions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/me/totp": {
+      "delete": {
+        "tags": [
+          "crate::routes::me"
+        ],
+        "summary": "Turns the authenticator app off and clears the password with it (a\npassword is only ever a first step), unless a passkey could not sign the\nuser in afterwards.",
+        "operationId": "totp_delete",
+        "responses": {
+          "204": {
+            "description": "Authenticator app and password removed"
+          },
+          "403": {
+            "description": "Confirm it's you first (`sudo_required`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No passkey would be left to sign in with",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/me/totp/confirm": {
+      "post": {
+        "tags": [
+          "crate::routes::me"
+        ],
+        "summary": "Confirms the authenticator app with a code from it.",
+        "operationId": "me_totp_confirm",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TotpConfirmBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Authenticator app enabled"
+          },
+          "401": {
+            "description": "That didn't match",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Confirm it's you first (`sudo_required`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The enrolment expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/me/totp/start": {
+      "post": {
+        "tags": [
+          "crate::routes::me"
+        ],
+        "summary": "Starts enrolling an authenticator app. The secret is shown once.",
+        "operationId": "me_totp_start",
+        "responses": {
+          "200": {
+            "description": "The seed and QR code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TotpEnrolment"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Confirm it's you first (`sudo_required`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/session": {
+      "get": {
+        "tags": [
+          "crate::routes::session"
+        ],
+        "summary": "The signed-in user and what the UI needs to act as them.",
+        "operationId": "session",
+        "responses": {
+          "200": {
+            "description": "The current session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/settings/auth": {
+      "get": {
+        "tags": [
+          "crate::routes::settings"
+        ],
+        "summary": "The current sign-in settings.",
+        "operationId": "get_auth",
+        "responses": {
+          "200": {
+            "description": "The settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthSettings"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "crate::routes::settings"
+        ],
+        "summary": "Replaces the sign-in settings. At least one method must stay on, and every\nowner must keep a way to sign in with the methods that remain.",
+        "operationId": "put_auth",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The settings after the change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Both methods are off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an owner, or sudo needed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "An owner would be left with no way to sign in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/setup/allowlist": {
+      "post": {
+        "tags": [
+          "crate::routes::setup"
+        ],
+        "summary": "Records the allowlist decision. Posting again replaces the earlier setup entries.",
+        "operationId": "set_allowlist",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AllowlistBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The allowlist after the change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AllowlistEntries"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Setup is closed or the token is wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The ranges exclude the caller and were not confirmed (code `self_block`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/setup/finish": {
+      "post": {
+        "tags": [
+          "crate::routes::setup"
+        ],
+        "summary": "Ends setup and signs the owner in. Exactly one concurrent caller succeeds.",
+        "operationId": "finish",
+        "responses": {
+          "200": {
+            "description": "Signed in as the owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedIn"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Setup is closed or the token is wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A step is missing (code `conflict`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/setup/owner": {
+      "post": {
+        "tags": [
+          "crate::routes::setup"
+        ],
+        "summary": "Creates the owner account, or rewrites its profile while setup is open.",
+        "operationId": "owner",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnerBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Setup is closed or the token is wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Username taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/setup/passkey/finish": {
+      "post": {
+        "tags": [
+          "crate::routes::setup"
+        ],
+        "summary": "Finishes registering a passkey for the owner.",
+        "operationId": "passkey_finish",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeyFinishBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The owner's passkeys",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The browser's answer did not verify",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Setup is closed or the token is wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/setup/passkey/start": {
+      "post": {
+        "tags": [
+          "crate::routes::setup"
+        ],
+        "summary": "Starts registering a passkey for the owner.",
+        "operationId": "passkey_start",
+        "responses": {
+          "200": {
+            "description": "WebAuthn creation options",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyChallenge"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Setup is closed or the token is wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No owner yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/setup/password": {
+      "post": {
+        "tags": [
+          "crate::routes::setup"
+        ],
+        "summary": "Sets the owner's password (the optional second sign-in method).",
+        "operationId": "set_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Password set"
+          },
+          "400": {
+            "description": "Too short or too long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Setup is closed or the token is wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No owner yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/setup/recovery/ack": {
+      "post": {
+        "tags": [
+          "crate::routes::setup"
+        ],
+        "summary": "The person confirms they saved the codes.",
+        "operationId": "recovery_ack",
+        "responses": {
+          "204": {
+            "description": "Acknowledged"
+          },
+          "404": {
+            "description": "Setup is closed or the token is wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Codes were not generated yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/setup/recovery/generate": {
+      "post": {
+        "tags": [
+          "crate::routes::setup"
+        ],
+        "summary": "Generates the recovery codes; allowed until setup finishes. A new set voids\nthe old one and clears the acknowledgement and kit download (P21).",
+        "operationId": "recovery_generate",
+        "responses": {
+          "200": {
+            "description": "Ten new codes, shown once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryCodes"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Setup is closed or the token is wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No owner yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/setup/recovery/kit-downloaded": {
+      "post": {
+        "tags": [
+          "crate::routes::setup"
+        ],
+        "summary": "The person downloaded the recovery kit.",
+        "operationId": "kit_downloaded",
+        "responses": {
+          "204": {
+            "description": "Recorded"
+          },
+          "404": {
+            "description": "Setup is closed or the token is wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Codes were not acknowledged yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/setup/state": {
+      "get": {
+        "tags": [
+          "crate::routes::setup"
+        ],
+        "summary": "Where the wizard stands.",
+        "operationId": "get_state",
+        "responses": {
+          "200": {
+            "description": "Setup progress",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupStateResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Setup is closed or the token is wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/setup/totp/confirm": {
+      "post": {
+        "tags": [
+          "crate::routes::setup"
+        ],
+        "summary": "Confirms the authenticator app with a code.",
+        "operationId": "totp_confirm",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TotpConfirmBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Authenticator app enabled"
+          },
+          "401": {
+            "description": "That didn't match",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Setup is closed, the token is wrong or the enrolment expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/setup/totp/start": {
+      "post": {
+        "tags": [
+          "crate::routes::setup"
+        ],
+        "summary": "Starts an authenticator-app enrolment for the owner.",
+        "operationId": "totp_start",
+        "responses": {
+          "200": {
+            "description": "The seed, shown once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TotpEnrolment"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Setup is closed or the token is wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No owner yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/users": {
+      "get": {
+        "tags": [
+          "crate::routes::users"
+        ],
+        "summary": "Every user: owners first, then by username.",
+        "operationId": "list_users",
+        "responses": {
+          "200": {
+            "description": "The users",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UserView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an owner (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/users/{id}": {
+      "delete": {
+        "tags": [
+          "crate::routes::users"
+        ],
+        "summary": "Removes a user. Not yourself, and not the last owner. Their open invites\nare revoked.",
+        "operationId": "delete_user",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "User id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an owner (`forbidden`), or sudo needed (`sudo_required`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Yourself, or the last owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "crate::routes::users"
+        ],
+        "summary": "Changes a user's role and/or disables or enables them. Another user whose\nrole changes or who is disabled is signed out everywhere. Changing your own\nrole signs out your other sessions and replaces this one (the response sets\nthe new cookie; the sudo window does not carry over). A new owner must be\nable to sign in with the methods turned on. An owner who is demoted or\ndisabled loses their open invites.",
+        "operationId": "patch_user",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "User id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The user after the change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Nothing to change, or a bad body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an owner (`forbidden`), or sudo needed (`sudo_required`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The last owner, yourself, an unfinished invite, or a new owner with no usable sign-in method",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/users/{id}/sessions": {
+      "get": {
+        "tags": [
+          "crate::routes::users"
+        ],
+        "summary": "A user's live sessions, newest first.",
+        "operationId": "list_user_sessions",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "User id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Live sessions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SessionView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an owner (`forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "crate::routes::users"
+        ],
+        "summary": "Signs another user out everywhere. Not for yourself (use My account).",
+        "operationId": "revoke_user_sessions",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "User id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Their sessions are revoked"
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an owner (`forbidden`), or sudo needed (`sudo_required`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "That is you",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AddEntryBody": {
+        "type": "object",
+        "required": [
+          "cidr"
+        ],
+        "properties": {
+          "cidr": {
+            "type": "string",
+            "description": "An IP address or CIDR range."
+          },
+          "confirm_self_block": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Proceed even though the list would no longer include the caller."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AgentStatus": {
+        "type": "string",
+        "description": "Whether the agent answered the last attempt.",
+        "enum": [
+          "up",
+          "down",
+          "mismatch"
+        ]
+      },
+      "AllowlistBody": {
+        "type": "object",
+        "required": [
+          "decision"
+        ],
+        "properties": {
+          "confirm_self_block": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Set after the person has confirmed ranges that exclude their own address."
+          },
+          "decision": {
+            "type": "string",
+            "description": "`allow_current`, `ranges` or `skipped`.",
+            "example": "allow_current"
+          },
+          "ranges": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "For `ranges`: addresses or CIDR ranges."
+          }
+        }
+      },
+      "AllowlistEntries": {
+        "type": "object",
+        "required": [
+          "entries"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntryView"
+            }
+          }
+        }
+      },
+      "AllowlistScope": {
+        "type": "string",
+        "description": "What the IP allowlist guards.",
+        "enum": [
+          "panel",
+          "sensitive_only"
+        ]
+      },
+      "AllowlistView": {
+        "type": "object",
+        "required": [
+          "entries",
+          "your_ip",
+          "your_ip_is_proxy",
+          "scope"
+        ],
+        "properties": {
+          "decision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What was chosen in setup: `allow_current`, `ranges` or `skipped`; null before then."
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntryView"
+            }
+          },
+          "scope": {
+            "$ref": "#/components/schemas/AllowlistScope"
+          },
+          "your_ip": {
+            "type": "string",
+            "description": "The address this request came from, as the server sees it."
+          },
+          "your_ip_is_proxy": {
+            "type": "boolean",
+            "description": "True when `your_ip` is loopback or a trusted proxy: the proxy is not\npassing visitors' addresses on, so one entry would allow everyone."
+          }
+        }
+      },
+      "AuditPage": {
+        "type": "object",
+        "required": [
+          "entries"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditRow"
+            },
+            "description": "Newest first."
+          },
+          "next_cursor": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Pass as `cursor` for the next page; null on the last page."
+          }
+        }
+      },
+      "AuditRow": {
+        "type": "object",
+        "description": "One audit row. `actor_name` and `target_name` are looked up for user ids\nand are null when the account is gone or the id is not a user's.",
+        "required": [
+          "seq",
+          "ts",
+          "actor_kind",
+          "action",
+          "summary",
+          "result",
+          "prev_hash",
+          "hash"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actor_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "actor_kind": {
+            "type": "string",
+            "description": "`user`, `cli`, `system` or `anonymous`."
+          },
+          "actor_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hash": {
+            "type": "string",
+            "description": "Hex."
+          },
+          "ip": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prev_hash": {
+            "type": "string",
+            "description": "Hex."
+          },
+          "result": {
+            "type": "string",
+            "description": "`ok`, `denied` or `error`."
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "summary": {
+            "type": "object"
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ts": {
+            "type": "string",
+            "description": "RFC 3339, UTC, microseconds."
+          },
+          "user_agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AuthMethods": {
+        "type": "object",
+        "description": "Which sign-in methods are turned on.",
+        "required": [
+          "passkey",
+          "password_totp"
+        ],
+        "properties": {
+          "passkey": {
+            "type": "boolean"
+          },
+          "password_totp": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AuthSettings": {
+        "type": "object",
+        "required": [
+          "methods",
+          "allowlist_scope"
+        ],
+        "properties": {
+          "allowlist_scope": {
+            "$ref": "#/components/schemas/AllowlistScope"
+          },
+          "methods": {
+            "$ref": "#/components/schemas/AuthMethods"
+          }
+        }
+      },
+      "ClaimedView": {
+        "type": "object",
+        "description": "What an invitee has set up so far.",
+        "required": [
+          "username",
+          "display_name",
+          "passkeys",
+          "has_password",
+          "totp_enabled"
+        ],
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "has_password": {
+            "type": "boolean"
+          },
+          "passkeys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PasskeyView"
+            }
+          },
+          "totp_enabled": {
+            "type": "boolean"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "EnrolInfo": {
+        "type": "object",
+        "required": [
+          "username",
+          "passkeys"
+        ],
+        "properties": {
+          "passkeys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PasskeyView"
+            },
+            "description": "The passkeys registered through this link so far."
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "EnrolPasskeys": {
+        "type": "object",
+        "required": [
+          "passkeys"
+        ],
+        "properties": {
+          "passkeys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PasskeyView"
+            }
+          }
+        }
+      },
+      "EntryView": {
+        "type": "object",
+        "description": "An allowlist entry as the API shows it.",
+        "required": [
+          "id",
+          "cidr",
+          "created_at"
+        ],
+        "properties": {
+          "cidr": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "description": "RFC 3339."
+          },
+          "id": {
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ErrorBody": {
+        "type": "object",
+        "description": "JSON error body: `{\"error\": code, \"message\": message}`.",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "Stable machine-readable code, e.g. `not_found`."
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable explanation."
+          }
+        }
+      },
+      "ExportFormat": {
+        "type": "string",
+        "enum": [
+          "json",
+          "csv"
+        ]
+      },
+      "HealthResponse": {
+        "type": "object",
+        "required": [
+          "status",
+          "version",
+          "agent"
+        ],
+        "properties": {
+          "agent": {
+            "$ref": "#/components/schemas/AgentStatus",
+            "description": "Whether the privileged agent is reachable."
+          },
+          "status": {
+            "type": "string",
+            "description": "Always `ok` while the server answers."
+          },
+          "version": {
+            "type": "string",
+            "description": "Server version."
+          }
+        }
+      },
+      "HostInfoResponse": {
+        "type": "object",
+        "description": "Facts about the host, reported by the agent.",
+        "required": [
+          "hostname",
+          "os",
+          "kernel",
+          "arch",
+          "uptime_s"
+        ],
+        "properties": {
+          "arch": {
+            "type": "string"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "kernel": {
+            "type": "string"
+          },
+          "os": {
+            "type": "string"
+          },
+          "uptime_s": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "InviteClaim": {
+        "type": "object",
+        "required": [
+          "username",
+          "display_name"
+        ],
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "InviteCreate": {
+        "type": "object",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional; shown to the invitee as a hint."
+          },
+          "role": {
+            "$ref": "#/components/schemas/InviteRole"
+          }
+        }
+      },
+      "InviteCreated": {
+        "type": "object",
+        "description": "A new invite. The link is shown only here.",
+        "required": [
+          "id",
+          "link",
+          "role",
+          "expires_at"
+        ],
+        "properties": {
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "type": "string",
+            "description": "RFC 3339."
+          },
+          "id": {
+            "type": "string"
+          },
+          "link": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          }
+        }
+      },
+      "InviteFinished": {
+        "type": "object",
+        "description": "The end of acceptance: the new session's answer and the recovery codes,\nwhich are shown once.",
+        "required": [
+          "signed_in",
+          "recovery_codes"
+        ],
+        "properties": {
+          "recovery_codes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ten codes, `XXXXX-XXXXX`."
+          },
+          "signed_in": {
+            "$ref": "#/components/schemas/SignedIn"
+          }
+        }
+      },
+      "InviteInfo": {
+        "type": "object",
+        "required": [
+          "role",
+          "expires_at",
+          "methods"
+        ],
+        "properties": {
+          "claimed": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ClaimedView",
+                "description": "Set once a username has been chosen."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "type": "string",
+            "description": "RFC 3339."
+          },
+          "methods": {
+            "$ref": "#/components/schemas/AuthMethods",
+            "description": "The sign-in methods that are turned on."
+          },
+          "role": {
+            "type": "string",
+            "description": "`operator` or `viewer`."
+          }
+        }
+      },
+      "InvitePassword": {
+        "type": "object",
+        "required": [
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          }
+        }
+      },
+      "InviteRole": {
+        "type": "string",
+        "description": "A role an invite can carry (never owner).",
+        "enum": [
+          "operator",
+          "viewer"
+        ]
+      },
+      "InviteView": {
+        "type": "object",
+        "required": [
+          "id",
+          "role",
+          "status",
+          "created_at",
+          "expires_at"
+        ],
+        "properties": {
+          "claimed_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Username of the person who claimed it, if any."
+          },
+          "created_at": {
+            "type": "string",
+            "description": "RFC 3339."
+          },
+          "created_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Username of the owner who made it, if that account still exists."
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "type": "string",
+            "description": "RFC 3339."
+          },
+          "id": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "`pending`, `claimed` or `expired`."
+          }
+        }
+      },
+      "Me": {
+        "type": "object",
+        "description": "The signed-in user's account. Secrets never appear here.",
+        "required": [
+          "id",
+          "username",
+          "display_name",
+          "role",
+          "has_password",
+          "totp_enabled",
+          "passkeys",
+          "recovery_codes_left"
+        ],
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_password": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "passkeys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PasskeyView"
+            }
+          },
+          "recovery_codes_left": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "role": {
+            "type": "string",
+            "description": "`owner`, `operator` or `viewer`."
+          },
+          "totp_enabled": {
+            "type": "boolean"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "OwnerBody": {
+        "type": "object",
+        "required": [
+          "username",
+          "display_name"
+        ],
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "OwnerInfo": {
+        "type": "object",
+        "required": [
+          "username",
+          "display_name"
+        ],
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "PasskeyChallenge": {
+        "type": "object",
+        "description": "A started passkey registration: hand `options` to the browser.",
+        "required": [
+          "challenge_id",
+          "options"
+        ],
+        "properties": {
+          "challenge_id": {
+            "type": "string"
+          },
+          "options": {
+            "type": "object",
+            "description": "WebAuthn `PublicKeyCredentialCreationOptions`, as the browser expects them."
+          }
+        }
+      },
+      "PasskeyFinishBody": {
+        "type": "object",
+        "required": [
+          "challenge_id",
+          "credential"
+        ],
+        "properties": {
+          "challenge_id": {
+            "type": "string"
+          },
+          "credential": {
+            "type": "object",
+            "description": "The browser's `PublicKeyCredential` from `navigator.credentials.create`."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A label for the device; blank becomes \"Passkey\"."
+          }
+        }
+      },
+      "PasskeyList": {
+        "type": "object",
+        "required": [
+          "passkeys"
+        ],
+        "properties": {
+          "passkeys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PasskeyView"
+            }
+          }
+        }
+      },
+      "PasskeyRename": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "PasskeySigninBody": {
+        "type": "object",
+        "required": [
+          "challenge_id",
+          "credential"
+        ],
+        "properties": {
+          "challenge_id": {
+            "type": "string"
+          },
+          "credential": {
+            "type": "object",
+            "description": "The browser's `PublicKeyCredential` from `navigator.credentials.get`."
+          }
+        }
+      },
+      "PasskeySigninChallenge": {
+        "type": "object",
+        "description": "A started passkey sign-in: hand `options` to the browser.",
+        "required": [
+          "challenge_id",
+          "options"
+        ],
+        "properties": {
+          "challenge_id": {
+            "type": "string"
+          },
+          "options": {
+            "type": "object",
+            "description": "WebAuthn `PublicKeyCredentialRequestOptions`, as the browser expects them."
+          }
+        }
+      },
+      "PasskeyStartBody": {
+        "type": "object",
+        "properties": {
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Honoured only by test builds. Production builds ignore it and always\nstart a discoverable sign-in, so this endpoint reveals nothing about\nwhich accounts or passkeys exist."
+          }
+        }
+      },
+      "PasskeyView": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "description": "RFC 3339."
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "PasswordBody": {
+        "type": "object",
+        "required": [
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          }
+        }
+      },
+      "PasswordChange": {
+        "type": "object",
+        "required": [
+          "new_password"
+        ],
+        "properties": {
+          "current_password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Required when the account already has a password."
+          },
+          "new_password": {
+            "type": "string"
+          }
+        }
+      },
+      "PasswordSigninBody": {
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "PasswordStep": {
+        "type": "object",
+        "description": "The first step of a password sign-in passed: pick a second factor.",
+        "required": [
+          "ticket",
+          "methods"
+        ],
+        "properties": {
+          "methods": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What the user can finish with, in order: `totp`, `passkey`, `recovery`."
+          },
+          "ticket": {
+            "type": "string",
+            "description": "Single-use bearer ticket for the second step; valid for five minutes."
+          }
+        }
+      },
+      "RecoveryCodes": {
+        "type": "object",
+        "description": "A fresh set of recovery codes. Shown once.",
+        "required": [
+          "codes"
+        ],
+        "properties": {
+          "codes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ten codes, `XXXXX-XXXXX`."
+          }
+        }
+      },
+      "RecoverySigninBody": {
+        "type": "object",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "A recovery code, `XXXXX-XXXXX` or without the dash."
+          },
+          "ticket": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "From the password step. Without it, `username` names the account."
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "RoleName": {
+        "type": "string",
+        "description": "A role an owner can give.",
+        "enum": [
+          "owner",
+          "operator",
+          "viewer"
+        ]
+      },
+      "SessionInfo": {
+        "type": "object",
+        "required": [
+          "user",
+          "csrf_token",
+          "passkey_count",
+          "recovery_codes_left",
+          "totp_enabled",
+          "has_password"
+        ],
+        "properties": {
+          "csrf_token": {
+            "type": "string"
+          },
+          "has_password": {
+            "type": "boolean"
+          },
+          "passkey_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "recovery_codes_left": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "sudo_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339 end of the sudo window, if one is active."
+          },
+          "totp_enabled": {
+            "type": "boolean"
+          },
+          "user": {
+            "$ref": "#/components/schemas/UserSummary"
+          }
+        }
+      },
+      "SessionView": {
+        "type": "object",
+        "required": [
+          "id",
+          "created_at",
+          "last_seen_at",
+          "current"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "description": "RFC 3339."
+          },
+          "current": {
+            "type": "boolean",
+            "description": "`true` for the session making this request."
+          },
+          "id": {
+            "type": "string"
+          },
+          "ip": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_seen_at": {
+            "type": "string",
+            "description": "RFC 3339."
+          },
+          "user_agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "SetupStateResponse": {
+        "type": "object",
+        "required": [
+          "passkeys",
+          "recovery_generated",
+          "recovery_acknowledged",
+          "kit_downloaded",
+          "password_set",
+          "totp_enabled",
+          "client_ip",
+          "client_ip_is_proxy",
+          "can_finish"
+        ],
+        "properties": {
+          "allowlist_decision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`allow_current`, `ranges` or `skipped`."
+          },
+          "can_finish": {
+            "type": "boolean"
+          },
+          "client_ip": {
+            "type": "string",
+            "description": "The address this request came from, as the server sees it."
+          },
+          "client_ip_is_proxy": {
+            "type": "boolean",
+            "description": "True when `client_ip` is loopback or a trusted proxy: the proxy is not\npassing the visitor's address on, so \"allow my address\" would allow everyone."
+          },
+          "kit_downloaded": {
+            "type": "boolean"
+          },
+          "owner": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OwnerInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "passkeys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PasskeyView"
+            }
+          },
+          "password_set": {
+            "type": "boolean"
+          },
+          "recovery_acknowledged": {
+            "type": "boolean"
+          },
+          "recovery_generated": {
+            "type": "boolean"
+          },
+          "totp_enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "SignedIn": {
+        "type": "object",
+        "description": "What a sign-in answers with.",
+        "required": [
+          "user",
+          "csrf_token",
+          "recovery_codes_left"
+        ],
+        "properties": {
+          "csrf_token": {
+            "type": "string"
+          },
+          "recovery_codes_left": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "user": {
+            "$ref": "#/components/schemas/UserSummary"
+          }
+        }
+      },
+      "SudoFinish": {
+        "type": "object",
+        "description": "Either `challenge_id` with `credential`, or `password` with `code`.",
+        "properties": {
+          "challenge_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An authenticator-app code."
+          },
+          "credential": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The browser's `PublicKeyCredential` from `navigator.credentials.get`."
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "SudoGranted": {
+        "type": "object",
+        "required": [
+          "csrf_token",
+          "sudo_until"
+        ],
+        "properties": {
+          "csrf_token": {
+            "type": "string",
+            "description": "The CSRF token of the new session; the old one no longer works."
+          },
+          "sudo_until": {
+            "type": "string",
+            "description": "RFC 3339 end of the sudo window."
+          }
+        }
+      },
+      "SudoStart": {
+        "type": "object",
+        "description": "How the user can confirm it is them.",
+        "required": [
+          "method"
+        ],
+        "properties": {
+          "challenge_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Present for `passkey`."
+          },
+          "method": {
+            "type": "string",
+            "description": "`passkey` (answer `options`) or `password_totp` (send both fields to finish)."
+          },
+          "options": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "WebAuthn `PublicKeyCredentialRequestOptions`, present for `passkey`."
+          }
+        }
+      },
+      "TotpConfirmBody": {
+        "type": "object",
+        "required": [
+          "enrolment_id",
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "enrolment_id": {
+            "type": "string"
+          }
+        }
+      },
+      "TotpEnrolment": {
+        "type": "object",
+        "description": "A started authenticator-app enrolment. The secret is shown once.",
+        "required": [
+          "enrolment_id",
+          "secret",
+          "otpauth_uri",
+          "qr_svg"
+        ],
+        "properties": {
+          "enrolment_id": {
+            "type": "string"
+          },
+          "otpauth_uri": {
+            "type": "string"
+          },
+          "qr_svg": {
+            "type": "string",
+            "description": "The URI as a QR code: one `<svg>` with no script or style."
+          },
+          "secret": {
+            "type": "string",
+            "description": "Base32 seed for manual entry."
+          }
+        }
+      },
+      "TotpSigninBody": {
+        "type": "object",
+        "required": [
+          "ticket",
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "ticket": {
+            "type": "string"
+          }
+        }
+      },
+      "UserPatch": {
+        "type": "object",
+        "description": "What to change on a user. At least one field is required.",
+        "properties": {
+          "disabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RoleName"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "UserSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "username",
+          "display_name",
+          "role"
+        ],
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "description": "`owner`, `operator` or `viewer`."
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "UserView": {
+        "type": "object",
+        "required": [
+          "id",
+          "username",
+          "display_name",
+          "role",
+          "status",
+          "passkey_count",
+          "totp_enabled",
+          "has_password",
+          "live_sessions",
+          "created_at",
+          "you"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "description": "RFC 3339."
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_password": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_active_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339; null if the user never signed in."
+          },
+          "live_sessions": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "passkey_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "role": {
+            "type": "string",
+            "description": "`owner`, `operator` or `viewer`."
+          },
+          "status": {
+            "type": "string",
+            "description": "`pending` (invite not finished; wins over disabled), `disabled` or `active`."
+          },
+          "totp_enabled": {
+            "type": "boolean"
+          },
+          "username": {
+            "type": "string"
+          },
+          "you": {
+            "type": "boolean",
+            "description": "`true` for the signed-in caller."
+          }
+        }
+      },
+      "VerifyView": {
+        "type": "object",
+        "required": [
+          "ok",
+          "checked",
+          "retention_days"
+        ],
+        "properties": {
+          "anchor_seq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The `seq` the check started from after pruning; null if never pruned."
+          },
+          "checked": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rows examined.",
+            "minimum": 0
+          },
+          "first_bad_seq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "retention_days": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      }
+    }
+  }
+}

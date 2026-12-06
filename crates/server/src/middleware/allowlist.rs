@@ -14,12 +14,11 @@ use axum::http::{HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
-use super::ClientIp;
+use super::{ClientIp, exempt};
 use crate::extract::ReqMeta;
-use crate::{ApiError, AppState, audit_ctx};
+use crate::{ApiError, AppState, audit_ctx, signals};
 
-/// Paths that skip the allowlist: inbound webhooks come from third parties.
-pub const EXEMPT_PREFIXES: &[&str] = &["/hooks/"];
+pub use super::exempt::core::EXEMPT_PREFIXES;
 
 /// What a blocked browser sees. No inline script or style, so the CSP holds.
 pub const BLOCKED_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>AIO Ops</title></head><body><h1>Access from this network isn't allowed.</h1></body></html>";
@@ -39,8 +38,7 @@ fn blocked_response(path: &str) -> Response {
 /// Refuses requests from unlisted addresses when the scope is the whole panel.
 /// Must run after [`super::client_ip`].
 pub async fn allowlist_gate(State(state): State<AppState>, req: Request, next: Next) -> Response {
-    let path = req.uri().path();
-    if EXEMPT_PREFIXES.iter().any(|p| path.starts_with(p)) {
+    if exempt::allowlist_exempt(&req) {
         return next.run(req).await;
     }
     let Some(ClientIp(ip)) = req.extensions().get::<ClientIp>().copied() else {
@@ -58,6 +56,7 @@ pub async fn allowlist_gate(State(state): State<AppState>, req: Request, next: N
     if allowed {
         return next.run(req).await;
     }
+    signals::access_blocked(&state, ip);
     let meta = ReqMeta {
         ip,
         user_agent: req
@@ -143,5 +142,79 @@ mod tests {
                 assert!(permits(&snap(scope, &[]), other, sensitive), "empty list");
             }
         }
+    }
+
+    /// Every refusal reaches the observe lane's `on_access_blocked` hook,
+    /// including ones the audit throttle swallows; an allowed request does not.
+    #[tokio::test]
+    async fn refusals_call_on_access_blocked() {
+        use std::net::SocketAddr;
+        use std::sync::Arc;
+
+        use aio_ops_audit::LocalKey;
+        use aio_ops_auth::allowlist::{add, parse_entry};
+        use aio_ops_core::{Config, SystemClock};
+        use axum::Router;
+        use axum::body::Body;
+        use axum::extract::connect_info::MockConnectInfo;
+        use axum::http::{Request, StatusCode};
+        use axum::middleware::from_fn_with_state;
+        use axum::routing::get;
+        use tower::ServiceExt;
+
+        use crate::AppState;
+        use crate::middleware::{allowlist_gate, client_ip};
+        use crate::signals::test_hook;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            public_url: "https://ops.example.com".parse().unwrap(),
+            data_dir: dir.path().to_owned(),
+            agent_socket: dir.path().join("agent.sock"),
+            ..Config::default()
+        };
+        let db = aio_ops_db::open(&dir.path().join("t.db")).await.unwrap();
+        let key = Arc::new(LocalKey::load_or_create(&dir.path().join("local.key")).unwrap());
+        let state = AppState::new(config, db, key, Arc::new(SystemClock)).unwrap();
+        {
+            let mut c = state.db.acquire().await.unwrap();
+            add(
+                &mut c,
+                parse_entry("203.0.113.0/24").unwrap(),
+                None,
+                "cli",
+                1,
+            )
+            .await
+            .unwrap();
+        }
+        let app = |peer: &str| {
+            Router::new()
+                .route("/api/health", get(|| async { "ok" }))
+                .layer(from_fn_with_state(state.clone(), allowlist_gate))
+                .layer(from_fn_with_state(state.clone(), client_ip))
+                .with_state(state.clone())
+                .layer(MockConnectInfo(SocketAddr::new(
+                    peer.parse().unwrap(),
+                    40000,
+                )))
+        };
+        let send = |peer: &'static str| {
+            let app = app(peer);
+            async move {
+                app.oneshot(Request::get("/api/health").body(Body::empty()).unwrap())
+                    .await
+                    .unwrap()
+                    .status()
+            }
+        };
+
+        let blocked: IpAddr = "198.51.100.77".parse().unwrap();
+        let allowed: IpAddr = "203.0.113.77".parse().unwrap();
+        assert_eq!(send("198.51.100.77").await, StatusCode::FORBIDDEN);
+        assert_eq!(send("198.51.100.77").await, StatusCode::FORBIDDEN);
+        assert_eq!(send("203.0.113.77").await, StatusCode::OK);
+        assert_eq!(test_hook::blocked_count(blocked), 2, "one call per refusal");
+        assert_eq!(test_hook::blocked_count(allowed), 0);
     }
 }

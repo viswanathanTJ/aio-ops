@@ -198,7 +198,7 @@ async fn disable_revokes_sessions_and_enable_restores_signin_eligibility() {
     let got = users::by_id(&mut c, &t.id).await.unwrap().unwrap();
     assert_eq!(got.disabled_at, Some(NOW + 1));
     assert!(
-        sessions::lookup(&mut c, &token, NOW + 3)
+        sessions::lookup(&mut c, &token, NOW + 3, true)
             .await
             .unwrap()
             .is_none()
@@ -223,7 +223,7 @@ async fn disable_revokes_sessions_and_enable_restores_signin_eligibility() {
     );
     // The revoked session stays dead; signing in again makes a new one.
     assert!(
-        sessions::lookup(&mut c, &token, NOW + 6)
+        sessions::lookup(&mut c, &token, NOW + 6, true)
             .await
             .unwrap()
             .is_none()

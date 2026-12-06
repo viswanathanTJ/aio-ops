@@ -73,7 +73,7 @@ pub(crate) async fn sign_in_in(
     if let Some(token) = jar
         .get(cookies::SESSION_COOKIE)
         .map(|c| c.value().to_owned())
-        && let Some(old) = sessions::lookup(db, &token, now).await?
+        && let Some(old) = sessions::lookup(db, &token, now, true).await?
     {
         sessions::revoke(db, &old.id, now).await?;
     }
@@ -250,7 +250,7 @@ mod tests {
     async fn lookup(state: &AppState, token: &str) -> Option<sessions::Session> {
         let now = now_unix(&*state.clock);
         let mut c = state.db.acquire().await.unwrap();
-        sessions::lookup(&mut c, token, now).await.unwrap()
+        sessions::lookup(&mut c, token, now, true).await.unwrap()
     }
 
     fn jar_with(token: &str) -> CookieJar {
@@ -308,7 +308,7 @@ mod tests {
         let (alice, old) = user_with_session(&f.state, "alice").await;
         let now = now_unix(&*f.state.clock);
         let mut c = f.state.db.acquire().await.unwrap();
-        let old_id = sessions::lookup(&mut c, &old, now)
+        let old_id = sessions::lookup(&mut c, &old, now, true)
             .await
             .unwrap()
             .unwrap()

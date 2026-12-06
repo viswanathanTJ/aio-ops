@@ -1,7 +1,10 @@
+// Frozen: owned by the orchestrator (contracts §h). Lanes: do not edit.
+//! The OpenAPI document: the M0 routes plus one document per lane (contracts §d.2).
+
 use utoipa::OpenApi;
 
 use crate::error::ErrorBody;
-use crate::routes::{HealthResponse, HostInfoResponse};
+use crate::routes::{HealthResponse, HostInfoResponse, backup, deploy, observe, vault};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -134,9 +137,60 @@ use crate::routes::{HealthResponse, HostInfoResponse};
 )]
 struct ApiDoc;
 
+/// The M0 document with every lane's document merged in.
+fn merged() -> utoipa::openapi::OpenApi {
+    let mut doc = ApiDoc::openapi();
+    doc.merge(observe::ObserveApi::openapi());
+    doc.merge(deploy::DeployApi::openapi());
+    doc.merge(vault::VaultApi::openapi());
+    doc.merge(backup::BackupApi::openapi());
+    doc
+}
+
 /// The OpenAPI document as pretty-printed JSON.
 pub fn openapi_json() -> String {
-    ApiDoc::openapi()
+    merged()
         .to_pretty_json()
         .expect("OpenAPI document serializes")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use utoipa::OpenApi;
+
+    use crate::routes::{
+        backup::BackupApi, deploy::DeployApi, observe::ObserveApi, vault::VaultApi,
+    };
+
+    use super::ApiDoc;
+
+    /// No path appears in more than one of the core and lane documents, so a
+    /// merge can never silently replace another lane's operation.
+    #[test]
+    fn lane_docs_never_collide() {
+        let docs = [
+            ("core", ApiDoc::openapi()),
+            ("observe", ObserveApi::openapi()),
+            ("deploy", DeployApi::openapi()),
+            ("vault", VaultApi::openapi()),
+            ("backup", BackupApi::openapi()),
+        ];
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut total = 0;
+        for (name, doc) in &docs {
+            for path in doc.paths.paths.keys() {
+                total += 1;
+                assert!(
+                    seen.insert(path.clone()),
+                    "{path} is declared again by {name}"
+                );
+            }
+        }
+        let merged = super::merged();
+        let merged_keys: BTreeSet<String> = merged.paths.paths.keys().cloned().collect();
+        assert_eq!(merged_keys, seen);
+        assert_eq!(merged_keys.len(), total);
+    }
 }

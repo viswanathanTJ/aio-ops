@@ -5,6 +5,7 @@ use std::net::IpAddr;
 use aio_ops_auth::invites::{self, Invite, Lookup};
 use aio_ops_auth::sessions::{self, Session, StepUp};
 use aio_ops_auth::{Role, User, allowlist, enrol, setup, token::now_unix, users};
+use aio_ops_secrets::VaultState;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, FromRequestParts, Request};
 use axum::http::StatusCode;
@@ -59,10 +60,16 @@ impl std::fmt::Debug for AuthSession {
     }
 }
 
-/// The live session for the request's cookie, if any.
+/// The request header that marks a background poll: such a request reads the
+/// session without keeping it alive (M1 §11.5).
+pub const BACKGROUND_HEADER: &str = "x-aio-background";
+
+/// The live session for the request's cookie, if any. `touch` updates its
+/// `last_seen_at` (see [`sessions::lookup`]).
 pub(crate) async fn live_session(
     state: &AppState,
     jar: &CookieJar,
+    touch: bool,
 ) -> Result<Option<(String, Session)>, ApiError> {
     let Some(token) = jar.get(SESSION_COOKIE).map(|c| c.value().to_owned()) else {
         return Ok(None);
@@ -72,7 +79,7 @@ pub(crate) async fn live_session(
         tracing::error!(error = %e, "cannot get a database connection");
         ApiError::internal()
     })?;
-    let session = sessions::lookup(&mut c, &token, now).await?;
+    let session = sessions::lookup(&mut c, &token, now, touch).await?;
     Ok(session.map(|s| (token, s)))
 }
 
@@ -81,7 +88,11 @@ impl FromRequestParts<AppState> for AuthSession {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
         let jar = CookieJar::from_headers(&parts.headers);
-        let Some((token, session)) = live_session(state, &jar).await? else {
+        let background = parts
+            .headers
+            .get(BACKGROUND_HEADER)
+            .is_some_and(|v| v.as_bytes() == b"1");
+        let Some((token, session)) = live_session(state, &jar, !background).await? else {
             return Err(ApiError::unauthorized());
         };
         let mut c = state.db.acquire().await.map_err(|e| {
@@ -144,6 +155,49 @@ impl FromRequestParts<AppState> for RequireSudo {
             Err(ApiError::sudo_required())
         }
     }
+}
+
+/// A signed-in user cleared to change stored secrets. Until the Vault module
+/// (M3a) is set up this is exactly [`RequireSudo`]; once it is, M3a adds the
+/// secrets step-up here. Until then a set-up vault answers 503 `not_available`.
+#[derive(Debug, Clone)]
+pub struct RequireSecretsIfVault(pub AuthSession);
+
+impl FromRequestParts<AppState> for RequireSecretsIfVault {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        // Sudo first, so the IP gate, session and sudo answers come in the
+        // usual order and nobody without sudo learns the vault's state.
+        let RequireSudo(auth) = RequireSudo::from_request_parts(parts, state).await?;
+        match state.hub.secrets().state() {
+            VaultState::NotSetUp => Ok(Self(auth)),
+            _ => Err(not_available()),
+        }
+    }
+}
+
+/// A signed-in user with a secrets step-up. A stub until the Vault module
+/// (M3a): every signed-in request is 503 `not_available`.
+#[derive(Debug, Clone)]
+pub struct RequireSecrets(pub AuthSession);
+
+impl FromRequestParts<AppState> for RequireSecrets {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let _auth = AuthSession::from_request_parts(parts, state).await?;
+        Err(not_available())
+    }
+}
+
+/// The answer for a secrets action before the Vault module is installed.
+fn not_available() -> ApiError {
+    ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "not_available",
+        "Available once the Vault module is installed.",
+    )
 }
 
 /// A signed-in user with the owner role.

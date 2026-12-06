@@ -10,7 +10,7 @@ use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
-use super::ClientIp;
+use super::{ClientIp, exempt};
 use crate::{ApiError, AppState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -109,12 +109,14 @@ pub async fn rate_limit(State(state): State<AppState>, req: Request, next: Next)
         tracing::error!("rate_limit ran without the client_ip layer");
         return ApiError::internal().into_response();
     };
-    let path = req.uri().path();
-    let class = if path.starts_with("/api/auth/") || path.starts_with("/api/invite/") {
-        LimitClass::Auth
-    } else {
-        LimitClass::General
-    };
+    let class = exempt::rate_class(&req).unwrap_or_else(|| {
+        let path = req.uri().path();
+        if path.starts_with("/api/auth/") || path.starts_with("/api/invite/") {
+            LimitClass::Auth
+        } else {
+            LimitClass::General
+        }
+    });
     match state.limiter.check(ip, class) {
         Ok(()) => next.run(req).await,
         Err(wait) => ApiError::rate_limited(wait).into_response(),

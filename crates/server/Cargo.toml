@@ -22,7 +22,10 @@ aio-ops-audit = { path = "../audit" }
 aio-ops-auth = { path = "../auth" }
 aio-ops-core = { path = "../core" }
 aio-ops-db = { path = "../db" }
+aio-ops-hub = { path = "../hub" }
+aio-ops-observe-api = { path = "../observe-api" }
 aio-ops-proto = { path = "../proto" }
+aio-ops-secrets = { path = "../secrets" }
 aio-ops-web-embed = { path = "../web-embed" }
 anyhow = "1"
 webauthn-rs-proto = "0.6"
@@ -47,4 +50,5 @@ http-body-util = "0.1.5"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }
 tower = { version = "0.5.3", features = ["util"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 webauthn-authenticator-rs = { version = "0.6", features = ["softpasskey"] }

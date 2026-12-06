@@ -23,7 +23,7 @@ use crate::cookies;
 use crate::extract::{ApiJson, ReqMeta};
 use crate::routes::session::{SignedIn, sign_in, sign_in_in};
 use crate::util::{audit_in, commit, immediate, internal};
-use crate::{ApiError, AppState, ErrorBody};
+use crate::{ApiError, AppState, ErrorBody, signals};
 
 /// How long a password-step ticket stays valid.
 const TICKET_TTL_S: i64 = 300;
@@ -214,6 +214,7 @@ pub(crate) async fn signin_passkey_finish(
     {
         Ok((user, _)) => {
             let (jar, signed_in) = sign_in(&state, &user, &meta, jar, "passkey").await?;
+            signals::signed_in(&state, &user.id, &meta);
             Ok((jar, Json(signed_in)))
         }
         Err(AuthError::Mismatch) => {
@@ -361,6 +362,7 @@ pub(crate) async fn signin_totp(
     .await?;
     spend_ticket(&state, &body.ticket, now).await?;
     let (jar, signed_in) = sign_in(&state, &user, &meta, jar, "password_totp").await?;
+    signals::signed_in(&state, &user.id, &meta);
     Ok((jar, Json(signed_in)))
 }
 
@@ -452,5 +454,6 @@ pub(crate) async fn signin_recovery(
     )
     .await?;
     commit(tx).await?;
+    signals::signed_in(&state, &user.id, &meta);
     Ok((jar.add(cookies::session_cookie(&token)), Json(signed_in)))
 }
