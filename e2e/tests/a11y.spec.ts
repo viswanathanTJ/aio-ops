@@ -26,6 +26,14 @@ const isAnnouncerStyleBlock = (v: CspViolation) =>
     ? v.violatedDirective === 'style-src-attr' && v.blockedURI === 'inline' && v.sourceFile.includes('/_app/immutable/')
     : /^Applying inline style violates/.test(v.sample);
 
+type Csp = Awaited<ReturnType<typeof collectCspViolations>>;
+
+/** Asserts no CSP violation (bar the announcer's) and no inline style (bar the two exemptions). */
+function expectCleanCsp(csp: Csp, label: string) {
+  expect(csp.all().filter((v) => !isAnnouncerStyleBlock(v)), `CSP violations on ${label}`).toEqual([]);
+  expect(csp.unexpectedInlineStyles(), `inline styles on ${label} other than the route announcer`).toEqual([]);
+}
+
 /** Fails the test at the end with every serious or critical axe violation found, per page. */
 function scanner(page: Page) {
   const found: string[] = [];
@@ -146,18 +154,19 @@ for (const scheme of ['light', 'dark'] as const) {
     });
     try {
       const blocked = await outsider.newPage();
+      const blockedCsp = await collectCspViolations(blocked);
       await blocked.goto('/');
       await expect(blocked.getByRole('heading', { name: en['error.ipBlocked'] })).toBeVisible();
       const blockedAxe = scanner(blocked);
       await blockedAxe.scan('blocked page');
       blockedAxe.check();
+      expectCleanCsp(blockedCsp, 'the blocked page');
     } finally {
       await outsider.close();
     }
 
     axe.check();
-    expect(csp.all().filter((v) => !isAnnouncerStyleBlock(v)), 'CSP violations').toEqual([]);
-    expect(csp.unexpectedInlineStyles(), 'inline styles other than the route announcer').toEqual([]);
+    expectCleanCsp(csp, 'the main pages');
   });
 }
 
@@ -187,6 +196,7 @@ for (const scheme of ['light', 'dark'] as const) {
       const guestPage = await guest.newPage();
       await addAuthenticator(guestPage);
       const invite = scanner(guestPage);
+      const inviteCsp = await collectCspViolations(guestPage);
       await guestPage.goto(link);
       await expect(guestPage.getByLabel(en['invite.accept.username'])).toBeVisible();
       await invite.scan('/invite (profile)');
@@ -218,12 +228,12 @@ for (const scheme of ['light', 'dark'] as const) {
       await expect(guestPage.getByRole('heading', { name: en['invite.accept.codes.title'] })).toBeVisible();
       await invite.scan('/invite (recovery codes)');
       invite.check();
+      expectCleanCsp(inviteCsp, 'the invite page');
     } finally {
       await guest.close();
     }
     axe.check();
-    expect(csp.all().filter((v) => !isAnnouncerStyleBlock(v)), 'CSP violations').toEqual([]);
-    expect(csp.unexpectedInlineStyles(), 'inline styles other than the route announcer').toEqual([]);
+    expectCleanCsp(csp, 'the main pages');
   });
 }
 
@@ -232,6 +242,7 @@ for (const scheme of ['light', 'dark'] as const) {
     test.setTimeout(120_000);
     await page.emulateMedia({ colorScheme: scheme });
     const axe = scanner(page);
+    const csp = await collectCspViolations(page);
     await signIn(page, await ensureOwner(page, server));
 
     // The list with a row expanded.
@@ -250,5 +261,6 @@ for (const scheme of ['light', 'dark'] as const) {
     await expect(page.getByRole('alert')).toBeVisible();
     await axe.scan('/audit (chain broken)');
     axe.check();
+    expectCleanCsp(csp, 'the audit page');
   });
 }

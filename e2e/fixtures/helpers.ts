@@ -51,7 +51,16 @@ export function templateRegex(template: string, flags?: string): RegExp {
 
 /**
  * Await before navigating. Records `securitypolicyviolation` events (they survive navigations) and
- * console errors that mention the Content Security Policy.
+ * console errors that mention the Content Security Policy, and every element that gets a `style`
+ * attribute (`unexpectedInlineStyles`). Call it on every page a test visits, in every browser
+ * context: the observer lives in that page only.
+ *
+ * Exactly two things are exempt from the inline-style check:
+ * - `#svelte-announcer`: SvelteKit's route announcer carries an inline style it sets itself,
+ *   and the CSP report for it cannot be told apart from an app-made one.
+ * - `[data-cssom-style]`: an element a script positions through the CSSOM (`el.style.x = ...`),
+ *   which CSP does not govern but which still shows up as a `style` attribute. Only
+ *   UserRow.svelte's popover menu uses it.
  */
 export async function collectCspViolations(
   page: Page
