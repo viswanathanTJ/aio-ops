@@ -12,8 +12,8 @@
   }: {
     label: string;
     value?: string;
-    type?: 'text' | 'password';
-    autocomplete?: 'username' | 'current-password' | 'one-time-code' | 'off';
+    type?: 'text' | 'password' | 'email';
+    autocomplete?: 'username' | 'name' | 'email' | 'current-password' | 'new-password' | 'one-time-code' | 'off';
     inputmode?: 'numeric' | 'text';
     required?: boolean;
     focusOnMount?: boolean;

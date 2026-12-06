@@ -8,6 +8,7 @@ use aio_ops_agent::{AgentConfig, bind, serve};
 use aio_ops_proto::{AgentError, Op, OpResult, Outcome, Response, encode_frame};
 use aio_ops_server::{AgentCallError, AgentStatus, openapi_json};
 use axum::http::{StatusCode, header};
+use common::acct::{add, env, get_as, login};
 use common::{app as make_app, full_app, get, peer, state};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -70,28 +71,37 @@ async fn health_flips_to_up_when_agent_starts_later() {
 
 #[tokio::test]
 async fn host_returns_hostinfo_when_agent_up() {
-    let dir = tempfile::tempdir().unwrap();
-    let _agent = start_agent(dir.path());
-    let app = make_app(state(dir.path(), HTTP).await, peer(PEER_IP));
-    let (status, _, body) = get(&app, "/api/host").await;
+    let e = env().await;
+    let _agent = start_agent(e._dir.path());
+    let who = login(&e, &add(&e, "alice", false, false, true, false).await).await;
+    let (status, _, body) = get_as(&e.app, "/api/host", &who).await;
     assert_eq!(status, StatusCode::OK);
     for k in ["hostname", "os", "kernel", "arch"] {
         assert!(body[k].is_string(), "{k} missing in {body}");
     }
     assert!(body["uptime_s"].is_u64());
     // The same long-lived connection serves a second call and marks it up.
-    assert_eq!(get(&app, "/api/host").await.0, StatusCode::OK);
-    assert_eq!(get(&app, "/api/health").await.2["agent"], "up");
+    assert_eq!(get_as(&e.app, "/api/host", &who).await.0, StatusCode::OK);
+    assert_eq!(get(&e.app, "/api/health").await.2["agent"], "up");
 }
 
 #[tokio::test]
 async fn host_503_when_down() {
-    let dir = tempfile::tempdir().unwrap();
-    let app = make_app(state(dir.path(), HTTP).await, peer(PEER_IP));
-    let (status, _, body) = get(&app, "/api/host").await;
+    let e = env().await;
+    let who = login(&e, &add(&e, "alice", false, false, true, false).await).await;
+    let (status, _, body) = get_as(&e.app, "/api/host", &who).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["error"], "agent_unavailable");
     assert!(body["message"].is_string());
+}
+
+#[tokio::test]
+async fn host_401_without_session() {
+    let e = env().await;
+    let _agent = start_agent(e._dir.path());
+    let (status, _, body) = get(&e.app, "/api/host").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"], "unauthorized");
 }
 
 #[tokio::test]

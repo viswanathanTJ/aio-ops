@@ -2,10 +2,16 @@ import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
 import { en } from '../../web/src/lib/i18n/en.ts';
 import type { CspViolation } from '../fixtures/helpers.ts';
-import { collectCspViolations, expect, expectNoThirdPartyRequests, test } from '../fixtures/server.ts';
+import { ensureOwner, signIn } from '../fixtures/owner.ts';
+import { collectCspViolations, expect, expectNoThirdPartyRequests, test, type Server } from '../fixtures/server.ts';
 
 // Tests must not depend on state left by earlier tests in the file: after a failure Playwright
-// restarts the worker and the next test gets a fresh server. Each test sets up what it needs.
+// restarts the worker and the next test gets a fresh server. Each test sets up what it needs:
+// `ensureOwner` runs the setup wizard on a fresh server (and is a no-op after that), `signIn` signs in.
+
+async function signedIn(page: Page, server: Server) {
+  await signIn(page, await ensureOwner(page, server));
+}
 
 const AGENT_DOWN = en['dashboard.agentDown'];
 const nav = (page: Page) => page.getByRole('navigation', { name: en['nav.label'] });
@@ -20,7 +26,8 @@ async function openDashboard(page: Page, state: 'agent-down' | 'agent-up') {
   }).toPass({ timeout: 12_000, intervals: [500] });
 }
 
-test('dashboard shows agent down banner, then host after agent starts', async ({ page, agent }) => {
+test('dashboard shows agent down banner, then host after agent starts', async ({ page, agent, server }) => {
+  await signedIn(page, server);
   await agent.stop();
   await page.goto('/');
   // Exact title: the stub UI used when the web build is missing is "AIO Ops (UI not built)".
@@ -33,13 +40,15 @@ test('dashboard shows agent down banner, then host after agent starts', async ({
   await expect(page.getByText(AGENT_DOWN)).toHaveCount(0);
 });
 
-test('deep link reload serves the app', async ({ page }) => {
+test('deep link reload serves the app', async ({ page, server }) => {
+  await signedIn(page, server);
   const res = await page.goto('/some/deep/link');
   expect(res?.status()).toBe(200);
   await expect(nav(page)).toBeVisible();
 });
 
-test('no third-party requests and no CSP violations', async ({ page, agent }) => {
+test('no third-party requests and no CSP violations', async ({ page, agent, server }) => {
+  await signedIn(page, server);
   await agent.stop();
   expectNoThirdPartyRequests(page);
   const csp = await collectCspViolations(page);
@@ -83,7 +92,8 @@ test('no third-party requests and no CSP violations', async ({ page, agent }) =>
 
 for (const scheme of ['light', 'dark'] as const) {
   for (const state of ['agent-down', 'agent-up'] as const) {
-    test(`accessibility (${scheme}, ${state})`, async ({ page, agent }) => {
+    test(`accessibility (${scheme}, ${state})`, async ({ page, agent, server }) => {
+      await signedIn(page, server);
       if (state === 'agent-up') await agent.start();
       else await agent.stop();
       await page.emulateMedia({ colorScheme: scheme });

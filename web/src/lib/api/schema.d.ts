@@ -1711,6 +1711,15 @@ export interface operations {
                     "application/json": components["schemas"]["HostInfoResponse"];
                 };
             };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description The agent is not available */
             503: {
                 headers: {
