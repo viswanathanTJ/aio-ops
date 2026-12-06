@@ -6,7 +6,7 @@ use aio_ops_core::Clock;
 use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::SqlitePool;
+use sqlx::{Row, SqlitePool, sqlite::SqliteRow};
 use time::{OffsetDateTime, UtcOffset, macros::format_description};
 
 use crate::{canonical::canonical_json, key::LocalKey};
@@ -79,8 +79,6 @@ pub enum AuditError {
     Db(#[from] sqlx::Error),
     #[error("could not format timestamp: {0}")]
     Time(#[from] time::error::Format),
-    #[error("stored audit row is malformed: {0}")]
-    Malformed(String),
 }
 
 /// Appends to and verifies the audit log.
@@ -193,46 +191,93 @@ impl Audit {
     }
 
     /// Recomputes the whole chain in `seq` order, stopping at the first bad row.
+    ///
+    /// A row that cannot even be decoded (NULL or wrongly typed column, bad
+    /// JSON in `summary`) is a tampered row like any other: the report has
+    /// `ok: false` and `first_bad_seq` set. `Err` is for database failures.
     pub async fn verify(&self) -> Result<VerifyReport, AuditError> {
-        let mut rows = sqlx::query!(
-            r#"SELECT seq AS "seq!: i64", ts, actor_kind, actor_id, ip, user_agent, action,
-                      target, summary, result, prev_hash, hash
-               FROM audit_log ORDER BY seq"#
+        let mut rows = sqlx::query(
+            "SELECT seq, ts, actor_kind, actor_id, ip, user_agent, action, \
+                    target, summary, result, prev_hash, hash \
+             FROM audit_log ORDER BY seq",
         )
         .fetch(&self.pool);
         let mut expected_prev = ZERO_HASH.to_vec();
         let mut checked = 0u64;
-        while let Some(r) = rows.try_next().await? {
+        while let Some(row) = rows.try_next().await? {
             checked += 1;
-            let summary: Value = serde_json::from_str(&r.summary)
-                .map_err(|e| AuditError::Malformed(format!("seq {}: summary: {e}", r.seq)))?;
-            let fields = RowFields {
-                seq: r.seq,
-                ts: &r.ts,
-                actor_kind: &r.actor_kind,
-                actor_id: r.actor_id.as_deref(),
-                ip: r.ip.as_deref(),
-                user_agent: r.user_agent.as_deref(),
-                action: &r.action,
-                target: r.target.as_deref(),
-                summary,
-                result: &r.result,
-                prev_hash: &r.prev_hash,
+            let seq: i64 = row.try_get("seq")?;
+            let good = match StoredRow::decode(&row) {
+                Some(r) => {
+                    let fields = RowFields {
+                        seq,
+                        ts: &r.ts,
+                        actor_kind: &r.actor_kind,
+                        actor_id: r.actor_id.as_deref(),
+                        ip: r.ip.as_deref(),
+                        user_agent: r.user_agent.as_deref(),
+                        action: &r.action,
+                        target: r.target.as_deref(),
+                        summary: r.summary,
+                        result: &r.result,
+                        prev_hash: &r.prev_hash,
+                    };
+                    let ok = r.prev_hash == expected_prev
+                        && r.hash.len() == 32
+                        && fields.hash(&self.key).as_slice() == r.hash;
+                    if ok {
+                        expected_prev = r.hash;
+                    }
+                    ok
+                }
+                None => false,
             };
-            let good = r.prev_hash == expected_prev && fields.hash(&self.key).as_slice() == r.hash;
             if !good {
                 return Ok(VerifyReport {
                     ok: false,
                     checked,
-                    first_bad_seq: Some(r.seq),
+                    first_bad_seq: Some(seq),
                 });
             }
-            expected_prev = r.hash;
         }
         Ok(VerifyReport {
             ok: true,
             checked,
             first_bad_seq: None,
+        })
+    }
+}
+
+/// An `audit_log` row as read back; `decode` fails on anything off-schema.
+struct StoredRow {
+    ts: String,
+    actor_kind: String,
+    actor_id: Option<String>,
+    ip: Option<String>,
+    user_agent: Option<String>,
+    action: String,
+    target: Option<String>,
+    summary: Value,
+    result: String,
+    prev_hash: Vec<u8>,
+    hash: Vec<u8>,
+}
+
+impl StoredRow {
+    fn decode(row: &SqliteRow) -> Option<Self> {
+        let summary: String = row.try_get("summary").ok()?;
+        Some(Self {
+            ts: row.try_get("ts").ok()?,
+            actor_kind: row.try_get("actor_kind").ok()?,
+            actor_id: row.try_get("actor_id").ok()?,
+            ip: row.try_get("ip").ok()?,
+            user_agent: row.try_get("user_agent").ok()?,
+            action: row.try_get("action").ok()?,
+            target: row.try_get("target").ok()?,
+            summary: serde_json::from_str(&summary).ok()?,
+            result: row.try_get("result").ok()?,
+            prev_hash: row.try_get("prev_hash").ok()?,
+            hash: row.try_get("hash").ok()?,
         })
     }
 }

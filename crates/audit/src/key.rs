@@ -17,7 +17,11 @@ const KEY_LEN: usize = 32;
 pub enum KeyError {
     #[error("key file {path} has mode {mode:o}; group/other access is not allowed")]
     Permissions { path: PathBuf, mode: u32 },
-    #[error("key file {path} has {len} bytes, expected 32")]
+    #[error(
+        "key file {path} has {len} bytes, expected 32 (an interrupted first start can leave \
+         a short file). If the audit log is still empty, delete {path} and start again; \
+         otherwise restore the original key from a backup"
+    )]
     Length { path: PathBuf, len: u64 },
     #[error("key file {path}: {source}")]
     Io {
@@ -41,29 +45,56 @@ impl std::fmt::Debug for LocalKey {
 impl LocalKey {
     /// Loads the key at `path`, creating it (mode 0600) when absent.
     ///
-    /// An existing file is refused if group/other bits are set or its length
-    /// is not 32 bytes.
+    /// A new key is written to a temp file in the same directory, fsynced and
+    /// linked into place, so `path` never exists half-written; a racing
+    /// creator's key is never overwritten. An existing file is refused if
+    /// group/other bits are set or its length is not 32 bytes.
     pub fn load_or_create(path: &Path) -> Result<Self, KeyError> {
+        match Self::load(path) {
+            Err(KeyError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {}
+            other => return other,
+        }
+        let mut bytes = Box::new([0u8; KEY_LEN]);
+        getrandom::fill(bytes.as_mut_slice()).map_err(|e| KeyError::Random(e.to_string()))?;
+        match Self::create_atomically(path, bytes.as_slice()) {
+            Ok(()) => Ok(Self(SecretBox::new(bytes))),
+            // Someone else created it between our check and the link.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Self::load(path),
+            Err(source) => Err(KeyError::Io {
+                path: path.to_path_buf(),
+                source,
+            }),
+        }
+    }
+
+    fn create_atomically(path: &Path, key: &[u8]) -> io::Result<()> {
+        let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
+        let dir = dir.unwrap_or(Path::new("."));
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        let result = (|| {
+            let mut f = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&tmp)?;
+            f.write_all(key)?;
+            f.sync_all()?;
+            // `link` fails with AlreadyExists instead of replacing `path`.
+            std::fs::hard_link(&tmp, path)
+        })();
+        let _ = std::fs::remove_file(&tmp);
+        result?;
+        // Persist the directory entry too.
+        std::fs::File::open(dir)?.sync_all()
+    }
+
+    fn load(path: &Path) -> Result<Self, KeyError> {
         let io_err = |source| KeyError::Io {
             path: path.to_path_buf(),
             source,
         };
-        let mut bytes = Box::new([0u8; KEY_LEN]);
-        getrandom::fill(bytes.as_mut_slice()).map_err(|e| KeyError::Random(e.to_string()))?;
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
-        {
-            Ok(mut f) => {
-                f.write_all(bytes.as_slice()).map_err(io_err)?;
-                f.sync_all().map_err(io_err)?;
-                return Ok(Self(SecretBox::new(bytes)));
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(io_err(e)),
-        }
         let mut f = OpenOptions::new().read(true).open(path).map_err(io_err)?;
         let meta = f.metadata().map_err(io_err)?;
         let mode = meta.mode() & 0o7777;
@@ -79,6 +110,7 @@ impl LocalKey {
                 len: meta.len(),
             });
         }
+        let mut bytes = Box::new([0u8; KEY_LEN]);
         f.read_exact(bytes.as_mut_slice()).map_err(io_err)?;
         Ok(Self(SecretBox::new(bytes)))
     }
@@ -131,6 +163,26 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         let err = LocalKey::load_or_create(&path).unwrap_err();
         assert!(matches!(err, KeyError::Length { len: 5, .. }));
+        let msg = err.to_string();
+        assert!(msg.contains(path.to_str().unwrap()), "{msg}");
+        assert!(msg.contains("5 bytes") && msg.contains("delete"), "{msg}");
+    }
+
+    #[test]
+    fn creation_leaves_no_temp_file_and_never_clobbers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("local.key");
+        let a = LocalKey::load_or_create(&path).unwrap();
+        let names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["local.key"]);
+        // A second creation attempt (lost race) keeps the first key.
+        let err = LocalKey::create_atomically(&path, &[9u8; 32]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        let b = LocalKey::load_or_create(&path).unwrap();
+        assert_eq!(a.hmac(&[b"x"]), b.hmac(&[b"x"]));
     }
 
     #[test]

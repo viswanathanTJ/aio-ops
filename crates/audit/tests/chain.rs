@@ -216,3 +216,87 @@ async fn concurrent_appends_keep_chain() {
         }
     );
 }
+
+async fn assert_bad_at(audit: &Audit, seq: i64) {
+    assert_eq!(
+        audit.verify().await.unwrap(),
+        VerifyReport {
+            ok: false,
+            checked: seq as u64,
+            first_bad_seq: Some(seq)
+        }
+    );
+}
+
+#[tokio::test]
+async fn malformed_summary_json_is_a_bad_row_not_an_error() {
+    let (_d, pool, audit) = setup().await;
+    append3(&audit).await;
+    let mut c = pool.acquire().await.unwrap();
+    sqlx::query("DROP TRIGGER audit_no_update")
+        .execute(&mut *c)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE audit_log SET summary = '{not json' WHERE seq = 2")
+        .execute(&mut *c)
+        .await
+        .unwrap();
+    restore_update_trigger(&mut c).await;
+    drop(c);
+    assert_bad_at(&audit, 2).await;
+}
+
+#[tokio::test]
+async fn wrong_hash_length_is_a_bad_row() {
+    let (_d, pool, audit) = setup().await;
+    append3(&audit).await;
+    let mut c = pool.acquire().await.unwrap();
+    sqlx::query("DROP TRIGGER audit_no_update")
+        .execute(&mut *c)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE audit_log SET hash = x'abcd' WHERE seq = 3")
+        .execute(&mut *c)
+        .await
+        .unwrap();
+    restore_update_trigger(&mut c).await;
+    drop(c);
+    assert_bad_at(&audit, 3).await;
+}
+
+#[tokio::test]
+async fn null_and_wrong_typed_fields_are_bad_rows() {
+    let (_d, pool, audit) = setup().await;
+    append3(&audit).await;
+    let mut c = pool.acquire().await.unwrap();
+    // Rebuild the table without NOT NULL / CHECK so corrupt rows can exist.
+    for stmt in [
+        "ALTER TABLE audit_log RENAME TO audit_log_old",
+        "CREATE TABLE audit_log (seq INTEGER PRIMARY KEY, ts, actor_kind, actor_id, ip, \
+         user_agent, action, target, summary, result, prev_hash, hash)",
+        "INSERT INTO audit_log SELECT * FROM audit_log_old",
+        "DROP TABLE audit_log_old",
+        "UPDATE audit_log SET summary = NULL WHERE seq = 2",
+        "UPDATE audit_log SET hash = 7 WHERE seq = 3",
+    ] {
+        sqlx::query(stmt).execute(&mut *c).await.unwrap();
+    }
+    drop(c);
+    assert_bad_at(&audit, 2).await;
+
+    let mut c = pool.acquire().await.unwrap();
+    sqlx::query("DELETE FROM audit_log WHERE seq = 2")
+        .execute(&mut *c)
+        .await
+        .unwrap();
+    drop(c);
+    // seq 3 now has a wrong-typed hash and a broken prev link.
+    assert_eq!(
+        audit.verify().await.unwrap(),
+        VerifyReport {
+            ok: false,
+            checked: 2,
+            first_bad_seq: Some(3)
+        }
+    );
+}
