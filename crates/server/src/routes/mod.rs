@@ -1,4 +1,5 @@
 pub(crate) mod allowlist;
+pub(crate) mod audit;
 pub(crate) mod auth;
 pub(crate) mod enrol;
 pub(crate) mod health;
@@ -86,6 +87,9 @@ pub fn api_routes(state: AppState) -> Router {
             get(users::list_invites).post(users::create_invite),
         )
         .route("/api/invites/{id}", delete(users::revoke_invite))
+        .route("/api/audit", get(audit::list_audit))
+        .route("/api/audit/verify", get(audit::verify_audit))
+        .route("/api/audit/export", get(audit::export_audit))
         .route("/api/enrol/info", get(enrol::enrol_info))
         .route("/api/enrol/passkey/start", post(enrol::enrol_passkey_start))
         .route(

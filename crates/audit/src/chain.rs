@@ -239,8 +239,21 @@ impl Audit {
     /// A row that cannot even be decoded (NULL or wrongly typed column, bad
     /// JSON in `summary`) is a tampered row like any other: the report has
     /// `ok: false` and `first_bad_seq` set. `Err` is for database failures.
+    ///
+    /// The anchor and the whole walk are read in ONE read transaction, a
+    /// single snapshot, so a `prune` that commits meanwhile can neither move
+    /// the anchor under the walk nor delete rows from it (T2-a).
     pub async fn verify(&self) -> Result<VerifyReport, AuditError> {
-        let anchor = match self.newest_anchor().await? {
+        let mut tx = self.pool.begin().await?;
+        let report = self.verify_in(&mut tx).await?;
+        tx.rollback().await?;
+        Ok(report)
+    }
+
+    /// [`Self::verify`] on `db`, which must be a transaction so both reads
+    /// share one snapshot.
+    async fn verify_in(&self, db: &mut SqliteConnection) -> Result<VerifyReport, AuditError> {
+        let anchor = match Self::newest_anchor(&mut *db).await? {
             Ok(a) => a,
             Err(bad_seq) => {
                 return Ok(VerifyReport {
@@ -251,11 +264,20 @@ impl Audit {
                 });
             }
         };
+        self.walk(db, anchor).await
+    }
+
+    /// Recomputes the chain from `anchor` (`None`: from seq 1).
+    async fn walk(
+        &self,
+        db: &mut SqliteConnection,
+        anchor: Option<Anchor>,
+    ) -> Result<VerifyReport, AuditError> {
         let anchor_seq = anchor.as_ref().map(|a| a.seq);
         let mut rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {COLUMNS} FROM audit_log ORDER BY seq"
         )))
-        .fetch(&self.pool);
+        .fetch(&mut *db);
         // `None` until the first row: an anchored walk trusts the stored
         // `prev_hash` of its first row, which is pinned by the anchor hash.
         let mut expected_prev = anchor.is_none().then(|| ZERO_HASH.to_vec());
@@ -313,12 +335,14 @@ impl Audit {
 
     /// The anchor in the newest `audit.pruned` row, `Ok(None)` when the log was
     /// never pruned, or `Err(seq)` when that row is unreadable.
-    async fn newest_anchor(&self) -> Result<Result<Option<Anchor>, i64>, AuditError> {
+    async fn newest_anchor(
+        db: &mut SqliteConnection,
+    ) -> Result<Result<Option<Anchor>, i64>, AuditError> {
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {COLUMNS} FROM audit_log WHERE action = 'audit.pruned' \
              ORDER BY seq DESC LIMIT 1"
         )))
-        .fetch_optional(&self.pool)
+        .fetch_optional(db)
         .await?;
         let Some(row) = row else { return Ok(Ok(None)) };
         let seq: i64 = row.try_get("seq")?;
@@ -378,5 +402,68 @@ impl StoredEntry {
             prev_hash: row.try_get("prev_hash").ok()?,
             hash: row.try_get("hash").ok()?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    struct TestClock(Mutex<OffsetDateTime>);
+
+    impl Clock for TestClock {
+        fn now(&self) -> OffsetDateTime {
+            *self.0.lock().unwrap()
+        }
+    }
+
+    fn day(n: i64) -> OffsetDateTime {
+        OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap() + time::Duration::days(n)
+    }
+
+    fn entry(action: &str) -> AuditEntry {
+        AuditEntry {
+            actor_kind: ActorKind::System,
+            actor_id: None,
+            ip: None,
+            user_agent: None,
+            action: action.to_owned(),
+            target: None,
+            summary: json!({}),
+            result: AuditResult::Ok,
+        }
+    }
+
+    /// A prune that commits between verify's anchor read and its walk must
+    /// not show up in the walk (T2-a): both read one snapshot.
+    #[tokio::test]
+    async fn verify_ignores_a_prune_that_commits_mid_walk() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = aio_ops_db::open(&dir.path().join("t.db")).await.unwrap();
+        let key = Arc::new(LocalKey::load_or_create(&dir.path().join("local.key")).unwrap());
+        let clock = Arc::new(TestClock(Mutex::new(day(0))));
+        let audit = Audit::new(pool.clone(), key, clock.clone());
+        for d in [0, 1, 2, 40, 41] {
+            *clock.0.lock().unwrap() = day(d);
+            audit.append(entry("a.b")).await.unwrap();
+        }
+        // First prune: rows 1-3 go, row 4 anchors.
+        *clock.0.lock().unwrap() = day(42);
+        audit.prune(day(30)).await.unwrap().unwrap();
+
+        let mut tx = pool.begin().await.unwrap();
+        let anchor = Audit::newest_anchor(&mut tx).await.unwrap().unwrap();
+        // A second prune commits now: it deletes row 4 and moves the anchor.
+        audit.prune(day(41)).await.unwrap().unwrap();
+        let report = audit.walk(&mut tx, anchor).await.unwrap();
+        tx.rollback().await.unwrap();
+        assert!(report.ok, "{report:?}");
+        assert_eq!(report.anchor_seq, Some(4));
+        // A fresh verify sees the new, consistent state.
+        let fresh = audit.verify().await.unwrap();
+        assert!(fresh.ok, "{fresh:?}");
+        assert_eq!(fresh.anchor_seq, Some(5));
     }
 }

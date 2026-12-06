@@ -7,7 +7,7 @@ use futures_util::{
     StreamExt, TryStreamExt,
     stream::{self, BoxStream},
 };
-use sqlx::{QueryBuilder, Row, Sqlite};
+use sqlx::{QueryBuilder, Row, Sqlite, sqlite::SqliteRow};
 use time::OffsetDateTime;
 
 use crate::chain::{ActorKind, Audit, AuditError, COLUMNS, StoredEntry, normalize_ts};
@@ -91,15 +91,11 @@ impl AuditFilter {
     }
 }
 
-/// Runs `q`; returns the decodable entries and how many rows were read. An
-/// undecodable row is skipped: `verify` reports it.
-async fn fetch(
-    audit: &Audit,
-    mut q: QueryBuilder<Sqlite>,
-) -> Result<(Vec<StoredEntry>, usize, Option<i64>), AuditError> {
-    let rows = q.build().fetch_all(&audit.pool).await?;
+/// The decodable entries among `rows`. An undecodable row is skipped:
+/// `verify` reports it.
+fn decode_rows(rows: &[SqliteRow]) -> Vec<StoredEntry> {
     let mut entries = Vec::with_capacity(rows.len());
-    for row in &rows {
+    for row in rows {
         match StoredEntry::decode(row) {
             Some(e) => entries.push(e),
             None => {
@@ -108,15 +104,39 @@ async fn fetch(
             }
         }
     }
-    let last_seq = rows.last().and_then(|r| r.try_get("seq").ok());
-    Ok((entries, rows.len(), last_seq))
+    entries
+}
+
+/// One newest-first page of the log.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Page {
+    /// The decodable entries read, newest first. Rows that cannot be decoded
+    /// are left out, so this can hold fewer than `limit` even when more exist.
+    pub entries: Vec<StoredEntry>,
+    /// `Some(seq)` when more matching rows exist: pass it as `before_seq` for
+    /// the next page. It is the last row *scanned*, decodable or not, so
+    /// paging never stalls on a bad row.
+    pub next_cursor: Option<i64>,
 }
 
 impl Audit {
-    /// Up to `limit` entries matching `f`, newest first.
-    pub async fn page(&self, f: &AuditFilter, limit: u32) -> Result<Vec<StoredEntry>, AuditError> {
-        let q = f.select(None, true, i64::from(limit))?;
-        Ok(fetch(self, q).await?.0)
+    /// Up to `limit` entries matching `f`, newest first, with the cursor of
+    /// the next page. It reads `limit + 1` rows to learn whether more exist.
+    pub async fn page(&self, f: &AuditFilter, limit: u32) -> Result<Page, AuditError> {
+        let mut q = f.select(None, true, i64::from(limit) + 1)?;
+        let rows = q.build().fetch_all(&self.pool).await?;
+        let limit = limit as usize;
+        let more = rows.len() > limit;
+        let rows = &rows[..rows.len().min(limit)];
+        let next_cursor = if more {
+            rows.last().map(|r| r.try_get("seq")).transpose()?
+        } else {
+            None
+        };
+        Ok(Page {
+            entries: decode_rows(rows),
+            next_cursor,
+        })
     }
 
     /// Every entry matching `f`, oldest first, for export. It reads in
@@ -133,13 +153,13 @@ impl Audit {
                 let Some(after) = cursor else {
                     return Ok::<_, AuditError>(None);
                 };
-                let q = f.select(Some(after), false, BATCH)?;
-                let (entries, read, last_seq) = fetch(&audit, q).await?;
-                let next = match last_seq {
-                    Some(s) if read as i64 == BATCH => Some(s),
+                let mut q = f.select(Some(after), false, BATCH)?;
+                let rows = q.build().fetch_all(&audit.pool).await?;
+                let next = match rows.last() {
+                    Some(r) if rows.len() as i64 == BATCH => Some(r.try_get("seq")?),
                     _ => None,
                 };
-                Ok(Some((entries, (audit, f, next))))
+                Ok(Some((decode_rows(&rows), (audit, f, next))))
             },
         );
         batches

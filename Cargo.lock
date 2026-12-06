@@ -212,6 +212,8 @@ dependencies = [
  "anyhow",
  "axum",
  "axum-extra",
+ "futures-util",
+ "hex",
  "http-body-util",
  "ipnet",
  "serde",

@@ -1,5 +1,6 @@
 //! Users: roles, username rules and the repository functions.
 
+use std::collections::HashMap;
 use std::str::FromStr;
 
 use aio_ops_audit::LocalKey;
@@ -270,6 +271,28 @@ pub async fn list(db: &mut SqliteConnection) -> Result<Vec<User>, AuthError> {
     .into_iter()
     .map(User::try_from)
     .collect()
+}
+
+/// Usernames for the user ids in `ids`, as id → username. Ids that name no
+/// user (an id that is not a user's, or a removed account) are absent.
+pub async fn names_by_ids(
+    db: &mut SqliteConnection,
+    ids: &[String],
+) -> Result<HashMap<String, String>, AuthError> {
+    let mut names = HashMap::new();
+    // Well under SQLite's bound-variable limit per statement.
+    for chunk in ids.chunks(500) {
+        let mut q =
+            sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT id, username FROM users WHERE id IN (");
+        let mut sep = q.separated(", ");
+        for id in chunk {
+            sep.push_bind(id.as_str());
+        }
+        q.push(")");
+        let rows: Vec<(String, String)> = q.build_query_as().fetch_all(&mut *db).await?;
+        names.extend(rows);
+    }
+    Ok(names)
 }
 
 /// Sets or clears (`None`) the stored password hash.

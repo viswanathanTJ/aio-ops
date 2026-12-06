@@ -14,4 +14,4 @@ pub use chain::{
 };
 pub use key::{KeyError, LocalKey};
 pub use prune::{NO_DELETE_TRIGGER_SQL, PruneReport};
-pub use query::AuditFilter;
+pub use query::{AuditFilter, Page};

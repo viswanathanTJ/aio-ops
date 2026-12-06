@@ -41,6 +41,61 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The audit log, newest first, in pages. Any signed-in role. */
+        get: operations["list_audit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/audit/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Downloads the log, oldest first, as JSON or CSV, honouring the list
+         *     filters. The export is recorded (`audit.exported`) before the first byte
+         *     is sent. Any signed-in role with sudo.
+         */
+        get: operations["export_audit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/audit/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Recomputes the hash chain. Any signed-in role. */
+        get: operations["verify_audit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/logout": {
         parameters: {
             query?: never;
@@ -1027,6 +1082,41 @@ export interface components {
              */
             your_ip_is_proxy: boolean;
         };
+        AuditPage: {
+            /** @description Newest first. */
+            entries: components["schemas"]["AuditRow"][];
+            /**
+             * Format: int64
+             * @description Pass as `cursor` for the next page; null on the last page.
+             */
+            next_cursor?: number | null;
+        };
+        /**
+         * @description One audit row. `actor_name` and `target_name` are looked up for user ids
+         *     and are null when the account is gone or the id is not a user's.
+         */
+        AuditRow: {
+            action: string;
+            actor_id?: string | null;
+            /** @description `user`, `cli`, `system` or `anonymous`. */
+            actor_kind: string;
+            actor_name?: string | null;
+            /** @description Hex. */
+            hash: string;
+            ip?: string | null;
+            /** @description Hex. */
+            prev_hash: string;
+            /** @description `ok`, `denied` or `error`. */
+            result: string;
+            /** Format: int64 */
+            seq: number;
+            summary: Record<string, never>;
+            target?: string | null;
+            target_name?: string | null;
+            /** @description RFC 3339, UTC, microseconds. */
+            ts: string;
+            user_agent?: string | null;
+        };
         /** @description Which sign-in methods are turned on. */
         AuthMethods: {
             passkey: boolean;
@@ -1067,6 +1157,8 @@ export interface components {
             /** @description Human-readable explanation. */
             message: string;
         };
+        /** @enum {string} */
+        ExportFormat: "json" | "csv";
         HealthResponse: {
             /** @description Whether the privileged agent is reachable. */
             agent: components["schemas"]["AgentStatus"];
@@ -1375,6 +1467,23 @@ export interface components {
             /** @description `true` for the signed-in caller. */
             you: boolean;
         };
+        VerifyView: {
+            /**
+             * Format: int64
+             * @description The `seq` the check started from after pruning; null if never pruned.
+             */
+            anchor_seq?: number | null;
+            /**
+             * Format: int64
+             * @description Rows examined.
+             */
+            checked: number;
+            /** Format: int64 */
+            first_bad_seq?: number | null;
+            ok: boolean;
+            /** Format: int64 */
+            retention_days: number;
+        };
     };
     responses: never;
     parameters: never;
@@ -1515,6 +1624,156 @@ export interface operations {
             };
             /** @description It would block the caller (code `self_block`) */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_audit: {
+        parameters: {
+            query?: {
+                /** @description The `next_cursor` of the previous page. */
+                cursor?: number;
+                /** @description Rows per page: 1 to 200, default 50. */
+                limit?: number;
+                /**
+                 * @description A username, or one of `system`, `cli`, `anonymous`. A name nobody has
+                 *     gives an empty result.
+                 */
+                actor?: string;
+                /**
+                 * @description Comma-separated categories, each `word` or `word.word` (lowercase
+                 *     letters and `_`): `auth,user` or `user.role_changed`.
+                 */
+                action?: string;
+                /** @description RFC 3339 with an offset; rows at or after this time. Inclusive. */
+                from?: string;
+                /** @description RFC 3339 with an offset; rows before this time. Exclusive. */
+                to?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of rows */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditPage"];
+                };
+            };
+            /** @description A bad filter, time or limit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    export_audit: {
+        parameters: {
+            query: {
+                format: components["schemas"]["ExportFormat"];
+                /**
+                 * @description A username, or one of `system`, `cli`, `anonymous`. A name nobody has
+                 *     gives an empty result.
+                 */
+                actor?: string;
+                /**
+                 * @description Comma-separated categories, each `word` or `word.word` (lowercase
+                 *     letters and `_`): `auth,user` or `user.role_changed`.
+                 */
+                action?: string;
+                /** @description RFC 3339 with an offset; rows at or after this time. Inclusive. */
+                from?: string;
+                /** @description RFC 3339 with an offset; rows before this time. Exclusive. */
+                to?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The rows, as an attachment */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": string;
+                    "text/csv; charset=utf-8": string;
+                };
+            };
+            /** @description A bad format, filter or time */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Sudo needed (`sudo_required`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    verify_audit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The chain check */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VerifyView"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

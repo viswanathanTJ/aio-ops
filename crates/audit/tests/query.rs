@@ -70,21 +70,25 @@ async fn page_is_newest_first_with_cursor() {
     let (_d, audit, _c) = setup().await;
     append_actions(&audit, &["a.one", "a.two", "a.three", "a.four", "a.five"]).await;
     let f = AuditFilter::default();
-    assert_eq!(seqs(&audit.page(&f, 2).await.unwrap()), [5, 4]);
+    assert_eq!(seqs(&audit.page(&f, 2).await.unwrap().entries), [5, 4]);
     let f = AuditFilter {
         before_seq: Some(4),
         ..AuditFilter::default()
     };
-    assert_eq!(seqs(&audit.page(&f, 2).await.unwrap()), [3, 2]);
+    assert_eq!(seqs(&audit.page(&f, 2).await.unwrap().entries), [3, 2]);
 }
 
 #[tokio::test]
 async fn action_prefix_matches_category_not_substring() {
     let (_d, audit, _c) = setup().await;
     append_actions(&audit, &["auth.signin", "authx.y", "auth", "user.removed"]).await;
-    let rows = audit.page(&prefixes(&["auth"]), 50).await.unwrap();
+    let rows = audit.page(&prefixes(&["auth"]), 50).await.unwrap().entries;
     assert_eq!(actions(&rows), ["auth", "auth.signin"]);
-    let rows = audit.page(&prefixes(&["auth", "user"]), 50).await.unwrap();
+    let rows = audit
+        .page(&prefixes(&["auth", "user"]), 50)
+        .await
+        .unwrap()
+        .entries;
     assert_eq!(rows.len(), 3);
 }
 
@@ -92,7 +96,11 @@ async fn action_prefix_matches_category_not_substring() {
 async fn underscore_in_prefix_is_literal() {
     let (_d, audit, _c) = setup().await;
     append_actions(&audit, &["auth.sign_in", "auth.signxin"]).await;
-    let rows = audit.page(&prefixes(&["auth.sign_in"]), 50).await.unwrap();
+    let rows = audit
+        .page(&prefixes(&["auth.sign_in"]), 50)
+        .await
+        .unwrap()
+        .entries;
     assert_eq!(actions(&rows), ["auth.sign_in"]);
 }
 
@@ -112,7 +120,7 @@ async fn from_to_with_non_utc_offset() {
         to: Some(at("2026-12-06T17:30:00+05:30")),
         ..AuditFilter::default()
     };
-    let rows = audit.page(&f, 50).await.unwrap();
+    let rows = audit.page(&f, 50).await.unwrap().entries;
     assert_eq!(seqs(&rows), [2]);
     assert!(rows[0].ts.starts_with("2026-12-06T11:00:00"));
 }
@@ -136,12 +144,12 @@ async fn actor_filters() {
         actor_kind: Some(ActorKind::System),
         ..AuditFilter::default()
     };
-    assert_eq!(seqs(&audit.page(&f, 50).await.unwrap()), [2]);
+    assert_eq!(seqs(&audit.page(&f, 50).await.unwrap().entries), [2]);
     let f = AuditFilter {
         actor_id: Some("u2".into()),
         ..AuditFilter::default()
     };
-    assert_eq!(seqs(&audit.page(&f, 50).await.unwrap()), [3]);
+    assert_eq!(seqs(&audit.page(&f, 50).await.unwrap().entries), [3]);
 }
 
 #[tokio::test]
@@ -190,7 +198,11 @@ async fn stream_and_page_skip_undecodable_rows() {
         .await
         .unwrap();
     drop(c);
-    let rows = audit.page(&AuditFilter::default(), 50).await.unwrap();
+    let rows = audit
+        .page(&AuditFilter::default(), 50)
+        .await
+        .unwrap()
+        .entries;
     assert_eq!(seqs(&rows), [3, 1]);
     let streamed: Vec<StoredEntry> = audit
         .stream(AuditFilter::default())
@@ -208,4 +220,35 @@ fn valid_prefix_cases() {
     for bad in ["", "Auth", "a.b.c", "a%", "a'--", "auth.", ".x"] {
         assert!(!AuditFilter::valid_prefix(bad), "{bad}");
     }
+}
+
+#[tokio::test]
+async fn page_cursor_survives_an_undecodable_row() {
+    let (_d, audit, _c) = setup().await;
+    append_actions(&audit, &["a.one", "a.two", "a.three", "a.four"]).await;
+    // Row 3 cannot be decoded: its summary is not JSON.
+    let pool = aio_ops_db::open(_d.path().join("t.db").as_path())
+        .await
+        .unwrap();
+    aio_ops_db::sqlx::query("DROP TRIGGER audit_no_update")
+        .execute(&pool)
+        .await
+        .unwrap();
+    aio_ops_db::sqlx::query("UPDATE audit_log SET summary = 'not json' WHERE seq = 3")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let f = AuditFilter::default();
+    let p = audit.page(&f, 2).await.unwrap();
+    // Two rows were scanned (4 and 3) but only one decodes: more exist, and
+    // the cursor is the last scanned seq.
+    assert_eq!(seqs(&p.entries), [4]);
+    assert_eq!(p.next_cursor, Some(3));
+    let f = AuditFilter {
+        before_seq: p.next_cursor,
+        ..AuditFilter::default()
+    };
+    let p = audit.page(&f, 2).await.unwrap();
+    assert_eq!(seqs(&p.entries), [2, 1]);
+    assert_eq!(p.next_cursor, None);
 }
