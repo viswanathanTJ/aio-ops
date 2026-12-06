@@ -141,13 +141,26 @@ pub async fn lookup(
 
 /// Replaces a session with a fresh one for the same user (after sign-in or a
 /// privilege change). The old token dies; step-up levels are not carried over.
+/// The new session gets a fresh `created_at` and `expires_at`, so rotating
+/// restarts the absolute limit. A missing or already revoked `old_id` is
+/// `NotFound` and mints nothing.
 pub async fn rotate(
     db: &mut SqliteConnection,
     old_id: &str,
     now: i64,
 ) -> Result<(String, Session), AuthError> {
     let old = by_id(db, old_id).await?.ok_or(AuthError::NotFound)?;
-    revoke(db, old_id, now).await?;
+    let revoked = sqlx::query!(
+        "UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+        now,
+        old_id
+    )
+    .execute(&mut *db)
+    .await?
+    .rows_affected();
+    if revoked == 0 {
+        return Err(AuthError::NotFound);
+    }
     create(
         db,
         &old.user_id,
