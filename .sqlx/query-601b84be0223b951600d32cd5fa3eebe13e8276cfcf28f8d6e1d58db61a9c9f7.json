@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO recovery_codes (id, user_id, code_hash) VALUES (?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "601b84be0223b951600d32cd5fa3eebe13e8276cfcf28f8d6e1d58db61a9c9f7"
+}

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT locked_until FROM auth_failures WHERE key = ? AND locked_until > ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "locked_until",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "auth_failures",
+            "name": "locked_until"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "2043626bf869501cbe9fefad936e1e8086dfbd241705a315ca58d6466d53f63c"
+}

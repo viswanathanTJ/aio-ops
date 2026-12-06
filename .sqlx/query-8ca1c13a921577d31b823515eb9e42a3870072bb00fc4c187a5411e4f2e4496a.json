@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO auth_failures (key, count, window_start, locked_until)\n               VALUES (?1, 1, ?2, NULL)\n               ON CONFLICT(key) DO UPDATE SET\n                 count = CASE WHEN ?2 - window_start >= ?3 THEN 1 ELSE count + 1 END,\n                 window_start = CASE WHEN ?2 - window_start >= ?3 THEN ?2 ELSE window_start END,\n                 locked_until = CASE\n                   WHEN (CASE WHEN ?2 - window_start >= ?3 THEN 1 ELSE count + 1 END) >= ?4\n                        AND (locked_until IS NULL OR locked_until <= ?2) THEN ?5\n                   ELSE locked_until END\n               RETURNING count AS \"count!: i64\", locked_until",
+  "describe": {
+    "columns": [
+      {
+        "name": "count!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "auth_failures",
+            "name": "count"
+          }
+        }
+      },
+      {
+        "name": "locked_until",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "auth_failures",
+            "name": "locked_until"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "8ca1c13a921577d31b823515eb9e42a3870072bb00fc4c187a5411e4f2e4496a"
+}
