@@ -16,7 +16,7 @@ workspace = true
 [dependencies]
 aio-ops-core = { path = "../core" }
 aio-ops-db = { path = "../db" }
-futures-util = { version = "0.3.34", default-features = false }
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 getrandom = "0.4.3"
 hex = "0.4.3"
 hmac = "0.13.0"
@@ -27,9 +27,11 @@ sha2 = "0.11.3"
 sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio", "macros"] }
 thiserror = "2.0.21"
 time = { version = "0.3.55", features = ["formatting", "macros"] }
+tracing = "0.1.44"
 zeroize = "1"
 
 [dev-dependencies]
 futures-util = "0.3.34"
 tempfile = "3"
+time = { version = "0.3.55", features = ["parsing"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

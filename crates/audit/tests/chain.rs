@@ -300,3 +300,19 @@ async fn null_and_wrong_typed_fields_are_bad_rows() {
         }
     );
 }
+
+#[tokio::test]
+async fn append_in_rolls_back_with_the_callers_transaction() {
+    let (_d, pool, audit) = setup().await;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    audit.append_in(&mut tx, entry(1)).await.unwrap();
+    drop(tx);
+    assert_eq!(audit.verify().await.unwrap().checked, 0);
+
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    assert_eq!(audit.append_in(&mut tx, entry(1)).await.unwrap(), 1);
+    tx.commit().await.unwrap();
+    let report = audit.verify().await.unwrap();
+    assert!(report.ok);
+    assert_eq!(report.checked, 1);
+}

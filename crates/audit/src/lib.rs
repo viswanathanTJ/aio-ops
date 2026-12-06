@@ -3,8 +3,13 @@
 
 mod canonical;
 mod chain;
+pub mod export;
 mod key;
+mod query;
 
 pub use canonical::canonical_json;
-pub use chain::{ActorKind, Audit, AuditEntry, AuditError, AuditResult, VerifyReport};
+pub use chain::{
+    ActorKind, Audit, AuditEntry, AuditError, AuditResult, StoredEntry, VerifyReport, normalize_ts,
+};
 pub use key::{KeyError, LocalKey};
+pub use query::AuditFilter;
