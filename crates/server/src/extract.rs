@@ -7,6 +7,7 @@ use aio_ops_auth::sessions::{self, Session, StepUp};
 use aio_ops_auth::{Role, User, allowlist, enrol, setup, token::now_unix, users};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, FromRequestParts, Request};
+use axum::http::StatusCode;
 use axum::http::header::USER_AGENT;
 use axum::http::request::Parts;
 use axum_extra::extract::CookieJar;
@@ -324,6 +325,9 @@ where
                     _ => "other",
                 };
                 tracing::debug!(kind, status = %rej.status(), "request body rejected");
+                if rej.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                    return Err(ApiError::payload_too_large());
+                }
                 Err(ApiError::validation(match rej {
                     JsonRejection::MissingJsonContentType(_) => {
                         "The request must be JSON (Content-Type: application/json)."

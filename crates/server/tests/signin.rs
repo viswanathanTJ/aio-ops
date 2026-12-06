@@ -805,6 +805,68 @@ async fn signin_routes_are_not_get() {
 }
 
 #[tokio::test]
+async fn previous_step_totp_accepted_then_replay_refused() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, false, false).await;
+    // The code from the step just before this one: inside the allowed window.
+    let previous = totp::code_at(a.secret.as_ref().unwrap(), e.now() - 30);
+    let t1 = ticket(&e, &a).await;
+    let (status, headers, body) = totp_step(&e.app, &t1, &previous).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(whoami(&e.app, &cookie_of(&headers)).await.0, StatusCode::OK);
+    // The same code again, on a fresh ticket, is a replay.
+    let t2 = ticket(&e, &a).await;
+    let (status, headers, body) = totp_step(&e.app, &t2, &previous).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert!(!headers.contains_key(header::SET_COOKIE));
+}
+
+#[tokio::test]
+async fn signed_in_session_gets_sudo_required_on_credential_route() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, false, false).await;
+    let t = ticket(&e, &a).await;
+    let (status, headers, body) = totp_step(&e.app, &t, &a.code(&e)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let cookie = cookie_of(&headers);
+    let csrf = body["csrf_token"].as_str().unwrap();
+    // Signing in does not open a sudo window: a credential change is refused
+    // with `sudo_required`, not 401 (the session is fine) and not 200.
+    for (uri, payload) in [
+        ("/api/me/passkeys/start", json!({})),
+        ("/api/me/totp/start", json!({})),
+        ("/api/me/recovery-codes/regenerate", json!({})),
+        (
+            "/api/me/password",
+            json!({"current_password": PASSWORD, "new_password": "another long passphrase"}),
+        ),
+    ] {
+        let (status, _, body) = post_json(&e.app, uri, Some(&cookie), Some(csrf), &payload).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {body}");
+        assert_eq!(body["error"], "sudo_required", "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn recovery_ticket_db_error_is_500_not_401() {
+    let e = env().await;
+    let a = add(&e, "alice", true, true, false, true).await;
+    let t = ticket(&e, &a).await;
+    sqlx::query("DROP TABLE auth_challenges")
+        .execute(&e.st.db)
+        .await
+        .unwrap();
+    // The ticket cannot be looked up: that is a server fault, not a wrong code.
+    let (status, headers, body) = recovery_step(&e.app, Some(&t), None, &a.codes[0]).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["error"], "internal");
+    assert!(!headers.contains_key(header::SET_COOKIE));
+    // The code was not spent.
+    let mut c = e.st.db.acquire().await.unwrap();
+    assert_eq!(recovery::remaining(&mut c, &a.id).await.unwrap(), 10);
+}
+
+#[tokio::test]
 async fn recovery_audit_failure_keeps_the_code() {
     let e = env().await;
     let a = add(&e, "alice", true, true, false, true).await;

@@ -69,6 +69,9 @@ export interface paths {
          * Downloads the log, oldest first, as JSON or CSV, honouring the list
          *     filters. The export is recorded (`audit.exported`) before the first byte
          *     is sent. Any signed-in role with sudo.
+         * @description The body is streamed. A JSON export that is cut off by a server error has
+         *     no closing `]`, so it does not parse; a CSV export just stops, with no end
+         *     marker, so compare its last `seq` with the log before trusting it as complete.
          */
         get: operations["export_audit"];
         put?: never;
@@ -617,7 +620,12 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Sets or changes the password. Changing needs the current one. */
+        /**
+         * Sets or changes the password. Changing needs the current one.
+         * @description A wrong current password counts toward the same lockout keys as a password
+         *     sign-in (`second_factor::attempt_keys`, via `guarded`), so guessing it here
+         *     locks the account and the address out of signing in too.
+         */
         post: operations["me_set_password"];
         delete?: never;
         options?: never;
@@ -2027,7 +2035,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The allowlist guards sensitive actions and this address is not on it */
+            /** @description `ip_blocked` (the allowlist guards sensitive actions and this address is not on it) or `forbidden` (that method is turned off, or a passkey is required) */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -2074,7 +2082,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The allowlist guards sensitive actions and this address is not on it */
+            /** @description `ip_blocked`: the allowlist guards sensitive actions and this address is not on it */
             403: {
                 headers: {
                     [name: string]: unknown;

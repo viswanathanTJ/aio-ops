@@ -568,6 +568,30 @@ async fn setup_totp_confirm_wrong_code_is_unauthorized() {
     assert_eq!(state_of(&e).await["totp_enabled"], true);
 }
 
+#[tokio::test]
+async fn setup_totp_confirm_rolls_back_when_the_audit_entry_fails() {
+    let e = env().await;
+    owner(&e).await;
+    let (status, _, start) = post(&e, "/api/setup/totp/start", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{start}");
+    let secret =
+        totp::TotpSecret::from_bytes(data_encoding_base32(start["secret"].as_str().unwrap()));
+    let now = e.st.clock.now().unix_timestamp();
+    let confirm = json!({
+        "enrolment_id": start["enrolment_id"],
+        "code": totp::code_at(&secret, now),
+    });
+    common::block_audit(&e.st.db).await;
+    let (status, _, body) = post(&e, "/api/setup/totp/confirm", confirm.clone()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    common::unblock_audit(&e.st.db).await;
+    assert_eq!(state_of(&e).await["totp_enabled"], false);
+    // The pending enrolment and its code step survived the rollback.
+    let (status, _, body) = post(&e, "/api/setup/totp/confirm", confirm).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(state_of(&e).await["totp_enabled"], true);
+}
+
 /// RFC 4648 base32 without padding, as the TOTP secret is shown.
 fn data_encoding_base32(s: &str) -> Vec<u8> {
     const A: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -742,6 +766,86 @@ async fn setup_posts_after_completion_are_the_unknown_route_404() {
         let (status, _, body) = post(&e, path, json!({})).await;
         assert_eq!((status, &body), (unknown.0, &unknown.2), "{path}");
     }
+}
+
+/// The token check and `is_complete` before the write are outside the write
+/// transaction. Hold setup's completion uncommitted while the request waits
+/// for the write lock: when the request gets it, setup is closed and the
+/// in-handler check answers 404, without touching the stored codes.
+#[tokio::test]
+async fn recovery_generate_after_complete_is_404() {
+    let mut e = env().await;
+    ready(&mut e).await;
+    let codes_before =
+        recovery::remaining(&mut e.st.db.acquire().await.unwrap(), &s_user_id(&e).await)
+            .await
+            .unwrap();
+    let hashes = |e: &Env| {
+        let db = e.st.db.clone();
+        async move {
+            aio_ops_db::sqlx::query_scalar::<_, Vec<u8>>(
+                "SELECT code_hash FROM recovery_codes ORDER BY id",
+            )
+            .fetch_all(&db)
+            .await
+            .unwrap()
+        }
+    };
+    let stored = hashes(&e).await;
+    let now = e.st.clock.now().unix_timestamp();
+    let mut tx = e.st.db.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    assert!(setup::complete_in(&mut tx, &e.token, now).await.unwrap());
+    let racer = {
+        let (app, token) = (e.app.clone(), e.token.clone());
+        tokio::spawn(async move {
+            send(
+                &app,
+                req(
+                    Method::POST,
+                    "/api/setup/recovery/generate",
+                    Some(&token),
+                    Some(&json!({})),
+                ),
+            )
+            .await
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    tx.commit().await.unwrap();
+    let (status, _, body) = racer.await.unwrap();
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"], "not_found");
+    assert_eq!(hashes(&e).await, stored, "the codes must be untouched");
+    let mut c = e.st.db.acquire().await.unwrap();
+    assert_eq!(
+        recovery::remaining(&mut c, &s_user_id(&e).await)
+            .await
+            .unwrap(),
+        codes_before
+    );
+    let rows: i64 = aio_ops_db::sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_log WHERE action = 'setup.recovery_generated'",
+    )
+    .fetch_one(&mut *c)
+    .await
+    .unwrap();
+    assert_eq!(rows, 1, "only the generation before completion is audited");
+}
+
+#[tokio::test]
+async fn setup_refuses_reserved_usernames() {
+    let e = env().await;
+    for name in ["system", "cli", "anonymous", "SYSTEM"] {
+        let (status, _, body) = post(
+            &e,
+            "/api/setup/owner",
+            json!({"username": name, "display_name": "Ada Owner"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {body}");
+        assert_eq!(body["error"], "validation", "{name}");
+    }
+    assert_eq!(state_of(&e).await["owner"], Value::Null);
 }
 
 #[tokio::test]

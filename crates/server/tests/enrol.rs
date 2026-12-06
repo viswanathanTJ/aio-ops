@@ -431,3 +431,32 @@ async fn enrol_audit_is_anonymous_with_target() {
         assert_eq!(target.as_deref(), Some(link.user_id.as_str()), "{action}");
     }
 }
+
+#[tokio::test]
+async fn concurrent_enrol_finish_one_wins() {
+    let e = acct::env().await;
+    let (link, _) = reset(&e).await;
+    let (_, _, reply) = enrol_passkey(&e, &link.token, "Laptop").await;
+    assert_eq!(reply.0, StatusCode::OK, "{}", reply.2);
+    let (a, b) = tokio::join!(finish(&e, &link.token), finish(&e, &link.token));
+    let ok = [&a, &b].iter().filter(|r| r.0 == StatusCode::OK).count();
+    assert_eq!(ok, 1, "{a:?} {b:?}");
+    let loser = if a.0 == StatusCode::OK { &b } else { &a };
+    assert_eq!(loser.0, StatusCode::NOT_FOUND, "{loser:?}");
+    // One finisher got one set of ten codes, and one audit row.
+    let mut c = e.st.db.acquire().await.unwrap();
+    assert_eq!(
+        aio_ops_auth::recovery::remaining(&mut c, &link.user_id)
+            .await
+            .unwrap(),
+        10
+    );
+    drop(c);
+    let rows = e
+        .audit_actions()
+        .await
+        .iter()
+        .filter(|a| *a == "user.passkeys_reenrolled")
+        .count();
+    assert_eq!(rows, 1);
+}

@@ -456,6 +456,57 @@ async fn pending_user_cannot_sign_in() {
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{b}");
 }
 
+/// Positive control for `passkey_signin`: the helper does sign an invitee in
+/// once the invite is finished, so the 401s above are about the pending state
+/// and not a broken helper.
+#[tokio::test]
+async fn passkey_signin_helper_succeeds_after_a_completed_finish() {
+    let e = acct::env().await;
+    let inv = invite_as(&e, "operator").await;
+    claim(&e, &inv.token, "newbie").await;
+    let (mut key, raw_id, reply) = register(&e, &inv.token).await;
+    assert_eq!(reply.0, StatusCode::OK);
+    let uid = user_id(&e, "newbie").await;
+    let (status, _, b) = passkey_signin(&e, &mut key, &raw_id, &uid).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "pending: {b}");
+    let (status, _, b) = call(&e, "finish", &inv.token, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    let (status, headers, b) = passkey_signin(&e, &mut key, &raw_id, &uid).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert!(headers.contains_key(header::SET_COOKIE));
+    assert_eq!(b["user"]["username"], "newbie");
+}
+
+/// Ruling T4a-1 on the invite path: the challenge is consumed in its own
+/// committed step, so a finish that rolls back cannot be replayed.
+#[tokio::test]
+async fn invite_passkey_challenge_is_burned_by_a_rolled_back_finish() {
+    let e = acct::env().await;
+    let inv = invite_as(&e, "operator").await;
+    claim(&e, &inv.token, "newbie").await;
+    let (status, _, start) = call(&e, "passkey/start", &inv.token, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{start}");
+    let ccr = serde_json::from_value(start["options"].clone()).unwrap();
+    let cred = SoftPasskey::new(true)
+        .do_registration(e.st.config.public_url.clone(), ccr)
+        .unwrap();
+    let body = json!({"challenge_id": start["challenge_id"], "credential": cred, "name": "Laptop"});
+
+    common::block_audit(&e.st.db).await;
+    let (status, _, b) = call(&e, "passkey/finish", &inv.token, body.clone()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{b}");
+    common::unblock_audit(&e.st.db).await;
+    let uid = user_id(&e, "newbie").await;
+    let mut c = e.st.db.acquire().await.unwrap();
+    assert_eq!(passkeys::count(&mut c, &uid).await.unwrap(), 0);
+    drop(c);
+
+    let (status, _, b) = call(&e, "passkey/finish", &inv.token, body).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "replay: {b}");
+    let mut c = e.st.db.acquire().await.unwrap();
+    assert_eq!(passkeys::count(&mut c, &uid).await.unwrap(), 0);
+}
+
 #[tokio::test]
 async fn expiry_mid_acceptance_is_refused_and_revoke_cleans_up() {
     let e = acct::env().await;
@@ -562,4 +613,39 @@ async fn invite_routes_obey_whole_panel_allowlist() {
     let (status, _, b) = info(&e, &inv.token).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{b}");
     assert_eq!(b["error"], "ip_blocked");
+}
+
+/// Under the sensitive-only scope the middleware lets every address through,
+/// and the invite routes are not sensitive actions: an invitee on an unlisted
+/// address still gets in.
+#[tokio::test]
+async fn invite_routes_and_page_stay_reachable_from_an_unlisted_ip_under_sensitive_only() {
+    let e = acct::env().await;
+    let inv = invite_as(&e, "operator").await;
+    let mut c = e.st.db.acquire().await.unwrap();
+    allowlist::add(
+        &mut c,
+        allowlist::parse_entry("198.51.100.1").unwrap(),
+        None,
+        "cli",
+        1,
+    )
+    .await
+    .unwrap();
+    aio_ops_auth::settings::set_allowlist_scope(
+        &mut c,
+        aio_ops_auth::settings::AllowlistScope::SensitiveOnly,
+    )
+    .await
+    .unwrap();
+    drop(c);
+    assert_eq!(page(&e, &inv.token).await, StatusCode::OK);
+    let (status, _, b) = info(&e, &inv.token).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    let (status, _, b) = claim(&e, &inv.token, "newbie").await;
+    assert_eq!(status, StatusCode::CREATED, "{b}");
+    let (_, _, reply) = register(&e, &inv.token).await;
+    assert_eq!(reply.0, StatusCode::OK, "{}", reply.2);
+    let (status, _, b) = call(&e, "finish", &inv.token, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
 }

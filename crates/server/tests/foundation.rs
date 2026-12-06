@@ -273,6 +273,24 @@ async fn limiter_keys_on_the_forwarded_client_behind_a_trusted_proxy() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+#[tokio::test]
+async fn oversized_body_is_413_validation() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(state(dir.path(), HTTP).await, peer("203.0.113.5"));
+    // Well past axum's 2 MB default body limit.
+    let big = serde_json::json!({ "username": "olivia", "password": "x".repeat(3 * 1024 * 1024) });
+    let (status, headers, body) =
+        common::post_json(&app, "/api/auth/password", None, None, &big).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+    assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+    assert_eq!(body["error"], "validation");
+    assert_eq!(body["message"], "The request body is too large.");
+    // A small body on the same route is still read (and then refused on its merits).
+    let small = serde_json::json!({ "username": "olivia", "password": "x" });
+    let (status, _, _) = common::post_json(&app, "/api/auth/password", None, None, &small).await;
+    assert_ne!(status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
 #[cfg(not(feature = "e2e-test-hooks"))]
 #[tokio::test]
 async fn test_clock_route_is_absent_without_the_feature() {

@@ -16,7 +16,7 @@ use utoipa::ToSchema;
 
 use crate::audit_ctx;
 use crate::extract::{ApiJson, ReqMeta, RequireOwner, RequireOwnerSudo};
-use crate::util::{audit_in, commit, immediate, internal};
+use crate::util::{actor_still_owner, audit_in, commit, immediate, internal};
 use crate::{ApiError, AppState, ErrorBody};
 
 /// Which sign-in methods are turned on.
@@ -127,6 +127,7 @@ pub(crate) async fn put_auth(
     }
     let methods = Methods::from(body.methods);
     let mut tx = immediate(&state).await?;
+    actor_still_owner(&mut tx, &owner.0.user).await?;
     for user in users::list(&mut tx).await? {
         if user.role == Role::Owner
             && !guards::usable(methods, guards::factors(&mut tx, &user.id).await?)

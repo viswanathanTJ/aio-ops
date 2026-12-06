@@ -3,7 +3,8 @@
 mod common;
 
 use aio_ops_auth::Role;
-use aio_ops_auth::user_admin::{LAST_OWNER, NOT_SELF};
+use aio_ops_auth::user_admin::{LAST_OWNER, NOT_SELF, PENDING};
+use aio_ops_auth::{invites, users};
 use aio_ops_db::sqlx;
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use common::acct::{
@@ -464,4 +465,167 @@ async fn allowlist_and_settings_still_need_owner_and_sudo() {
     }
     let (status, _, _) = post_as(&e.app, "/api/allowlist", &sudo, add_body).await;
     assert_eq!(status, StatusCode::CREATED);
+}
+
+/// A viewer invite made and claimed, never finished: a pending user.
+async fn pending_user(e: &Env, owner: &Acct, name: &str) -> (String, String) {
+    let mut c = e.st.db.acquire().await.unwrap();
+    let (_token, invite) = invites::create(&mut c, Role::Viewer, None, &owner.id, e.now())
+        .await
+        .unwrap();
+    let user = invites::claim(&mut c, &invite.id, name, "Newbie", None, e.now())
+        .await
+        .unwrap();
+    (invite.id, user.id)
+}
+
+#[tokio::test]
+async fn patch_unknown_user_is_404() {
+    let e = env().await;
+    let (_, who, ..) = team(&e).await;
+    for body in [json!({"role": "viewer"}), json!({"disabled": true})] {
+        let (status, _, b) = patch(&e, "no-such-user", &who, body).await;
+        assert_eq!(
+            (status, b["error"].as_str(), b["message"].as_str()),
+            (
+                StatusCode::NOT_FOUND,
+                Some("not_found"),
+                Some("No such user.")
+            )
+        );
+    }
+    assert!(audit_rows(&e, "user.role_changed").await.is_empty());
+    assert!(audit_rows(&e, "user.disabled").await.is_empty());
+}
+
+#[tokio::test]
+async fn patch_pending_user_is_409() {
+    let e = env().await;
+    let (owner, who, ..) = team(&e).await;
+    let (_, pending) = pending_user(&e, &owner, "newbie").await;
+    for body in [json!({"role": "operator"}), json!({"disabled": false})] {
+        let (status, _, b) = patch(&e, &pending, &who, body.clone()).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}: {b}");
+        assert_eq!(b["error"], "conflict");
+        assert_eq!(b["message"], PENDING);
+    }
+    // Nothing changed and nothing was audited.
+    let mut c = e.st.db.acquire().await.unwrap();
+    let u = users::by_id(&mut c, &pending).await.unwrap().unwrap();
+    assert_eq!(u.role, Role::Viewer);
+    assert!(u.disabled_at.is_some());
+    assert!(audit_rows(&e, "user.role_changed").await.is_empty());
+    assert!(audit_rows(&e, "user.enabled").await.is_empty());
+}
+
+#[tokio::test]
+async fn revoking_a_claimed_but_unfinished_invite_removes_the_pending_user() {
+    let e = env().await;
+    let (owner, who, ..) = team(&e).await;
+    let (invite_id, pending) = pending_user(&e, &owner, "newbie").await;
+    let (_, _, list) = get_as(&e.app, "/api/invites", &who).await;
+    assert_eq!(list[0]["status"], "claimed");
+    assert_eq!(list[0]["claimed_by"], "newbie");
+    assert_eq!(list[0]["created_by"], "olga");
+    let (status, _, b) = delete(&e.app, &format!("/api/invites/{invite_id}"), &who).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{b}");
+    let mut c = e.st.db.acquire().await.unwrap();
+    assert!(users::by_id(&mut c, &pending).await.unwrap().is_none());
+    drop(c);
+    let (_, _, users_list) = get_as(&e.app, "/api/users", &who).await;
+    assert!(
+        users_list
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|u| u["username"] != "newbie")
+    );
+    let (_, _, list) = get_as(&e.app, "/api/invites", &who).await;
+    assert!(list.as_array().unwrap().is_empty());
+    assert_eq!(audit_rows(&e, "invite.revoked").await.len(), 1);
+}
+
+#[tokio::test]
+async fn same_role_patch_writes_no_audit_row() {
+    let e = env().await;
+    let (_, who, op, _) = team(&e).await;
+    let (status, _, b) = patch(&e, &op.id, &who, json!({"role": "operator"})).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(b["role"], "operator");
+    assert!(audit_rows(&e, "user.role_changed").await.is_empty());
+    // A real change is audited, once.
+    let (status, ..) = patch(&e, &op.id, &who, json!({"role": "viewer"})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(audit_rows(&e, "user.role_changed").await.len(), 1);
+}
+
+#[tokio::test]
+async fn invite_list_names_come_from_one_lookup() {
+    let e = env().await;
+    let (owner, who, ..) = team(&e).await;
+    for name in ["ann", "bea", "cy"] {
+        pending_user(&e, &owner, name).await;
+    }
+    let (status, _, list) = get_as(&e.app, "/api/invites", &who).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let mut claimed: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["claimed_by"].as_str().unwrap())
+        .collect();
+    claimed.sort_unstable();
+    assert_eq!(claimed, ["ann", "bea", "cy"]);
+    assert!(
+        list.as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["created_by"] == "olga")
+    );
+}
+
+/// The extractor checks the role on its own connection. An owner demoted
+/// while a change waits for the write lock must be refused inside it.
+#[tokio::test]
+async fn owner_demoted_while_waiting_for_the_write_lock_is_refused() {
+    let e = env().await;
+    let (_, who, op, _) = team(&e).await;
+    let second = add(&e, "ola", false, false, false, false).await;
+    let mut tx = e.st.db.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    users::set_role(&mut tx, &who_user(&e, &who).await, Role::Viewer)
+        .await
+        .unwrap();
+    let racer = {
+        let (app, who) = (e.app.clone(), who.clone());
+        let id = op.id.clone();
+        tokio::spawn(async move {
+            call(
+                &app,
+                Method::PATCH,
+                &format!("/api/users/{id}"),
+                &who,
+                Some(json!({"role": "viewer"})),
+            )
+            .await
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    tx.commit().await.unwrap();
+    let (status, _, b) = racer.await.unwrap();
+    assert_eq!(status, StatusCode::FORBIDDEN, "{b}");
+    assert_eq!(b["error"], "forbidden");
+    assert_eq!(b["message"], "Only an owner can do this.");
+    let mut c = e.st.db.acquire().await.unwrap();
+    let still = users::by_id(&mut c, &op.id).await.unwrap().unwrap();
+    assert_eq!(still.role, Role::Operator);
+    drop(second);
+    assert!(audit_rows(&e, "user.role_changed").await.is_empty());
+}
+
+async fn who_user(e: &Env, who: &Login) -> String {
+    sqlx::query_scalar("SELECT user_id FROM sessions WHERE id = ?")
+        .bind(&who.session_id)
+        .fetch_one(&e.st.db)
+        .await
+        .unwrap()
 }

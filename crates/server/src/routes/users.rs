@@ -21,7 +21,7 @@ use crate::audit_ctx;
 use crate::cookies;
 use crate::extract::{ApiJson, AuthSession, ReqMeta, RequireOwner, RequireOwnerSudo};
 use crate::routes::me::SessionView;
-use crate::util::{Tx, audit_in, commit, immediate, internal, rfc3339};
+use crate::util::{Tx, actor_still_owner, audit_in, commit, immediate, internal, rfc3339};
 use crate::{ApiError, AppState, ErrorBody};
 
 /// A role an owner can give.
@@ -273,6 +273,7 @@ pub(crate) async fn patch_user(
     }
     let now = now_unix(&*state.clock);
     let mut tx = immediate(&state).await?;
+    actor_still_owner(&mut tx, &auth.user).await?;
     let mut new_token = None;
     if let Some(role) = body.role {
         let change = user_admin::change_role(&mut tx, &auth.user, &id, role.into(), now)
@@ -354,6 +355,7 @@ pub(crate) async fn delete_user(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = immediate(&state).await?;
+    actor_still_owner(&mut tx, &auth.user).await?;
     let gone = user_admin::remove(&mut tx, &auth.user, &id)
         .await
         .map_err(user_err)?;
@@ -434,6 +436,7 @@ pub(crate) async fn revoke_user_sessions(
     }
     let now = now_unix(&*state.clock);
     let mut tx = immediate(&state).await?;
+    actor_still_owner(&mut tx, &auth.user).await?;
     users::by_id(&mut tx, &id)
         .await?
         .ok_or_else(|| no_such("user"))?;
@@ -473,6 +476,7 @@ pub(crate) async fn create_invite(
 ) -> Result<(StatusCode, Json<InviteCreated>), ApiError> {
     let now = now_unix(&*state.clock);
     let mut tx = immediate(&state).await?;
+    actor_still_owner(&mut tx, &auth.user).await?;
     let (token, invite) = invites::create(
         &mut tx,
         body.role.into(),
@@ -528,15 +532,17 @@ pub(crate) async fn list_invites(
         .acquire()
         .await
         .map_err(|e| internal(e, "cannot get a database connection"))?;
+    let open = invites::list_open(&mut c).await?;
+    // One lookup for every name, not two per invite.
+    let ids: Vec<String> = open
+        .iter()
+        .flat_map(|i| i.user_id.iter().cloned().chain([i.created_by.clone()]))
+        .collect();
+    let names = users::names_by_ids(&mut c, &ids).await?;
     let mut out = Vec::new();
-    for i in invites::list_open(&mut c).await? {
-        let claimed_by = match &i.user_id {
-            Some(uid) => users::by_id(&mut c, uid).await?.map(|u| u.username),
-            None => None,
-        };
-        let created_by = users::by_id(&mut c, &i.created_by)
-            .await?
-            .map(|u| u.username);
+    for i in open {
+        let claimed_by = i.user_id.as_ref().and_then(|uid| names.get(uid).cloned());
+        let created_by = names.get(&i.created_by).cloned();
         out.push(InviteView {
             status: match i.status(now) {
                 InviteStatus::Pending => "pending",
@@ -576,6 +582,7 @@ pub(crate) async fn revoke_invite(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = immediate(&state).await?;
+    actor_still_owner(&mut tx, &auth.user).await?;
     if !invites::revoke(&mut tx, &id).await? {
         return Err(no_such("invite"));
     }

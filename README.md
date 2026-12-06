@@ -170,6 +170,8 @@ All features below are planned. The milestone is shown next to each area.
 - Invite users by a 48-hour email link; they register a passkey or password plus TOTP.
 - Append-only, hash-chained audit log of actor, IP, action, target, before/after
   summary (never secret values) and result; export as JSON or CSV; kept 1 year by default.
+  An export is streamed: a CSV cut off by a server error has no end marker (a JSON one
+  loses its closing `]`), so check the last `seq` against the log before relying on it.
 
 ### CLI and API (planned: M0 skeleton, full commands M3)
 - The same binary is the CLI and also installs alone on Linux, macOS and Windows.

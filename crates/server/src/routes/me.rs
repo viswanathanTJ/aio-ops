@@ -408,7 +408,10 @@ pub(crate) async fn passkey_delete(
     let methods = settings::auth_methods(&mut tx).await?;
     let after = guards::factors(&mut tx, &auth.user.id).await?;
     if !guards::usable(methods, after) {
-        // Dropping `tx` puts the passkey back.
+        // Dropping `tx` puts the passkey back. Adding another passkey is not the
+        // only way out: an owner can also turn on the sign-in method the
+        // account's other credentials fit (Settings). The copy is fixed and
+        // names the step any account can take on its own.
         return Err(ApiError::conflict(
             "Add another passkey before removing this one.",
         ));
@@ -419,6 +422,10 @@ pub(crate) async fn passkey_delete(
 }
 
 /// Sets or changes the password. Changing needs the current one.
+///
+/// A wrong current password counts toward the same lockout keys as a password
+/// sign-in (`second_factor::attempt_keys`, via `guarded`), so guessing it here
+/// locks the account and the address out of signing in too.
 #[utoipa::path(
     post,
     path = "/api/me/password",

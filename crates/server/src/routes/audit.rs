@@ -326,6 +326,10 @@ pub(crate) async fn verify_audit(
 /// Downloads the log, oldest first, as JSON or CSV, honouring the list
 /// filters. The export is recorded (`audit.exported`) before the first byte
 /// is sent. Any signed-in role with sudo.
+///
+/// The body is streamed. A JSON export that is cut off by a server error has
+/// no closing `]`, so it does not parse; a CSV export just stops, with no end
+/// marker, so compare its last `seq` with the log before trusting it as complete.
 #[utoipa::path(
     get,
     path = "/api/audit/export",
@@ -388,7 +392,7 @@ pub(crate) async fn export_audit(
     let body = match q.format {
         ExportFormat::Json => {
             let mut w = JsonArrayWriter::default();
-            let (open, close) = (w.open(), JsonArrayWriter::default().close());
+            let (open, close) = (w.open(), w.close());
             let rows = entries.map_ok(move |e| Bytes::from(w.row(&e)));
             Body::from_stream(
                 stream::once(async move { Ok::<_, std::io::Error>(Bytes::from(open)) })

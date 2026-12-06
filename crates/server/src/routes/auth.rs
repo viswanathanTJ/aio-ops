@@ -309,13 +309,10 @@ pub(crate) async fn signin_password(
     }))
 }
 
-/// The enabled user a password-step ticket was issued for.
-async fn ticket_user(state: &AppState, ticket: &str, now: i64) -> Result<Option<User>, ApiError> {
-    let mut c = state
-        .db
-        .acquire()
-        .await
-        .map_err(|e| internal(e, "cannot get a database connection"))?;
+/// The enabled user a password-step ticket was issued for. A database error is
+/// an error (500), never "no such ticket" (401).
+async fn ticket_user(state: &AppState, ticket: &str, now: i64) -> Result<Option<User>, AuthError> {
+    let mut c = state.db.acquire().await?;
     let Some((Some(user_id), _)) =
         challenges::get_secret(&mut c, ticket, ChallengeKind::PasswordOk, now).await?
     else {
@@ -415,9 +412,7 @@ pub(crate) async fn signin_recovery(
     // so any failure leaves the code unused.
     let candidate = guarded(&state, &meta, &keys, "recovery", async {
         match (&body.ticket, &body.username) {
-            (Some(ticket), _) => ticket_user(&state, ticket, now)
-                .await
-                .map_err(|_| AuthError::Mismatch),
+            (Some(ticket), _) => ticket_user(&state, ticket, now).await,
             (None, Some(name)) => {
                 let mut c = state.db.acquire().await?;
                 Ok(users::by_username(&mut c, name).await?)

@@ -20,7 +20,7 @@ use crate::audit_ctx;
 use crate::extract::{ApiJson, ReqMeta, RequireOwner, RequireOwnerSudo};
 use crate::flows::EntryView;
 use crate::routes::settings::AllowlistScope;
-use crate::util::{Tx, audit_in, commit, immediate, internal, looks_like_proxy};
+use crate::util::{Tx, actor_still_owner, audit_in, commit, immediate, internal, looks_like_proxy};
 use crate::{ApiError, AppState, ErrorBody};
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -136,6 +136,7 @@ pub(crate) async fn add(
     let note = allowlist::clean_note(body.note.as_deref())?;
     let now = now_unix(&*state.clock);
     let mut tx = immediate(&state).await?;
+    actor_still_owner(&mut tx, &owner.0.user).await?;
     let entry = allowlist::add(&mut tx, net, note, &owner.0.user.id, now).await?;
     let after = allowlist::list(&mut tx).await?;
     if allowlist::would_block(&after, meta.ip) && body.confirm_self_block != Some(true) {
@@ -182,6 +183,7 @@ pub(crate) async fn remove(
     let Query(query) =
         query.map_err(|_| ApiError::validation("confirm_self_block must be true or false."))?;
     let mut tx = immediate(&state).await?;
+    actor_still_owner(&mut tx, &owner.0.user).await?;
     let before = allowlist::list(&mut tx).await?;
     let Some(gone) = before.iter().find(|e| e.id == id) else {
         return Err(ApiError::new(

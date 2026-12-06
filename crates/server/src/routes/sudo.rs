@@ -141,6 +141,25 @@ async fn confirm_password(
     second_factor::verify_totp(&state.db, &state.key, &auth.user.id, code, meta.ip, now).await
 }
 
+/// The audit entry for a sudo attempt: `auth.sudo` (Ok) or `auth.sudo_failed`
+/// (Denied), the same shape on both paths.
+fn sudo_entry(
+    action: &str,
+    auth: &AuthSession,
+    meta: &ReqMeta,
+    way: Way,
+    result: AuditResult,
+) -> aio_ops_audit::AuditEntry {
+    audit_ctx::entry(
+        action,
+        Some(&auth.user),
+        meta,
+        None,
+        serde_json::json!({ "method": way.as_str() }),
+        result,
+    )
+}
+
 /// Writes `auth.sudo_failed`, unless this address already used its share of
 /// failure rows for the minute.
 async fn audit_failed(
@@ -155,12 +174,11 @@ async fn audit_failed(
     }
     state
         .audit
-        .append(audit_ctx::entry(
+        .append(sudo_entry(
             "auth.sudo_failed",
-            Some(&auth.user),
+            auth,
             meta,
-            None,
-            serde_json::json!({ "method": way.as_str() }),
+            way,
             AuditResult::Denied,
         ))
         .await
@@ -293,14 +311,7 @@ pub(crate) async fn sudo_finish(
     audit_in(
         &state,
         &mut tx,
-        audit_ctx::entry(
-            "auth.sudo",
-            Some(&auth.user),
-            &meta,
-            None,
-            serde_json::json!({ "method": way.as_str() }),
-            AuditResult::Ok,
-        ),
+        sudo_entry("auth.sudo", &auth, &meta, way, AuditResult::Ok),
     )
     .await?;
     commit(tx).await?;
