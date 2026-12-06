@@ -158,10 +158,13 @@ pub fn drop_privileges(server_user: &str) -> anyhow::Result<()> {
 }
 
 /// Break-glass commands log to stderr (stdout carries their answer): `warn`
-/// unless `RUST_LOG` says otherwise.
+/// unless `RUST_LOG` says otherwise. Colour only when stderr is a terminal, so
+/// redirected logs stay plain text.
 pub fn init_tracing() {
+    use std::io::IsTerminal;
     let _ = tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
         )

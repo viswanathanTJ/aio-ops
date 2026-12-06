@@ -8,12 +8,14 @@ version mismatch. Frames are a 4-byte big-endian length plus a JSON body.
 Test aid for deploy/test/agent-root.sh; run as root inside the test container.
 """
 
+import grp
 import os
-import shutil
-import socketserver
+import socket
 import struct
 import sys
+import threading
 
+# Only modules that python3-minimal ships: no shutil, no socketserver.
 FAKE_HELLO = b'{"protocol":99,"version":"0.0.0-fake"}'
 
 
@@ -27,20 +29,16 @@ def read_exact(sock, n):
     return buf
 
 
-class Handler(socketserver.BaseRequestHandler):
-    def handle(self):
+def serve(conn):
+    with conn:
         while True:
-            header = read_exact(self.request, 4)
+            header = read_exact(conn, 4)
             if header is None:
                 return
             (length,) = struct.unpack(">I", header)
-            if length > 1 << 20 or read_exact(self.request, length) is None:
+            if length > 1 << 20 or read_exact(conn, length) is None:
                 return
-            self.request.sendall(struct.pack(">I", len(FAKE_HELLO)) + FAKE_HELLO)
-
-
-class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
+            conn.sendall(struct.pack(">I", len(FAKE_HELLO)) + FAKE_HELLO)
 
 
 def main():
@@ -49,10 +47,14 @@ def main():
     path = sys.argv[1]
     if os.path.exists(path):
         os.unlink(path)
-    with Server(path, Handler) as server:
-        shutil.chown(path, user="root", group="aio-ops")
-        os.chmod(path, 0o660)
-        server.serve_forever()
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(path)
+    os.chown(path, 0, grp.getgrnam("aio-ops").gr_gid)
+    os.chmod(path, 0o660)
+    server.listen(8)
+    while True:
+        conn, _ = server.accept()
+        threading.Thread(target=serve, args=(conn,), daemon=True).start()
 
 
 if __name__ == "__main__":

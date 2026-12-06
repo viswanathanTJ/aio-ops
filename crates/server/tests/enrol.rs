@@ -274,18 +274,16 @@ async fn new_passkey_signs_in_after_enrol() {
 async fn enrol_bodies_are_validated_as_json() {
     let e = acct::env().await;
     let (link, _) = reset(&e).await;
-    for uri in ["/api/enrol/passkey/finish"] {
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri(uri)
-            .header("x-enrol-token", &link.token)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from("{\"nope\":1}"))
-            .unwrap();
-        let (status, _, body) = send(&e.app, req).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
-        assert_eq!(body["error"], "validation");
-    }
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/enrol/passkey/finish")
+        .header("x-enrol-token", &link.token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{\"nope\":1}"))
+        .unwrap();
+    let (status, _, body) = send(&e.app, req).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "validation");
 }
 
 #[tokio::test]

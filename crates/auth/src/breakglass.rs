@@ -7,8 +7,9 @@ use crate::AuthError;
 use crate::enrol::ENROL_TTL_S;
 use crate::token::new_token;
 
-/// Takes away every way into the account except a fresh enrolment link, in one
-/// IMMEDIATE transaction (any failure leaves the account as it was):
+/// Resets a user's passkeys and issues an enrolment link, in one IMMEDIATE
+/// transaction (any failure leaves the account as it was). A password and
+/// authenticator app, if set, are untouched:
 ///
 /// 1. deletes the passkeys
 /// 2. revokes every session

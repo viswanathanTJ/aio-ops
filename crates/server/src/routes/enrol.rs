@@ -28,12 +28,18 @@ pub struct EnrolPasskeys {
     pub passkeys: Vec<PasskeyView>,
 }
 
-async fn user_for(state: &AppState, token: &EnrolToken) -> Result<aio_ops_auth::User, ApiError> {
-    let mut c = state
+async fn conn(
+    state: &AppState,
+) -> Result<aio_ops_db::sqlx::pool::PoolConnection<aio_ops_db::sqlx::Sqlite>, ApiError> {
+    state
         .db
         .acquire()
         .await
-        .map_err(|e| internal(e, "cannot get a database connection"))?;
+        .map_err(|e| internal(e, "cannot get a database connection"))
+}
+
+async fn user_for(state: &AppState, token: &EnrolToken) -> Result<aio_ops_auth::User, ApiError> {
+    let mut c = conn(state).await?;
     users::by_id(&mut c, &token.user_id)
         .await?
         .ok_or_else(ApiError::not_found)
@@ -53,11 +59,7 @@ pub(crate) async fn enrol_info(
     token: EnrolToken,
 ) -> Result<Json<EnrolInfo>, ApiError> {
     let user = user_for(&state, &token).await?;
-    let mut c = state
-        .db
-        .acquire()
-        .await
-        .map_err(|e| internal(e, "cannot get a database connection"))?;
+    let mut c = conn(&state).await?;
     let list = passkeys::list(&mut c, &user.id).await?;
     Ok(Json(EnrolInfo {
         username: user.username,
@@ -99,11 +101,7 @@ pub(crate) async fn enrol_passkey_finish(
     ApiJson(body): ApiJson<PasskeyFinishBody>,
 ) -> Result<Json<EnrolPasskeys>, ApiError> {
     flows::passkey_register_finish(&state, &token.user_id, body).await?;
-    let mut c = state
-        .db
-        .acquire()
-        .await
-        .map_err(|e| internal(e, "cannot get a database connection"))?;
+    let mut c = conn(&state).await?;
     let list = passkeys::list(&mut c, &token.user_id).await?;
     Ok(Json(EnrolPasskeys {
         passkeys: PasskeyView::all(&list)?,
