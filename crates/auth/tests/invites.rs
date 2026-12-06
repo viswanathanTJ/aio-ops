@@ -260,3 +260,47 @@ async fn revoke_deletes_pending_user_but_not_accepted_user() {
     assert!(!invites::revoke(&mut c, &unclaimed.id).await.unwrap());
     assert!(invites::list_open(&mut c).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn claim_with_a_reserved_username_is_a_validation_error_and_leaves_the_invite_open() {
+    let (_d, pool, by) = setup().await;
+    let (_t, inv) = make(&pool, &by, Role::Viewer).await;
+    let mut c = pool.acquire().await.unwrap();
+    for name in ["system", "CLI", "anonymous"] {
+        let err = invites::claim(&mut c, &inv.id, name, "X", None, NOW)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AuthError::Validation(_)), "{name}: {err:?}");
+    }
+    invites::claim(&mut c, &inv.id, "fine", "X", None, NOW)
+        .await
+        .expect("the invite is still unclaimed");
+}
+
+#[tokio::test]
+async fn complete_on_an_unclaimed_invite_conflicts() {
+    let (_d, pool, by) = setup().await;
+    let (_t, inv) = make(&pool, &by, Role::Viewer).await;
+    let mut c = pool.acquire().await.unwrap();
+    let err = invites::complete(&mut c, &inv.id, NOW + 1)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AuthError::Conflict(m) if m == "This invite can no longer be used."));
+    assert_eq!(invites::list_open(&mut c).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn removing_a_pending_user_cascades_to_its_invite() {
+    let (_d, pool, by) = setup().await;
+    let (token, inv) = make(&pool, &by, Role::Viewer).await;
+    let mut c = pool.acquire().await.unwrap();
+    let user = invites::claim(&mut c, &inv.id, "pend", "P", None, NOW)
+        .await
+        .unwrap();
+    users::delete(&mut c, &user.id).await.unwrap();
+    assert!(invites::list_open(&mut c).await.unwrap().is_empty());
+    assert!(matches!(
+        invites::lookup(&mut c, &token, NOW).await.unwrap(),
+        Lookup::Unknown
+    ));
+}

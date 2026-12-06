@@ -41,12 +41,17 @@ fn decode_fault(key: &str, e: &serde_json::Error) -> AuthError {
     ))
 }
 
-/// A stored JSON value, or the default when the key was never set.
-fn decode<T: DeserializeOwned + Default>(key: &str, raw: Option<&str>) -> Result<T, AuthError> {
-    raw.map_or_else(
-        || Ok(T::default()),
-        |raw| serde_json::from_str(raw).map_err(|e| decode_fault(key, &e)),
-    )
+/// A stored JSON value, or the default when the key was never set or holds
+/// something unreadable. A bad value is logged and never locks the panel out:
+/// the defaults are the anti-lockout (both methods) and strictest (whole-panel
+/// allowlist) choices.
+fn decode<T: DeserializeOwned + Default>(key: &str, raw: Option<&str>) -> T {
+    raw.map_or_else(T::default, |raw| {
+        serde_json::from_str(raw).unwrap_or_else(|e| {
+            tracing::warn!(key, error = %e, "unreadable setting, using the default");
+            T::default()
+        })
+    })
 }
 
 async fn get<T: DeserializeOwned + Default>(
@@ -56,7 +61,7 @@ async fn get<T: DeserializeOwned + Default>(
     let raw = sqlx::query_scalar!("SELECT value FROM settings WHERE key = ?", key)
         .fetch_optional(db)
         .await?;
-    decode(key, raw.as_deref())
+    Ok(decode(key, raw.as_deref()))
 }
 
 async fn set<T: Serialize>(
@@ -89,7 +94,7 @@ pub async fn allowlist_scope(db: &mut SqliteConnection) -> Result<AllowlistScope
 }
 
 /// The scope from its stored JSON; `None` (never set) is the default.
-pub(crate) fn decode_scope(raw: Option<&str>) -> Result<AllowlistScope, AuthError> {
+pub(crate) fn decode_scope(raw: Option<&str>) -> AllowlistScope {
     decode(SCOPE_KEY, raw)
 }
 
@@ -136,6 +141,35 @@ mod tests {
             .execute(db)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn malformed_methods_value_falls_back_with_warning() {
+        let (_d, pool) = conn().await;
+        let mut c = pool.acquire().await.unwrap();
+        for raw in ["not json", "{\"passkey\": 3}", "[]", "null"] {
+            sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
+                .bind(METHODS_KEY)
+                .bind(raw.to_owned())
+                .execute(&mut *c)
+                .await
+                .unwrap();
+            assert_eq!(
+                auth_methods(&mut c).await.unwrap(),
+                AuthMethods::default(),
+                "{raw}"
+            );
+        }
+        set_auth_methods(
+            &mut c,
+            AuthMethods {
+                passkey: false,
+                password_totp: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!auth_methods(&mut c).await.unwrap().passkey);
     }
 
     #[tokio::test]

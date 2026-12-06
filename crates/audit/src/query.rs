@@ -91,8 +91,9 @@ impl AuditFilter {
     }
 }
 
-/// The decodable entries among `rows`. An undecodable row is skipped:
-/// `verify` reports it.
+/// The decodable entries among `rows`. An undecodable row is skipped and only
+/// noted at debug level: `verify` is the authoritative reporter, and a warning
+/// per request would flood the log while one tampered row exists.
 fn decode_rows(rows: &[SqliteRow]) -> Vec<StoredEntry> {
     let mut entries = Vec::with_capacity(rows.len());
     for row in rows {
@@ -100,7 +101,7 @@ fn decode_rows(rows: &[SqliteRow]) -> Vec<StoredEntry> {
             Some(e) => entries.push(e),
             None => {
                 let seq: i64 = row.try_get("seq").unwrap_or_default();
-                tracing::warn!(seq, "audit row cannot be decoded");
+                tracing::debug!(seq, "audit row cannot be decoded");
             }
         }
     }

@@ -376,6 +376,21 @@ async fn spend_ticket(state: &AppState, ticket: &str, now: i64) -> Result<(), Ap
         .ok_or_else(ApiError::unauthorized)
 }
 
+/// Counts a failed recovery attempt and returns its error (`Locked` on the
+/// failure that trips the lock, else `Mismatch`).
+async fn recovery_denied(state: &AppState, meta: &ReqMeta, keys: &[String], now: i64) -> ApiError {
+    let counted = guarded(state, meta, keys, "recovery", async {
+        Err::<std::convert::Infallible, _>(
+            second_factor::recovery_failed(&state.db, meta.ip, now).await,
+        )
+    })
+    .await;
+    match counted {
+        Err(e) => e,
+        Ok(never) => match never {},
+    }
+}
+
 /// Signs in with a one-time recovery code.
 #[utoipa::path(
     post,
@@ -411,19 +426,15 @@ pub(crate) async fn signin_recovery(
         }
     })
     .await?;
-    let mut tx = immediate(&state).await?;
-    let Some(user) =
-        second_factor::spend_recovery_in(&mut tx, &state.key, candidate, &body.code, now).await?
-    else {
-        drop(tx);
-        return guarded(&state, &meta, &keys, "recovery", async {
-            Err::<std::convert::Infallible, _>(
-                second_factor::recovery_failed(&state.db, meta.ip, now).await,
-            )
-        })
-        .await
-        .map(|never| match never {});
+    // No usable candidate: nothing to spend, so no write transaction either.
+    let Some(user) = second_factor::recovery_candidate(candidate) else {
+        return Err(recovery_denied(&state, &meta, &keys, now).await);
     };
+    let mut tx = immediate(&state).await?;
+    if !second_factor::spend_recovery_in(&mut tx, &state.key, &user, &body.code, now).await? {
+        drop(tx);
+        return Err(recovery_denied(&state, &meta, &keys, now).await);
+    }
     if let Some(ticket) = &body.ticket {
         challenges::delete_secret(&mut tx, ticket).await?;
     }

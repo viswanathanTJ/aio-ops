@@ -70,3 +70,44 @@ async fn issue(config: Config, actor: String) -> anyhow::Result<Outcome> {
         "Setup link (valid 30 minutes): {url}"
     )))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aio_ops_db::sqlx;
+
+    #[tokio::test]
+    async fn issue_rolls_back_when_the_audit_entry_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            data_dir: dir.path().join("data"),
+            ..Config::default()
+        };
+        let db = db_cmd::open(config.clone()).await.unwrap();
+        let now = now_unix(&*db.clock);
+        let earlier = setup::issue_token(&db.pool, now).await.unwrap();
+        sqlx::query(
+            "CREATE TRIGGER block_audit BEFORE INSERT ON audit_log \
+             BEGIN SELECT RAISE(ABORT, 'blocked'); END",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let err = issue(config, "tester".to_owned()).await.err();
+        let text = format!(
+            "{:#}",
+            err.expect("the command must fail, printing no link")
+        );
+        assert!(text.contains("audit entry"), "{text}");
+        let mut c = db.pool.acquire().await.unwrap();
+        assert!(
+            setup::check_token(&mut c, &earlier, now).await.unwrap(),
+            "the earlier link is not retired"
+        );
+        let tokens: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM setup_tokens")
+            .fetch_one(&mut *c)
+            .await
+            .unwrap();
+        assert_eq!(tokens, 1, "no new link was stored");
+    }
+}

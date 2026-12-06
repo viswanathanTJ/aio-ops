@@ -155,7 +155,7 @@ pub async fn snapshot(db: &mut SqliteConnection) -> Result<Snapshot, AuthError> 
     )
     .fetch_all(db)
     .await?;
-    let scope = settings::decode_scope(rows.first().and_then(|r| r.scope.as_deref()))?;
+    let scope = settings::decode_scope(rows.first().and_then(|r| r.scope.as_deref()));
     let entries = rows
         .into_iter()
         .filter_map(|r| {

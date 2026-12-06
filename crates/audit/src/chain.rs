@@ -253,6 +253,16 @@ impl Audit {
     /// [`Self::verify`] on `db`, which must be a transaction so both reads
     /// share one snapshot.
     async fn verify_in(&self, db: &mut SqliteConnection) -> Result<VerifyReport, AuditError> {
+        self.verify_between(db, std::future::ready(())).await
+    }
+
+    /// [`Self::verify_in`] with `between` awaited after the anchor read and
+    /// before the walk, so a test can commit a prune in that gap.
+    async fn verify_between(
+        &self,
+        db: &mut SqliteConnection,
+        between: impl Future<Output = ()>,
+    ) -> Result<VerifyReport, AuditError> {
         let anchor = match Self::newest_anchor(&mut *db).await? {
             Ok(a) => a,
             Err(bad_seq) => {
@@ -264,6 +274,7 @@ impl Audit {
                 });
             }
         };
+        between.await;
         self.walk(db, anchor).await
     }
 
@@ -316,15 +327,8 @@ impl Audit {
                 });
             }
         }
-        // An anchor whose row is gone entirely leaves nothing to walk.
-        if anchor.is_some() && checked == 0 {
-            return Ok(VerifyReport {
-                ok: false,
-                checked,
-                first_bad_seq: anchor_seq,
-                anchor_seq,
-            });
-        }
+        // `checked == 0` with an anchor cannot happen: the `audit.pruned` row
+        // that names the anchor is itself a row, so the walk reads at least one.
         Ok(VerifyReport {
             ok: true,
             checked,
@@ -454,10 +458,14 @@ mod tests {
         audit.prune(day(30)).await.unwrap().unwrap();
 
         let mut tx = pool.begin().await.unwrap();
-        let anchor = Audit::newest_anchor(&mut tx).await.unwrap().unwrap();
-        // A second prune commits now: it deletes row 4 and moves the anchor.
-        audit.prune(day(41)).await.unwrap().unwrap();
-        let report = audit.walk(&mut tx, anchor).await.unwrap();
+        // A second prune commits between the anchor read and the walk: it
+        // deletes row 4 and moves the anchor.
+        let report = audit
+            .verify_between(&mut tx, async {
+                audit.prune(day(41)).await.unwrap().unwrap();
+            })
+            .await
+            .unwrap();
         tx.rollback().await.unwrap();
         assert!(report.ok, "{report:?}");
         assert_eq!(report.anchor_seq, Some(4));

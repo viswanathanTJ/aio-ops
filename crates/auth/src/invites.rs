@@ -209,6 +209,8 @@ pub async fn list_open(db: &mut SqliteConnection) -> Result<Vec<Invite>, AuthErr
     .collect()
 }
 
+const BUSY: &str = "This invite is already being used.";
+
 /// Creates the invitee (disabled, with the invite's role) and binds the
 /// invite to them. Run it in the caller's IMMEDIATE transaction: a `Conflict`
 /// means the caller drops the transaction. A claim that finds the invite taken
@@ -252,8 +254,6 @@ pub async fn claim(
     }
     Ok(user)
 }
-
-const BUSY: &str = "This invite is already being used.";
 
 /// Spends the invite and enables its claimed user.
 pub async fn complete(

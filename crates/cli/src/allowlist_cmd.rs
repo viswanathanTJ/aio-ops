@@ -171,4 +171,35 @@ mod tests {
         let mut c = pool.acquire().await.unwrap();
         assert!(allowlist::list(&mut c).await.unwrap().is_empty());
     }
+
+    #[tokio::test]
+    async fn remove_rolls_back_when_the_audit_entry_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = aio_ops_core::Config {
+            data_dir: dir.path().join("data"),
+            ..aio_ops_core::Config::default()
+        };
+        let db = crate::db_cmd::open(config).await.unwrap();
+        add(
+            crate::db_cmd::open(db.config.clone()).await.unwrap(),
+            "203.0.113.7".to_owned(),
+            None,
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER block_audit BEFORE INSERT ON audit_log \
+             BEGIN SELECT RAISE(ABORT, 'blocked'); END",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let pool = db.pool.clone();
+        let err = remove(db, "203.0.113.7".to_owned()).await.err();
+        let text = format!("{:#}", err.expect("the command must fail"));
+        assert!(text.contains("audit entry"), "{text}");
+        let mut c = pool.acquire().await.unwrap();
+        let entries = allowlist::list(&mut c).await.unwrap();
+        assert_eq!(entries.len(), 1, "the entry survives the rollback");
+    }
 }

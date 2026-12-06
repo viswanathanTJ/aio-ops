@@ -843,14 +843,59 @@ async fn recovery_signin_failing_after_the_spend_keeps_the_code_and_makes_no_ses
     assert_eq!(body["recovery_codes_left"], 9);
 }
 
+/// Which candidate a recovery attempt resolves to.
+#[derive(Clone, Copy, Debug)]
+enum Who {
+    ByUsername,
+    ByTicket,
+    DisabledUser,
+    UnknownUser,
+}
+
 #[tokio::test]
 async fn wrong_recovery_code_is_counted_after_the_rollback() {
-    let e = env().await;
-    let a = add(&e, "alice", false, false, true, true).await;
-    for _ in 0..lockout::MAX_FAILURES {
-        let (status, ..) = recovery_step(&e.app, None, Some("alice"), "AAAAA-AAAAA").await;
-        assert!(status == StatusCode::UNAUTHORIZED || status == StatusCode::TOO_MANY_REQUESTS);
+    for who in [
+        Who::ByUsername,
+        Who::ByTicket,
+        Who::DisabledUser,
+        Who::UnknownUser,
+    ] {
+        let e = env().await;
+        let a = add(&e, "alice", true, true, false, true).await;
+        if matches!(who, Who::DisabledUser) {
+            let mut c = e.st.db.acquire().await.unwrap();
+            let id = users::by_username(&mut c, "alice")
+                .await
+                .unwrap()
+                .unwrap()
+                .id;
+            users::set_disabled(&mut c, &id, Some(e.now()))
+                .await
+                .unwrap();
+        }
+        let t = if matches!(who, Who::ByTicket) {
+            Some(ticket(&e, &a).await)
+        } else {
+            None
+        };
+        let name = match who {
+            Who::ByTicket => None,
+            Who::UnknownUser => Some("nobody"),
+            _ => Some("alice"),
+        };
+        for n in 1..lockout::MAX_FAILURES {
+            let (status, ..) = recovery_step(&e.app, t.as_deref(), name, "AAAAA-AAAAA").await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{who:?} failure {n}");
+        }
+        let fifth = recovery_step(&e.app, t.as_deref(), name, "AAAAA-AAAAA").await;
+        assert_locked(&fifth);
+        // Even a right code is refused while the address is locked.
+        assert_locked(&recovery_step(&e.app, t.as_deref(), name, &a.codes[0]).await);
+        let locked = audit_rows(&e)
+            .await
+            .into_iter()
+            .filter(|(a, _)| a == "auth.locked")
+            .count();
+        assert_eq!(locked, 1, "{who:?}: one audit row for the lock");
     }
-    let (status, ..) = recovery_step(&e.app, None, Some("alice"), &a.codes[0]).await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 }

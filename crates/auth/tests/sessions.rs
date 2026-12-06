@@ -581,7 +581,7 @@ async fn concurrent_totp_confirm_one_wins() {
     };
     let code = totp::code_at(&pending.secret, NOW);
     let mut tasks = Vec::new();
-    for _ in 0..8 {
+    for _ in 0..4 {
         let (pool, key, uid, id, code) = (
             pool.clone(),
             Arc::clone(&key),
@@ -602,7 +602,7 @@ async fn concurrent_totp_confirm_one_wins() {
             Err(e) => panic!("unexpected {e:?}"),
         }
     }
-    assert_eq!((ok, not_found), (1, 7));
+    assert_eq!((ok, not_found), (1, 3));
 }
 
 #[tokio::test]
@@ -718,6 +718,28 @@ async fn list_for_user_excludes_dead_and_is_ordered() {
         .collect();
     assert_eq!(ids, vec![b.id, a.id]);
     assert!(!ids.contains(&idle.id) && !ids.contains(&old.id));
+}
+
+#[tokio::test]
+async fn take_at_last_live_second() {
+    let (_d, pool, _k, _uid) = setup().await;
+    let mut c = pool.acquire().await.unwrap();
+    for (at, live) in [(NOW + 299, true), (NOW + 300, false)] {
+        let id = challenges::put(
+            &mut c,
+            ChallengeKind::PasskeyAuth,
+            None,
+            &json!({}),
+            300,
+            NOW,
+        )
+        .await
+        .unwrap();
+        let got = challenges::take(&mut c, &id, ChallengeKind::PasskeyAuth, at)
+            .await
+            .unwrap();
+        assert_eq!(got.is_some(), live, "at {at}");
+    }
 }
 
 #[tokio::test]

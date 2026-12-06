@@ -340,3 +340,21 @@ async fn overview_counts() {
     assert_eq!(ov[1].user.id, viewer.id);
     assert!(ov[2].pending);
 }
+
+#[tokio::test]
+async fn a_disabled_owner_can_be_demoted_and_removed_while_another_owner_is_enabled() {
+    let (_d, pool) = setup().await;
+    let a = user(&pool, "alice", Role::Owner).await;
+    let b = user(&pool, "bob", Role::Owner).await;
+    let c2 = user(&pool, "carol", Role::Owner).await;
+    let mut c = pool.acquire().await.unwrap();
+    users::set_disabled(&mut c, &b.id, Some(5)).await.unwrap();
+    users::set_disabled(&mut c, &c2.id, Some(5)).await.unwrap();
+    let ch = user_admin::change_role(&mut c, &a, &b.id, Role::Viewer, NOW)
+        .await
+        .unwrap();
+    assert_eq!((ch.from, ch.to), (Role::Owner, Role::Viewer));
+    let gone = user_admin::remove(&mut c, &a, &c2.id).await.unwrap();
+    assert_eq!(gone.id, c2.id);
+    assert_eq!(users::enabled_owner_count(&mut c).await.unwrap(), 1);
+}

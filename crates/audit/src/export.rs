@@ -50,7 +50,7 @@ pub fn csv_row(e: &StoredEntry) -> String {
         csv_cell(e.user_agent.as_deref().unwrap_or_default()),
         csv_cell(&e.action),
         csv_cell(e.target.as_deref().unwrap_or_default()),
-        Cow::Owned(csv_cell(&summary).into_owned()),
+        csv_cell(&summary),
         csv_cell(&e.result),
         Cow::Owned(hex::encode(&e.prev_hash)),
         Cow::Owned(hex::encode(&e.hash)),

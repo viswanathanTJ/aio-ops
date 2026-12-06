@@ -147,6 +147,9 @@ mod tests {
             .execute(&mut *c)
             .await
             .unwrap();
+            aio_ops_auth::sessions::create(&mut c, &u.id, None, None, now)
+                .await
+                .unwrap();
             sqlx::query(
                 "CREATE TRIGGER block_audit BEFORE INSERT ON audit_log \
                  BEGIN SELECT RAISE(ABORT, 'blocked'); END",
@@ -161,9 +164,17 @@ mod tests {
             "alice".to_owned(),
         )
         .await;
-        assert!(err.is_err(), "the command must fail, printing no link");
+        let text = format!(
+            "{:#}",
+            err.err().expect("the command must fail, printing no link")
+        );
+        assert!(text.contains("audit entry"), "{text}");
         let mut c = db.pool.acquire().await.unwrap();
         assert_eq!(passkeys::count(&mut c, &uid).await.unwrap(), 1);
+        let live = aio_ops_auth::sessions::list_for_user(&mut c, &uid, now)
+            .await
+            .unwrap();
+        assert_eq!(live.len(), 1, "the sessions were not revoked");
         let links: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM enrolment_links")
             .fetch_one(&mut *c)
             .await

@@ -43,9 +43,11 @@ impl Audit {
         let anchor: Option<i64> = bounds.try_get("anchor")?;
         let first: Option<i64> = bounds.try_get("first")?;
         let (Some(anchor_seq), Some(first)) = (anchor, first) else {
+            tx.rollback().await?;
             return Ok(None);
         };
         if anchor_seq <= first {
+            tx.rollback().await?;
             return Ok(None);
         }
         let anchor_hash: Vec<u8> = sqlx::query_scalar("SELECT hash FROM audit_log WHERE seq = ?")

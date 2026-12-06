@@ -76,6 +76,10 @@ pub fn fold_username(raw: &str) -> Result<String, AuthError> {
     }
 }
 
+/// Names no person may take: the audit log uses them for actor kinds, so a user
+/// called one would read as the system, the CLI or an anonymous caller.
+const RESERVED_USERNAMES: [&str; 3] = ["system", "cli", "anonymous"];
+
 /// The WebAuthn user handle: the ULID's 16 bytes as a UUID.
 ///
 /// An `id` that is not a ULID is a `Validation` error.
@@ -170,6 +174,11 @@ async fn insert(
     disabled_at: Option<i64>,
 ) -> Result<User, AuthError> {
     let username = fold_username(username)?;
+    if RESERVED_USERNAMES.contains(&username.as_str()) {
+        return Err(AuthError::Validation(
+            "That username is reserved. Choose another.".to_owned(),
+        ));
+    }
     let id = Ulid::generate().to_string();
     let role = role.as_str();
     sqlx::query!(
@@ -381,13 +390,17 @@ pub async fn record_totp_step(
 
 /// Removes the password hash and the TOTP seed together (account recovery).
 pub async fn clear_totp_and_password(db: &mut SqliteConnection, id: &str) -> Result<(), AuthError> {
-    sqlx::query!(
+    let updated = sqlx::query!(
         "UPDATE users SET password_hash = NULL, totp_secret = NULL, totp_last_step = NULL \
          WHERE id = ?",
         id
     )
     .execute(db)
-    .await?;
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        return Err(AuthError::NotFound);
+    }
     Ok(())
 }
 

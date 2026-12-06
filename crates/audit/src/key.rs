@@ -259,8 +259,8 @@ mod tests {
     fn stray_tmp_is_swept() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("local.key");
-        let stray = dir.path().join(".local.key.99999.tmp");
-        let other = dir.path().join(".other.key.99999.tmp");
+        let stray = dir.path().join(".local.key.4294967295.tmp");
+        let other = dir.path().join(".other.key.4294967295.tmp");
         fs::write(&stray, b"partial").unwrap();
         fs::write(&other, b"unrelated").unwrap();
         LocalKey::load_or_create(&path).unwrap();
