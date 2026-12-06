@@ -389,8 +389,8 @@ pub(crate) async fn invite_totp_confirm(
     path = "/api/invite/finish",
     responses(
         (status = 200, description = "Signed in, with the recovery codes", body = InviteFinished),
-        (status = 404, description = "The link is wrong or used", body = ErrorBody),
-        (status = 409, description = "No usable sign-in method yet, or the invite was used meanwhile", body = ErrorBody),
+        (status = 404, description = "The link is wrong or used, including losing a race with a concurrent finisher", body = ErrorBody),
+        (status = 409, description = "No usable sign-in method yet", body = ErrorBody),
         (status = 410, description = "The invite has expired (code `expired`)", body = ErrorBody),
     )
 )]
@@ -412,7 +412,7 @@ pub(crate) async fn invite_finish(
         ));
     }
     let codes = flows::recovery_new_set_in(&state, &mut tx, &claimed.user_id).await?;
-    // Loses here, as a 409, if a concurrent finisher spent the invite first.
+    // A concurrent finisher that spent the invite first makes this a 404 (a used invite is gone).
     let user = invites::complete(&mut tx, &claimed.invite.id, now).await?;
     audit_in(
         &state,

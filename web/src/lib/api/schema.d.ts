@@ -2432,7 +2432,7 @@ export interface operations {
                     "application/json": components["schemas"]["InviteFinished"];
                 };
             };
-            /** @description The link is wrong or used */
+            /** @description The link is wrong or used, including losing a race with a concurrent finisher */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -2441,7 +2441,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description No usable sign-in method yet, or the invite was used meanwhile */
+            /** @description No usable sign-in method yet */
             409: {
                 headers: {
                     [name: string]: unknown;
