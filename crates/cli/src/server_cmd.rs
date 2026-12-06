@@ -7,7 +7,8 @@ use aio_ops_core::Config;
 
 pub(crate) fn load_config(path: Option<&Path>) -> Result<Config, ExitCode> {
     let env: Vec<(String, String)> = std::env::vars().collect();
-    Config::load(path, &env).map_err(|e| {
+    let path = aio_ops_core::config_path(path, Path::new(aio_ops_core::DEFAULT_CONFIG_PATH));
+    Config::load(path.as_deref(), &env).map_err(|e| {
         eprintln!("{e}");
         ExitCode::from(2)
     })
