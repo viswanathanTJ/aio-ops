@@ -73,6 +73,20 @@ where
         })
 }
 
+/// The config file `install.sh` writes. Used when `--config` is not given.
+pub const DEFAULT_CONFIG_PATH: &str = "/etc/aio-ops/config.toml";
+
+/// The config file to read: the explicit `--config` path, else `default` if it
+/// exists, else none (built-in defaults). Without this, a bare `aio-ops setup-token`
+/// on an installed server would ignore its `public_url` and print a localhost link.
+pub fn config_path(explicit: Option<&Path>, default: &Path) -> Option<PathBuf> {
+    match explicit {
+        Some(p) => Some(p.to_owned()),
+        None if default.is_file() => Some(default.to_owned()),
+        None => None,
+    }
+}
+
 impl Config {
     /// Load defaults, then the file at `path` (required to exist when given),
     /// then overrides from `env` (the full environment; non-`AIO_OPS_` keys are ignored).
@@ -220,6 +234,24 @@ mod tests {
         assert_eq!(c.agent_socket, PathBuf::from("/run/aio-ops/agent.sock"));
         assert_eq!(c.server_user, "aio-ops");
         assert!(c.trusted_proxies.is_empty());
+    }
+
+    #[test]
+    fn config_path_prefers_explicit_then_existing_default() {
+        let dir = std::env::temp_dir().join(format!("aio-ops-core-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let default = dir.join("config.toml");
+        let explicit = dir.join("other.toml");
+        let _ = std::fs::remove_file(&default);
+        assert_eq!(config_path(None, &default), None);
+        assert_eq!(
+            config_path(Some(&explicit), &default),
+            Some(explicit.clone())
+        );
+        std::fs::write(&default, "").unwrap();
+        assert_eq!(config_path(None, &default), Some(default.clone()));
+        assert_eq!(config_path(Some(&explicit), &default), Some(explicit));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

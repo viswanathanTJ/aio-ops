@@ -201,9 +201,108 @@ All features below are planned. The milestone is shown next to each area.
 
 ## Using AIO Ops
 
+### Install on a server
+
+AIO Ops runs as two systemd services behind your own TLS reverse proxy:
+
+- `aio-ops-agent` runs as root. It accepts commands only from the server, over a Unix socket.
+- `aio-ops-server` runs as the unprivileged `aio-ops` user, serving the web UI and API on
+  `127.0.0.1:8484`.
+
+The steps below use Ubuntu with nginx and certbot. Replace `ops.example.com` with your
+domain throughout.
+
+**1. Point a DNS name at the server.** Create an `A` record (and an `AAAA` record if you
+use IPv6) for `ops.example.com`. Passkeys need a real domain, so a bare IP address won't
+work. If your DNS provider offers a proxy (for example Cloudflare's orange cloud), use
+DNS-only. Otherwise AIO Ops sees the proxy's address instead of the visitor's, and the
+IP allowlist and per-IP limits stop working (see "Behind a reverse proxy" below).
+
+**2. Install the binary, user, config and services.** `install.sh` downloads the release,
+checks it against `SHA256SUMS`, and stops without changing anything if the checksum fails:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/viswanathanTJ/aio-ops/main/deploy/install.sh
+sudo bash install.sh --no-start                     # latest release
+sudo bash install.sh --version v0.0.1 --no-start    # or a specific one
+```
+
+While the repository is private, set `GITHUB_TOKEN` (`sudo GITHUB_TOKEN=... bash install.sh`),
+or install offline. To install offline, put the release tarball, its `SHA256SUMS` and
+`deploy/install.sh` in one folder on the server and run:
+
+```sh
+sudo bash install.sh --from-file aio-ops-v0.0.1-x86_64-linux-musl.tar.gz --no-start
+```
+
+The installer creates the following, and only these:
+
+| Path | What it is |
+|---|---|
+| `/usr/local/bin/aio-ops` | The single binary, used for the server, the agent and the CLI. |
+| `aio-ops` system user and group | The account the web server runs as. |
+| `/etc/aio-ops/config.toml` | Configuration. Never overwritten on a re-run. |
+| `/var/lib/aio-ops` | Database and keys. Mode 0700, owned by `aio-ops`. |
+| `/etc/systemd/system/aio-ops-{agent,server}.service` | The two units. |
+
+`--no-start` installs everything without enabling the services, so you can set the public
+URL first. Without `--no-start` the installer won't start anything while `public_url` is
+still the `ops.example.com` placeholder.
+
+**3. Set your public URL.** It must match the address users open in the browser, because
+passkeys and invite links depend on it:
+
+```sh
+sudo sed -i 's|^public_url = .*|public_url = "https://ops.example.com"|' /etc/aio-ops/config.toml
+```
+
+**4. Add the nginx site.** Send the client address in `X-Forwarded-For`. AIO Ops trusts that
+header only from `trusted_proxies` (by default `127.0.0.1/32`):
+
+```sh
+sudo tee /etc/nginx/sites-available/ops.example.com.conf >/dev/null <<'EOF'
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ops.example.com;
+
+    location / {
+        proxy_pass http://127.0.0.1:8484;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+EOF
+sudo ln -s /etc/nginx/sites-available/ops.example.com.conf /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+**5. Get a TLS certificate.** certbot edits only this site and redirects HTTP to HTTPS:
+
+```sh
+sudo certbot --nginx -d ops.example.com --redirect
+```
+
+**6. Start the services and check them:**
+
+```sh
+sudo systemctl enable --now aio-ops-agent aio-ops-server
+curl -s http://127.0.0.1:8484/api/health      # {"status":"ok","version":"0.0.1","agent":"up"}
+curl -s https://ops.example.com/api/health    # the same, through nginx and TLS
+```
+
+If `agent` is not `up`, read `journalctl -u aio-ops-agent -u aio-ops-server -n 50`.
+
+To **upgrade**, run `sudo bash install.sh --version vX.Y.Z` (without `--no-start`). It keeps
+your config and data, and restarts both services onto the new binary. To **uninstall**,
+run `sudo systemctl disable --now aio-ops-agent aio-ops-server`, then delete the files in
+the table. Back up `/var/lib/aio-ops` first, because it holds your users and audit log.
+
 ### First-run setup
 
-Install and start the server (see the install notes for your platform), then:
+With the services running:
 
 1. Get the setup link. The server prints a new link to its log at every start while
    setup is open, and each new link replaces the earlier one, so after a restart use the
