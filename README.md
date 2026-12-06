@@ -9,7 +9,7 @@ Kuma), a backup UI (Backrest), a metrics agent (Beszel, Netdata) and
 hand-written nginx, certbot and cron scripts. It is written in Rust and targets
 under 60 MB of RAM and under 1% CPU at idle.
 
-**Status: early development. Milestone M0 (Foundation) is in progress. Nothing is usable yet.**
+**Status: M0a and M0b done: setup and sign-in work; users, roles and the audit screen arrive in M0c.**
 
 ## Design principles
 
@@ -27,7 +27,7 @@ under 60 MB of RAM and under 1% CPU at idle.
 All features below are planned. The milestone is shown next to each area.
 
 ### First-run setup and hardening (planned: M0)
-- One-time setup token printed at install; expires after 30 minutes or first use.
+- One-time setup token printed at install; expires after 30 minutes or first use. (M0b)
 - Setup finishes only after one passkey (a second is optional), acknowledged recovery codes, a
   downloaded recovery kit, an IP allowlist decision and a passing notification test.
 - Discovery (read-only) of containers, compose projects, systemd services,
@@ -37,16 +37,17 @@ All features below are planned. The milestone is shown next to each area.
   firewall, ports bypassing the proxy, pending updates, reboot required, fail2ban.
 
 ### Authentication and access (planned: M0)
-- Sign in with passkey (primary), SSO (Google or any OIDC, email allowlist), or
-  password plus a mandatory second factor. There is no password-only sign-in.
+- Sign in with passkey (primary; usernameless), SSO (Google or any OIDC, email allowlist), or
+  password plus a mandatory second factor. There is no password-only sign-in. Passkey, password plus TOTP and recovery codes work today (M0b); SSO is later.
 - Secrets step-up: any secret create, show, edit or delete needs a fresh passkey
   check (5 minutes).
 - Sudo mode: users, sign-in methods, allowlist, production deploys, deletes and
-  restores need a fresh passkey check (10 minutes).
-- IP allowlist (IPs or CIDRs), new-IP approval link by Telegram or email, and
+  restores need a fresh passkey check (10 minutes). Changing your own credentials
+  already asks for it (M0b).
+- IP allowlist (IPs or CIDRs) with two scopes and a self-block guard (M0b), new-IP approval link by Telegram or email, and
   optional trusted networks (Tailscale, WireGuard, NetBird, ZeroTier, custom CIDR).
-- Break-glass over SSH to add an IP or reset passkeys (audited).
-- Sessions with 12-hour idle and 7-day absolute limits, listed per device and revocable.
+- Break-glass over SSH to add an IP or reset passkeys (M0b, audited).
+- Sessions with 12-hour idle and 7-day absolute limits, listed per device and revocable (M0b).
 
 ### Containers and compose (planned: M2)
 - Apps with environments (for example `prod`, `pre`), each with a source, tag
@@ -192,6 +193,90 @@ All features below are planned. The milestone is shown next to each area.
   with hard size caps.
 - Tabs, search in scrollback, per-app snippets that are never auto-run, and an admin
   view with kill session and read-only live watch.
+
+## Using AIO Ops (M0b)
+
+### First-run setup
+
+Install and start the server (see the install notes for your platform), then:
+
+1. Get the setup link. The server prints it to its log at first start:
+   `journalctl -u aio-ops-server -n 50`. If it has scrolled away or expired, run
+   `sudo aio-ops setup-token` on the server. It prints a fresh link that works for
+   30 minutes and replaces any earlier link. Once setup is complete the command refuses.
+2. Open the link in your browser, for example `https://ops.example.com/setup?token=...`.
+3. Pick a username and register one passkey (a second one is optional).
+4. Save the 10 recovery codes and tick the acknowledgement.
+5. Download the recovery kit (see below).
+6. Decide the IP allowlist: add your current IP, or leave it empty for now.
+   An empty allowlist lets everyone in, and the owner sees a banner saying so.
+7. Run the notification test and finish. You are signed in as the Owner.
+
+### Signing in and recovery
+
+- **Passkey.** Press "Sign in with a passkey". It is usernameless: the browser
+  offers the passkeys it holds for the panel, so you do not type a username.
+- **Password plus TOTP.** Enter username and password, then the 6-digit code from
+  your authenticator app. There is no password-only sign-in.
+- **Recovery codes.** Each of the 10 codes works once. Recovery-code sign-in is
+  always available, whatever the sign-in method toggles say, so you cannot lock
+  yourself out by switching methods off. Regenerate the codes in your account
+  settings when you run low.
+- **Changing your own credentials** (adding or removing a passkey, setting or
+  changing the password, enrolling or turning off TOTP, regenerating recovery
+  codes) asks you to confirm with sudo, which means re-authenticating. Sudo lasts
+  10 minutes and honours the enabled sign-in methods.
+- **Lockout.** After 5 failed attempts you see "Too many attempts. Try again in 15
+  minutes." and sign-in is refused until the 15 minutes pass.
+
+### IP allowlist and break-glass
+
+The allowlist (IP addresses or CIDR ranges, for example `203.0.113.0/24`) has two scopes:
+
+- **Whole panel:** requests from other IPs get no access at all.
+- **Sensitive actions only:** anyone can sign in, but sensitive actions are refused
+  from other IPs.
+
+An empty allowlist means everyone is allowed, and the owner sees a banner. A change
+that would block your own IP asks you to type a confirmation first. Deploy hooks
+(`/hooks/*`) are exempt; they use their own bearer tokens.
+
+If you are locked out, use break-glass. Run these as root over SSH on the server.
+They work while the server runs and change the database directly:
+
+```sh
+sudo aio-ops allowlist add 203.0.113.7 --note "home"   # let an IP back in
+sudo aio-ops allowlist list
+sudo aio-ops allowlist remove 203.0.113.7              # an entry, a range or its id
+sudo aio-ops user list
+sudo aio-ops user reset-passkeys alice
+```
+
+`aio-ops user reset-passkeys <user>` prints a single-use enrolment link, valid for
+30 minutes (a newer link replaces it). It removes the user's passkeys, signs out
+every session and deletes the recovery codes. The password and TOTP stay as they
+are. The enrolment page registers a new passkey and issues new recovery codes.
+
+The **recovery kit** is a text file you download during setup. It holds the panel
+URL, your username, the 10 recovery codes and the two break-glass commands above
+(`aio-ops allowlist add` and `aio-ops user reset-passkeys`). Keep it somewhere
+safe and offline.
+
+### CLI reference
+
+| Command | What it does |
+|---|---|
+| `aio-ops version` | Print the version. |
+| `aio-ops server [--config <CONFIG>]` | Run the web server. |
+| `aio-ops agent [--config <CONFIG>]` | Run the privileged root agent. |
+| `aio-ops setup-token [--config <CONFIG>]` | Print a fresh first-run setup link (30 minutes, replaces the earlier link, refuses once setup is done). |
+| `aio-ops allowlist add <IP_OR_CIDR> [--note <NOTE>] [--config <CONFIG>]` | Add an IP address or CIDR range to the allowlist (note at most 200 characters). |
+| `aio-ops allowlist list [--config <CONFIG>]` | List the allowlist. |
+| `aio-ops allowlist remove <IP_OR_CIDR_OR_ID> [--config <CONFIG>]` | Remove an entry, a range or an entry id. Removing the last entry opens the panel to every IP. |
+| `aio-ops user list [--config <CONFIG>]` | List users. |
+| `aio-ops user reset-passkeys <USERNAME> [--config <CONFIG>]` | Reset a user's passkeys and print a single-use enrolment link (30 minutes). |
+
+`setup-token`, `allowlist` and `user` are break-glass commands: run them as root on the server.
 
 ## Architecture
 
