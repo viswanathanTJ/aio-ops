@@ -15,11 +15,12 @@ test.use({ isolated: true });
 
 const TAGS = ['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'];
 
-// The one accepted exception, documented in shell.spec.ts: SvelteKit's route announcer carries
-// an inline style (it fires on every full page load; the report names the document, not the
-// element, and the app's script chunk as its source). Only that report is let through: a blocked
-// <style> element, a script or anything else is a violation, and `scan` rejects an inline
-// style on any element but the announcer.
+// The one accepted exception, documented in shell.spec.ts: SvelteKit's route announcer carries an
+// inline style (it fires on every full page load). Chromium reports it against the document and
+// names only the app's script chunk, so these report shapes cannot prove who set the style. The
+// proof is `csp.unexpectedInlineStyles()`: a MutationObserver sees every element that gets a
+// `style` attribute and lets through only #svelte-announcer and elements a script marks
+// `data-cssom-style` (CSSOM positioning, which CSP does not govern).
 const isAnnouncerStyleBlock = (v: CspViolation) =>
   v.source === 'event'
     ? v.violatedDirective === 'style-src-attr' && v.blockedURI === 'inline' && v.sourceFile.includes('/_app/immutable/')
@@ -31,12 +32,6 @@ function scanner(page: Page) {
   return {
     async scan(label: string) {
       await page.waitForLoadState('networkidle');
-      // Only SvelteKit's route announcer may carry an inline style (see `isAnnouncerStyleBlock`).
-      // A popover is placed from script through the CSSOM (`el.style.top = ...`), which the CSP does not govern.
-      const styled = await page.$$eval('[style]:not([popover])', (els) =>
-        els.map((e) => e.id || e.tagName).filter((id) => id !== 'svelte-announcer')
-      );
-      if (styled.length > 0) found.push(`${label}: inline style on ${styled.join(', ')}`);
       const { violations } = await new AxeBuilder({ page }).withTags(TAGS).analyze();
       for (const v of violations) {
         if (v.impact === 'serious' || v.impact === 'critical') {
@@ -162,6 +157,7 @@ for (const scheme of ['light', 'dark'] as const) {
 
     axe.check();
     expect(csp.all().filter((v) => !isAnnouncerStyleBlock(v)), 'CSP violations').toEqual([]);
+    expect(csp.unexpectedInlineStyles(), 'inline styles other than the route announcer').toEqual([]);
   });
 }
 
@@ -227,6 +223,7 @@ for (const scheme of ['light', 'dark'] as const) {
     }
     axe.check();
     expect(csp.all().filter((v) => !isAnnouncerStyleBlock(v)), 'CSP violations').toEqual([]);
+    expect(csp.unexpectedInlineStyles(), 'inline styles other than the route announcer').toEqual([]);
   });
 }
 

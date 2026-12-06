@@ -99,7 +99,7 @@ test('closed tab resumes setup at step 3', async ({ page, server, context }) => 
   const tab = await context.newPage();
   await tab.goto(server.setupUrl());
   await expect(tab.getByRole('heading', { name: en['setup.second.title'] })).toBeVisible();
-  await expect(tab.getByText('Add a second passkey so losing one device doesn\'t lock you out.')).toBeVisible();
+  await expect(tab.getByText(en['setup.second.copy'])).toBeVisible();
   await expect(tab.getByText(en['enrol.added'].replace('{n}', '1'))).toBeVisible();
 });
 

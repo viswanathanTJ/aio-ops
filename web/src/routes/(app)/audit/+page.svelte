@@ -138,18 +138,10 @@
 <section aria-labelledby="audit-title">
   <h2 id="audit-title" class="sr-only">{t('audit.title')}</h2>
 
-  {#if verifyFailed}
+  {#if verifyFailed || (verify && !verify.ok)}
     <div class="banner bad" role="alert">
       <Icon name="gpp_bad" fill />
-      <p>{t('audit.verify.failed')}</p>
-      <button type="button" class="btn text" disabled={verifying} onclick={() => void runVerify()}>
-        {verifying ? t('audit.verify.running') : t('audit.verify.run')}
-      </button>
-    </div>
-  {:else if verify && !verify.ok}
-    <div class="banner bad" role="alert">
-      <Icon name="gpp_bad" fill />
-      <p>{t('audit.verify.broken', { seq: verify.first_bad_seq ?? 0 })}</p>
+      <p>{verifyFailed ? t('audit.verify.failed') : t('audit.verify.broken', { seq: verify?.first_bad_seq ?? 0 })}</p>
       <button type="button" class="btn text" disabled={verifying} onclick={() => void runVerify()}>
         {verifying ? t('audit.verify.running') : t('audit.verify.run')}
       </button>

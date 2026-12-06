@@ -67,11 +67,17 @@
   async function toggleMenu() {
     if (menuOpen) return closeMenu();
     const box = menuButton?.getBoundingClientRect();
-    if (box) menuPos = { top: box.bottom, right: window.innerWidth - box.right };
+    if (box) menuPos = { top: box.bottom, right: document.documentElement.clientWidth - box.right };
     menuOpen = true;
     await tick();
     // `popover="manual"` puts the menu above the table's overflow clipping; jsdom has no popovers.
     menu?.showPopover?.();
+    // Near the bottom edge, open upwards instead of running off the screen.
+    const anchor = menuButton?.getBoundingClientRect();
+    const height = menu?.offsetHeight ?? 0;
+    if (anchor && anchor.bottom + height > document.documentElement.clientHeight) {
+      menuPos = { ...menuPos, top: Math.max(8, anchor.top - height) };
+    }
   }
   function closeMenu(refocus = false) {
     if (menuOpen) menu?.hidePopover?.();
@@ -168,7 +174,7 @@
         bind:this={menuButton}
         aria-label={t('users.menu.open', { name: user.display_name })}
         aria-expanded={menuOpen}
-        aria-controls={menuId}
+        aria-controls={menuOpen ? menuId : undefined}
         onclick={() => void toggleMenu()}
       >
         <Icon name="more_vert" />
@@ -181,6 +187,7 @@
           role="group"
           aria-label={t('users.menu.open', { name: user.display_name })}
           popover="manual"
+          data-cssom-style
           bind:this={menu}
           style:top="{menuPos.top}px"
           style:right="{menuPos.right}px"

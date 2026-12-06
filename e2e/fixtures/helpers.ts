@@ -53,12 +53,36 @@ export function templateRegex(template: string, flags?: string): RegExp {
  * Await before navigating. Records `securitypolicyviolation` events (they survive navigations) and
  * console errors that mention the Content Security Policy.
  */
-export async function collectCspViolations(page: Page): Promise<{ all: () => CspViolation[] }> {
+export async function collectCspViolations(
+  page: Page
+): Promise<{ all: () => CspViolation[]; unexpectedInlineStyles: () => string[] }> {
+  const styled: string[] = [];
+  await page.exposeFunction('__aioInlineStyle', (what: string) => styled.push(what));
   const found: CspViolation[] = [];
   await page.exposeFunction('__aioCspViolation', (v: Omit<CspViolation, 'source'>) => {
     found.push({ source: 'event', ...v });
   });
   await page.addInitScript(() => {
+    // Records every element that gets (or arrives with) a `style` attribute, with its id. The
+    // route announcer (#svelte-announcer) is the one known case; a script that positions an
+    // element through the CSSOM marks it `data-cssom-style` to say so. Anything else is reported.
+    const report = (window as unknown as Record<string, (v: string) => void>).__aioInlineStyle;
+    const check = (el: Element) => {
+      if (el.id === 'svelte-announcer' || el.hasAttribute('data-cssom-style')) return;
+      report(`${el.tagName.toLowerCase()}#${el.id}.${el.className} style="${el.getAttribute('style')}"`);
+    };
+    new MutationObserver((records) => {
+      for (const r of records) {
+        if (r.type === 'attributes') check(r.target as Element);
+        else {
+          for (const n of r.addedNodes) {
+            if (!(n instanceof Element)) continue;
+            if (n.hasAttribute('style')) check(n);
+            n.querySelectorAll('[style]').forEach(check);
+          }
+        }
+      }
+    }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['style'] });
     document.addEventListener('securitypolicyviolation', (e) => {
       (window as unknown as Record<string, (v: unknown) => void>).__aioCspViolation({
         violatedDirective: e.violatedDirective,
@@ -73,5 +97,5 @@ export async function collectCspViolations(page: Page): Promise<{ all: () => Csp
       found.push({ source: 'console', violatedDirective: '', blockedURI: '', sample: msg.text(), sourceFile: '' });
     }
   });
-  return { all: () => [...found] };
+  return { all: () => [...found], unexpectedInlineStyles: () => [...styled] };
 }
