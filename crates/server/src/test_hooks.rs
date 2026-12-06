@@ -77,7 +77,7 @@ async fn now(State(state): State<AppState>) -> Result<Json<NowBody>, ApiError> {
 
 async fn advance(
     State(state): State<AppState>,
-    Json(body): Json<AdvanceBody>,
+    crate::extract::ApiJson(body): crate::extract::ApiJson<AdvanceBody>,
 ) -> Result<Json<NowBody>, ApiError> {
     let c = clock(&state)?;
     c.advance(body.advance_s).map_err(|e| {

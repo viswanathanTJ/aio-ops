@@ -656,3 +656,39 @@ async fn audit_rows_hold_no_secrets() {
         assert!(!dump.contains(&code.replace('-', "")), "audit leaks a code");
     }
 }
+
+#[tokio::test]
+async fn body_rejections_are_json_400_validation() {
+    let e = env().await;
+    let cases = [
+        ("/api/setup/owner", json!({"username": "olivia"})), // missing field
+        ("/api/setup/allowlist", json!({"decision": "maybe"})), // unknown enum value
+    ];
+    for (uri, body) in cases {
+        let (status, headers, reply) = post(&e, uri, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {reply}");
+        assert_eq!(headers[header::CONTENT_TYPE], "application/json", "{uri}");
+        assert_eq!(reply["error"], "validation", "{uri}");
+        assert!(reply["message"].is_string());
+    }
+    // Malformed JSON and a missing content type.
+    let raw = |ct: Option<&str>, body: &'static str| {
+        let mut b = Request::builder()
+            .method(Method::POST)
+            .uri("/api/setup/owner")
+            .header("x-setup-token", &e.token);
+        if let Some(ct) = ct {
+            b = b.header(header::CONTENT_TYPE, ct);
+        }
+        b.body(Body::from(body)).unwrap()
+    };
+    for req in [
+        raw(Some("application/json"), "{not json"),
+        raw(Some("text/plain"), "{}"),
+        raw(None, "{}"),
+    ] {
+        let (status, _, reply) = send(&e.app, req).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(reply["error"], "validation");
+    }
+}

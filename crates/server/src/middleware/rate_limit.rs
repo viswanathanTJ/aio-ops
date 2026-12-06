@@ -63,8 +63,9 @@ pub struct RateLimiter {
 /// One bucket per client: IPv6 clients share a bucket per /64, because a
 /// single host can use any address in its prefix.
 fn bucket_ip(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V4(_) => ip,
+    // `::ffff:a.b.c.d` is an IPv4 client on a dual-stack socket, not a /64.
+    match ip.to_canonical() {
+        ip @ IpAddr::V4(_) => ip,
         IpAddr::V6(v6) => {
             let mut o = v6.octets();
             o[8..].fill(0);
@@ -192,35 +193,54 @@ mod tests {
     fn prune_runs_at_most_once_per_interval() {
         let clock = fake();
         let l = RateLimiter::new(clock.clone());
-        for n in 0..=PRUNE_ABOVE as u32 {
-            l.check(
-                IpAddr::from(std::net::Ipv4Addr::from(n + 1)),
-                LimitClass::General,
-            )
-            .unwrap();
-        }
-        *clock.0.lock().unwrap() += Duration::seconds(601);
+        let seed = |from: u32| {
+            for n in from..from + PRUNE_ABOVE as u32 + 1 {
+                l.check(
+                    IpAddr::from(std::net::Ipv4Addr::from(n)),
+                    LimitClass::General,
+                )
+                .unwrap();
+            }
+        };
+        let advance = |s: i64| *clock.0.lock().unwrap() += Duration::seconds(s);
+        let len = || l.buckets.lock().unwrap().map.len();
+
+        // First sweep (nothing is idle yet) starts the interval at t=590.
+        seed(1);
+        advance(590);
         l.check("203.0.113.9".parse().unwrap(), LimitClass::General)
             .unwrap();
-        // Refill the map with fresh entries; they are not yet idle, and a sweep
-        // inside the interval must not run anyway.
-        for n in 0..=PRUNE_ABOVE as u32 {
-            l.check(
-                IpAddr::from(std::net::Ipv4Addr::from(n + 100_000)),
-                LimitClass::General,
-            )
-            .unwrap();
-        }
-        let before = l.buckets.lock().unwrap().map.len();
-        *clock.0.lock().unwrap() += Duration::seconds(30);
+        assert_eq!(len(), PRUNE_ABOVE + 2);
+        // At t=620 the seeded entries are 620 s old (idle) but the sweep ran 30 s ago.
+        advance(30);
         l.check("203.0.113.10".parse().unwrap(), LimitClass::General)
             .unwrap();
-        assert_eq!(l.buckets.lock().unwrap().map.len(), before + 1);
-        // Past the interval and the idle age, the sweep runs again.
-        *clock.0.lock().unwrap() += Duration::seconds(700);
+        assert_eq!(len(), PRUNE_ABOVE + 3, "swept inside the interval");
+        // At t=651 the interval has passed and the idle entries go.
+        advance(31);
         l.check("203.0.113.11".parse().unwrap(), LimitClass::General)
             .unwrap();
-        assert_eq!(l.buckets.lock().unwrap().map.len(), 1);
+        assert_eq!(len(), 3);
+    }
+
+    #[test]
+    fn mapped_ipv4_is_keyed_as_ipv4() {
+        let l = RateLimiter::new(fake());
+        let m1: IpAddr = "::ffff:203.0.113.1".parse().unwrap();
+        let m2: IpAddr = "::ffff:203.0.113.2".parse().unwrap();
+        let v4_1: IpAddr = "203.0.113.1".parse().unwrap();
+        for _ in 0..30 {
+            l.check(m1, LimitClass::Auth).unwrap();
+        }
+        assert!(l.check(m1, LimitClass::Auth).is_err());
+        assert!(
+            l.check(v4_1, LimitClass::Auth).is_err(),
+            "same bucket as its v4 form"
+        );
+        assert!(
+            l.check(m2, LimitClass::Auth).is_ok(),
+            "a different mapped client"
+        );
     }
 
     #[test]

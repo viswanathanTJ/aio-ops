@@ -4,7 +4,8 @@ use std::net::IpAddr;
 
 use aio_ops_auth::sessions::{self, Session, StepUp};
 use aio_ops_auth::{Role, User, setup, token::now_unix, users};
-use axum::extract::FromRequestParts;
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{FromRequest, FromRequestParts, Request};
 use axum::http::header::USER_AGENT;
 use axum::http::request::Parts;
 use axum_extra::extract::CookieJar;
@@ -145,6 +146,36 @@ impl FromRequestParts<AppState> for SetupToken {
             Ok(Self(token.to_owned()))
         } else {
             Err(ApiError::not_found())
+        }
+    }
+}
+
+/// `axum::Json` for request bodies, with every rejection (bad JSON, wrong
+/// content type, missing field, unknown enum value) answered as the API's
+/// `400 {"error":"validation"}` instead of axum's plain text.
+pub struct ApiJson<T>(pub T);
+
+impl<T, S> FromRequest<S> for ApiJson<T>
+where
+    T: serde::de::DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, ApiError> {
+        match axum::Json::<T>::from_request(req, state).await {
+            Ok(axum::Json(v)) => Ok(Self(v)),
+            Err(rej) => {
+                // The detail names fields, never values; keep it out of the reply anyway.
+                tracing::debug!(reason = %rej, "request body rejected");
+                Err(ApiError::validation(match rej {
+                    JsonRejection::MissingJsonContentType(_) => {
+                        "The request must be JSON (Content-Type: application/json)."
+                    }
+                    JsonRejection::BytesRejection(_) => "The request body could not be read.",
+                    _ => "The request body is not valid.",
+                }))
+            }
         }
     }
 }

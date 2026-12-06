@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::audit_ctx;
-use crate::extract::{ReqMeta, SetupToken};
+use crate::extract::{ApiJson, ReqMeta, SetupToken};
 use crate::flows::{
     self, EntryView, PasskeyChallenge, PasskeyFinishBody, PasskeyView, RecoveryCodes,
     TotpConfirmBody, TotpEnrolment,
@@ -225,7 +225,7 @@ pub(crate) async fn owner(
     State(state): State<AppState>,
     _token: SetupToken,
     meta: ReqMeta,
-    Json(body): Json<OwnerBody>,
+    ApiJson(body): ApiJson<OwnerBody>,
 ) -> Result<Json<OwnerInfo>, ApiError> {
     let (display_name, email) = clean_owner(&body)?;
     let now = now_unix(&*state.clock);
@@ -307,7 +307,7 @@ pub(crate) async fn passkey_finish(
     State(state): State<AppState>,
     _token: SetupToken,
     meta: ReqMeta,
-    Json(body): Json<PasskeyFinishBody>,
+    ApiJson(body): ApiJson<PasskeyFinishBody>,
 ) -> Result<Json<PasskeyList>, ApiError> {
     let owner = require_owner(&state).await?;
     let added = flows::passkey_register_finish(&state, &owner.id, body).await?;
@@ -470,7 +470,7 @@ pub(crate) async fn set_allowlist(
     State(state): State<AppState>,
     _token: SetupToken,
     meta: ReqMeta,
-    Json(body): Json<AllowlistBody>,
+    ApiJson(body): ApiJson<AllowlistBody>,
 ) -> Result<Json<AllowlistEntries>, ApiError> {
     let nets = ranges_for(&body, &meta)?;
     let now = now_unix(&*state.clock);
@@ -525,7 +525,7 @@ pub(crate) async fn set_password(
     State(state): State<AppState>,
     _token: SetupToken,
     meta: ReqMeta,
-    Json(body): Json<PasswordBody>,
+    ApiJson(body): ApiJson<PasswordBody>,
 ) -> Result<StatusCode, ApiError> {
     let owner = require_owner(&state).await?;
     password::validate(&body.password)?;
@@ -587,7 +587,7 @@ pub(crate) async fn totp_confirm(
     State(state): State<AppState>,
     _token: SetupToken,
     meta: ReqMeta,
-    Json(body): Json<TotpConfirmBody>,
+    ApiJson(body): ApiJson<TotpConfirmBody>,
 ) -> Result<StatusCode, ApiError> {
     let owner = require_owner(&state).await?;
     flows::totp_confirm(&state, &owner.id, body).await?;
