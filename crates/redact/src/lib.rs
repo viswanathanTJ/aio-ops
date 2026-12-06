@@ -22,7 +22,12 @@ static RULES: LazyLock<Option<Vec<patterns::Rule>>> = LazyLock::new(patterns::co
 /// `password|passwd|secret|token|api_key = value` pairs) with
 /// `[redacted:<kind>]`. Returns the input borrowed when nothing matched.
 pub fn redact(s: &str) -> Cow<'_, str> {
-    let Some(rules) = RULES.as_ref() else {
+    apply(RULES.as_deref(), s)
+}
+
+/// `rules` is `None` when the pattern set failed to compile: fail closed.
+fn apply<'a>(rules: Option<&[patterns::Rule]>, s: &'a str) -> Cow<'a, str> {
+    let Some(rules) = rules else {
         return Cow::Borrowed(ERROR_MARKER);
     };
     let mut cur = Cow::Borrowed(s);
@@ -45,4 +50,20 @@ pub fn redact_all(s: &str) -> String {
         return ERROR_MARKER.to_owned();
     }
     redact(&known).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_rules_fail_closed() {
+        assert_eq!(apply(None, "harmless"), ERROR_MARKER);
+        assert!(matches!(apply(None, "x"), Cow::Borrowed(ERROR_MARKER)));
+    }
+
+    #[test]
+    fn compiled_rules_are_present() {
+        assert!(RULES.is_some());
+    }
 }

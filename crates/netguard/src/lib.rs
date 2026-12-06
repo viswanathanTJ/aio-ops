@@ -3,7 +3,8 @@
 //!
 //! `check_url` looks at the scheme, userinfo and a literal-IP host only; it
 //! never resolves DNS. Callers resolve the name themselves, then call
-//! `check_addr` for every resolved address and for every redirect hop.
+//! `check_resolved` for every resolved address and for every redirect hop
+//! (`check_addr` is the same check without the panel match).
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -94,7 +95,7 @@ fn loopback_and_private(p: Policy, loopback: bool, private: bool) -> Result<(), 
 
 fn check_v4(a: Ipv4Addr, p: Policy) -> Result<(), Blocked> {
     let o = a.octets();
-    if a == Ipv4Addr::new(169, 254, 169, 254) {
+    if a == Ipv4Addr::new(169, 254, 169, 254) || a == Ipv4Addr::new(100, 100, 100, 200) {
         return blocked("metadata");
     }
     if o[0] == 0 {
@@ -170,15 +171,49 @@ pub fn check_url(u: &Url, p: Policy) -> Result<(), Blocked> {
             }
         }
     }
-    if p == Policy::Monitor
-        && is_api_path(u.path())
-        && let (Some(listen), Some(port)) = (panel_listen(), u.port_or_known_default())
-        && port == listen.port()
-        && host_is_panel(&host, listen.ip())
-    {
-        return blocked("panel");
+    match u.port_or_known_default() {
+        Some(port) => panel_check(None, &host, port, u.path(), p),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// Judges a resolved socket address plus the request path: [`check_addr`] on
+/// the IP, then the same `/api/*` panel match as [`check_url`] (under
+/// `Monitor`) applied to the resolved address. Use it for every resolved
+/// address and every redirect hop, so a name that resolves to the panel, or a
+/// redirect to its `/api`, is refused.
+pub fn check_resolved(a: SocketAddr, path: &str, p: Policy) -> Result<(), Blocked> {
+    check_addr(a.ip(), p)?;
+    panel_check(Some(a.ip()), &Host::Domain(""), a.port(), path, p)
+}
+
+/// The shared panel match. `ip` (a resolved address) takes precedence over
+/// `host` (a URL host).
+fn panel_check(
+    ip: Option<IpAddr>,
+    host: &Host<&str>,
+    port: u16,
+    path: &str,
+    p: Policy,
+) -> Result<(), Blocked> {
+    if p != Policy::Monitor || !is_api_path(path) {
+        return Ok(());
+    }
+    let Some(listen) = panel_listen() else {
+        return Ok(());
+    };
+    if port != listen.port() {
+        return Ok(());
+    }
+    let hit = match ip {
+        Some(ip) => ip_is_panel(normalise(ip), normalise(listen.ip())),
+        None => host_is_panel(host, listen.ip()),
+    };
+    if hit { blocked("panel") } else { Ok(()) }
+}
+
+fn ip_is_panel(ip: IpAddr, listen: IpAddr) -> bool {
+    ip == listen || (listen.is_unspecified() && ip.is_loopback())
 }
 
 fn is_api_path(path: &str) -> bool {
@@ -206,6 +241,5 @@ fn host_is_panel(host: &Host<&str>, listen: IpAddr) -> bool {
             None
         }
     };
-    let Some(ip) = host_ip else { return false };
-    ip == listen || (listen.is_unspecified() && ip.is_loopback())
+    host_ip.is_some_and(|ip| ip_is_panel(ip, listen))
 }

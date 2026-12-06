@@ -3,7 +3,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-use aio_ops_netguard::{Policy, check_addr, check_url, set_panel_listen};
+use aio_ops_netguard::{Policy, check_addr, check_resolved, check_url, set_panel_listen};
 use url::Url;
 
 fn ip(s: &str) -> IpAddr {
@@ -51,6 +51,7 @@ fn always_refused_ranges() {
         ("255.255.255.255", "broadcast"),
         ("169.254.169.254", "metadata"),
         ("fd00:ec2::254", "metadata"),
+        ("100.100.100.200", "metadata"),
     ];
     for p in ALL {
         for (a, why) in cases {
@@ -311,4 +312,64 @@ fn panel_listen_address_refused_for_api_under_monitor() {
         reason(check_url(&url("http://127.0.0.1/api/x"), m)),
         "panel"
     );
+
+    // check_resolved applies the same match to a resolved socket address.
+    let sa = |s: &str| -> SocketAddr { s.parse().unwrap() };
+    set_panel_listen(sa("127.0.0.1:18443"));
+    assert_eq!(
+        reason(check_resolved(sa("127.0.0.1:18443"), "/api/x", m)),
+        "panel"
+    );
+    assert_eq!(
+        reason(check_resolved(sa("[::ffff:127.0.0.1]:18443"), "/API/x", m)),
+        "panel"
+    );
+    assert!(check_resolved(sa("127.0.0.1:18443"), "/metrics", m).is_ok());
+    assert!(check_resolved(sa("127.0.0.1:18444"), "/api/x", m).is_ok());
+    assert!(check_resolved(sa("127.0.0.2:18443"), "/api/x", m).is_ok());
+    assert!(check_resolved(sa("127.0.0.1:18443"), "/api/x", Policy::Destination).is_ok());
+    set_panel_listen(sa("0.0.0.0:18443"));
+    assert_eq!(
+        reason(check_resolved(sa("127.0.0.1:18443"), "/api/x", m)),
+        "panel"
+    );
+    assert_eq!(
+        reason(check_resolved(sa("[::1]:18443"), "/api/x", m)),
+        "panel"
+    );
+    assert!(check_resolved(sa("10.0.0.5:18443"), "/api/x", m).is_ok());
+    set_panel_listen(sa("10.0.0.5:18443"));
+    assert_eq!(
+        reason(check_resolved(sa("10.0.0.5:18443"), "//api", m)),
+        "panel"
+    );
+}
+
+#[test]
+fn check_resolved_applies_check_addr_first() {
+    let sa = |s: &str| -> SocketAddr { s.parse().unwrap() };
+    for p in ALL {
+        assert_eq!(
+            reason(check_resolved(sa("169.254.169.254:80"), "/", p)),
+            "metadata"
+        );
+        assert_eq!(
+            reason(check_resolved(sa("100.100.100.200:80"), "/", p)),
+            "metadata"
+        );
+        assert_eq!(
+            reason(check_resolved(sa("[fd00:ec2::254]:80"), "/", p)),
+            "metadata"
+        );
+        assert!(check_resolved(sa("203.0.113.7:443"), "/x", p).is_ok());
+    }
+    assert_eq!(
+        reason(check_resolved(sa("127.0.0.1:9100"), "/", Policy::Outbound)),
+        "loopback"
+    );
+    assert_eq!(
+        reason(check_resolved(sa("10.0.0.1:9100"), "/", Policy::Outbound)),
+        "private"
+    );
+    assert!(check_resolved(sa("10.0.0.1:9100"), "/", Policy::Monitor).is_ok());
 }
