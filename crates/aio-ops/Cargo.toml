@@ -3,6 +3,7 @@ name = "aio-ops"
 description = "AIO Ops single-binary control panel"
 version.workspace = true
 edition.workspace = true
+publish.workspace = true
 license.workspace = true
 repository.workspace = true
 
@@ -16,3 +17,9 @@ clap = { version = "4", features = ["derive"] }
 [dev-dependencies]
 assert_cmd = "2"
 predicates = "3"
+nix = { version = "0.32", features = ["signal"] }
+tempfile = "3"
+aio-ops-audit = { path = "../audit" }
+aio-ops-db = { path = "../db" }
+tokio = { version = "1", features = ["rt", "macros"] }
+aio-ops-core = { path = "../core" }

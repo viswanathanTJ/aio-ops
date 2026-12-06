@@ -1,0 +1,22 @@
+[package]
+name = "aio-ops-core"
+description = "Configuration, public URL rule, client IP resolution and clock for AIO Ops"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "aio_ops_core"
+
+[lints]
+workspace = true
+
+[dependencies]
+ipnet = { version = "2.12.3", features = ["serde"] }
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.21"
+time = "0.3.55"
+toml = "1.2.3"
+url = { version = "2.5.9", features = ["serde"] }

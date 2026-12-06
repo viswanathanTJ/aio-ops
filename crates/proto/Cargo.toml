@@ -1,0 +1,19 @@
+[package]
+name = "aio-ops-proto"
+description = "Typed root-agent socket protocol for AIO Ops"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "aio_ops_proto"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
+thiserror = "2.0.21"

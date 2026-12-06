@@ -1,0 +1,13 @@
+{
+  "packages": {
+    ".": {
+      "release-type": "rust",
+      "include-component-in-tag": false,
+      "bump-minor-pre-major": true,
+      "bump-patch-for-minor-pre-major": true,
+      "release-as": "0.0.1",
+      "changelog-path": "CHANGELOG.md"
+    }
+  },
+  "plugins": ["cargo-workspace"]
+}

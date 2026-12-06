@@ -8,6 +8,9 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+mod agent_cmd;
+mod server_cmd;
+
 /// Crate version, shared by the whole workspace.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -56,12 +59,12 @@ pub fn run(cli: Cli) -> ExitCode {
             println!("aio-ops {VERSION}");
             ExitCode::SUCCESS
         }
-        Command::Server { .. }
-        | Command::Agent { .. }
-        | Command::Openapi
-        | Command::AgentCall { .. } => {
-            eprintln!("not implemented yet");
-            ExitCode::from(1)
+        Command::Agent { config } => agent_cmd::run_agent(config),
+        Command::AgentCall { op, socket } => agent_cmd::run_agent_call(&op, socket),
+        Command::Openapi => {
+            println!("{}", aio_ops_server::openapi_json());
+            ExitCode::SUCCESS
         }
+        Command::Server { config } => server_cmd::run_server(config),
     }
 }

@@ -3,6 +3,7 @@ name = "aio-ops-cli"
 description = "Command-line interface for AIO Ops"
 version.workspace = true
 edition.workspace = true
+publish.workspace = true
 license.workspace = true
 repository.workspace = true
 
@@ -11,3 +12,13 @@ workspace = true
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+aio-ops-agent = { path = "../agent" }
+aio-ops-core = { path = "../core" }
+aio-ops-proto = { path = "../proto" }
+aio-ops-server = { path = "../server" }
+nix = { version = "0.32", features = ["user"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "signal", "macros"] }
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi", "env-filter"] }

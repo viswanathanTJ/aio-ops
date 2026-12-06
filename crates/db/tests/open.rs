@@ -1,0 +1,69 @@
+use aio_ops_db::open;
+use sqlx::Row;
+
+async fn insert_audit(pool: &sqlx::SqlitePool) {
+    sqlx::query(
+        "INSERT INTO audit_log (ts, actor_kind, action, summary, result, prev_hash, hash) \
+         VALUES ('2026-01-01T00:00:00Z', 'system', 'test', '{}', 'ok', x'00', x'01')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn open_creates_wal_db() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open(&dir.path().join("x.db")).await.unwrap();
+    let mode: String = sqlx::query("PRAGMA journal_mode")
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(mode, "wal");
+    let fk: i64 = sqlx::query("PRAGMA foreign_keys")
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(fk, 1);
+}
+
+#[tokio::test]
+async fn audit_update_is_blocked() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open(&dir.path().join("x.db")).await.unwrap();
+    insert_audit(&pool).await;
+    let err = sqlx::query("UPDATE audit_log SET action='x'")
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("append-only"), "{err}");
+    let err = sqlx::query("DELETE FROM audit_log")
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("append-only"), "{err}");
+}
+
+#[tokio::test]
+async fn open_twice_is_idempotent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("x.db");
+    let first = open(&path).await.unwrap();
+    insert_audit(&first).await;
+    first.close().await;
+    let second = open(&path).await.unwrap();
+    let applied: i64 = sqlx::query("SELECT COUNT(*) FROM _sqlx_migrations")
+        .fetch_one(&second)
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(applied, 1);
+    let rows: i64 = sqlx::query("SELECT COUNT(*) FROM audit_log")
+        .fetch_one(&second)
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(rows, 1);
+}

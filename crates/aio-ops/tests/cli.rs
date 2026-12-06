@@ -20,10 +20,11 @@ fn unknown_subcommand_exits_2() {
 }
 
 #[test]
-fn unimplemented_subcommand_exits_1() {
+fn openapi_prints_the_document() {
     aio_ops()
-        .arg("server")
+        .arg("openapi")
         .assert()
-        .code(1)
-        .stderr(predicates::str::contains("not implemented yet"));
+        .success()
+        .stdout(predicates::str::contains("\"/api/health\""))
+        .stdout(predicates::str::contains("\"/api/host\""));
 }

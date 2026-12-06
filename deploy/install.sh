@@ -1,0 +1,261 @@
+#!/usr/bin/env bash
+# AIO Ops installer. Run as root:
+#   sudo bash install.sh [--version vX.Y.Z] [--from-file TARBALL] [--no-start]
+# Safe to re-run: it never overwrites an existing config or data directory.
+set -euo pipefail
+
+REPO="viswanathanTJ/aio-ops"
+BIN=/usr/local/bin/aio-ops
+CONF_DIR=/etc/aio-ops
+DATA_DIR=/var/lib/aio-ops
+UNIT_DIR=/etc/systemd/system
+SVC_USER=aio-ops
+TMP=""
+
+usage() {
+	cat <<USAGE
+Usage: install.sh [--version vX.Y.Z] [--from-file TARBALL] [--no-start]
+
+  --version vX.Y.Z   Release tag to install (default: the latest release).
+  --from-file FILE   Install a local aio-ops-<ver>-<arch>-linux-musl.tar.gz;
+                     a SHA256SUMS file must sit next to it. Nothing is downloaded.
+  --no-start         Install files, user and units but do not enable or start them.
+
+Downloads come from https://github.com/$REPO/releases.
+While the repository is private, set GITHUB_TOKEN to a token that can read it;
+the release is then fetched through the GitHub API (no jq needed).
+USAGE
+}
+
+die() {
+	echo "install.sh: $*" >&2
+	exit 1
+}
+
+cleanup() { [ -z "$TMP" ] || rm -rf "$TMP"; }
+
+# asset_id NAME < release.json : print the API id of the release asset NAME.
+# In the GitHub API an asset's "id" comes before its "name".
+asset_id() {
+	sed 's/,/,\n/g' | awk -v want="$1" '
+		/"id"[[:space:]]*:/ { id = $0; sub(/.*"id"[[:space:]]*:[[:space:]]*/, "", id); sub(/[^0-9].*/, "", id) }
+		/"name"[[:space:]]*:/ { n = $0; sub(/.*"name"[[:space:]]*:[[:space:]]*"/, "", n); sub(/".*/, "", n)
+			if (n == want && id != "") { print id; exit } }'
+}
+
+# tag_name < release.json : print the release tag.
+tag_name() {
+	sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1
+}
+
+api_get() { # api_get URL DEST [ACCEPT]
+	local auth=()
+	[ -z "${GITHUB_TOKEN:-}" ] || auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
+	curl -fsSL ${auth[@]+"${auth[@]}"} -H "Accept: ${3:-application/vnd.github+json}" -o "$2" "$1"
+}
+
+main() {
+	local VERSION="" FROM_FILE="" START=1
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--version) [ $# -ge 2 ] || die "--version needs a value"; VERSION=$2; shift 2 ;;
+		--from-file) [ $# -ge 2 ] || die "--from-file needs a value"; FROM_FILE=$2; shift 2 ;;
+		--no-start) START=0; shift ;;
+		-h | --help) usage; exit 0 ;;
+		*) usage >&2; die "unknown argument: $1" ;;
+		esac
+	done
+
+	[ "$(id -u)" -eq 0 ] || die "must run as root (try: sudo bash install.sh)"
+
+	local ARCH
+	case "$(uname -m)" in
+	x86_64 | amd64) ARCH=x86_64 ;;
+	aarch64 | arm64) ARCH=aarch64 ;;
+	*) die "unsupported architecture: $(uname -m)" ;;
+	esac
+
+	local tool need="sha256sum tar install getent groupadd useradd mktemp"
+	[ "$START" -eq 0 ] || need="$need systemctl"
+	[ -n "$FROM_FILE" ] || need="$need curl"
+	for tool in $need; do
+		command -v "$tool" >/dev/null 2>&1 || die "missing required tool: $tool"
+	done
+
+	TMP=$(mktemp -d)
+	trap cleanup EXIT
+	trap 'cleanup; exit 130' INT TERM
+
+	local TARBALL
+	if [ -n "$FROM_FILE" ]; then
+		[ -f "$FROM_FILE" ] || die "no such file: $FROM_FILE"
+		local src_dir
+		src_dir=$(cd "$(dirname "$FROM_FILE")" && pwd)
+		TARBALL=$(basename "$FROM_FILE")
+		[ -f "$src_dir/SHA256SUMS" ] || die "SHA256SUMS not found next to $FROM_FILE"
+		cp "$src_dir/$TARBALL" "$TMP/$TARBALL"
+		cp "$src_dir/SHA256SUMS" "$TMP/SHA256SUMS"
+	else
+		local rel_json=""
+		if [ -n "$VERSION" ]; then
+			case "$VERSION" in v[0-9]*) ;; *) die "version must look like v1.2.3, got: $VERSION" ;; esac
+		fi
+		if [ -n "${GITHUB_TOKEN:-}" ] || [ -z "$VERSION" ]; then
+			local api="https://api.github.com/repos/$REPO/releases"
+			if [ -n "$VERSION" ]; then api="$api/tags/$VERSION"; else api="$api/latest"; fi
+			rel_json="$TMP/release.json"
+			api_get "$api" "$rel_json" || die "could not look up the release (private repo? set GITHUB_TOKEN)"
+		fi
+		if [ -z "$VERSION" ]; then
+			VERSION=$(tag_name <"$rel_json")
+			[ -n "$VERSION" ] || die "could not read the latest release tag"
+			case "$VERSION" in v[0-9]*) ;; *) die "unexpected release tag: $VERSION" ;; esac
+		fi
+		TARBALL="aio-ops-$VERSION-$ARCH-linux-musl.tar.gz"
+		echo "Downloading $TARBALL"
+		if [ -n "${GITHUB_TOKEN:-}" ]; then
+			local name id
+			for name in "$TARBALL" SHA256SUMS; do
+				id=$(asset_id "$name" <"$rel_json")
+				[ -n "$id" ] || die "release $VERSION has no asset $name"
+				api_get "https://api.github.com/repos/$REPO/releases/assets/$id" "$TMP/$name" application/octet-stream ||
+					die "download failed: $name"
+			done
+		else
+			local base="https://github.com/$REPO/releases/download/$VERSION"
+			api_get "$base/$TARBALL" "$TMP/$TARBALL" "*/*" || die "download failed: $base/$TARBALL"
+			api_get "$base/SHA256SUMS" "$TMP/SHA256SUMS" "*/*" || die "download failed: $base/SHA256SUMS"
+		fi
+	fi
+
+	# Verify before touching the system.
+	(
+		cd "$TMP"
+		grep -E -- "[[:space:]]\*?$TARBALL\$" SHA256SUMS >SHA256SUMS.one ||
+			{ echo "install.sh: $TARBALL is not listed in SHA256SUMS" >&2; exit 1; }
+		sha256sum -c SHA256SUMS.one >/dev/null 2>&1 ||
+			{ echo "install.sh: checksum mismatch for $TARBALL; nothing was installed" >&2; exit 1; }
+	) || exit 1
+	echo "Checksum OK"
+
+	mkdir "$TMP/x"
+	tar -xzf "$TMP/$TARBALL" -C "$TMP/x"
+	[ -f "$TMP/x/aio-ops" ] || die "tarball does not contain aio-ops"
+
+	install -m 0755 -o root -g root "$TMP/x/aio-ops" "$BIN"
+
+	getent group "$SVC_USER" >/dev/null 2>&1 || groupadd --system "$SVC_USER"
+	if ! getent passwd "$SVC_USER" >/dev/null 2>&1; then
+		local nologin=/usr/sbin/nologin
+		[ -x "$nologin" ] || nologin=/sbin/nologin
+		[ -x "$nologin" ] || nologin=/bin/false
+		useradd --system --gid "$SVC_USER" --no-create-home --home-dir /nonexistent --shell "$nologin" "$SVC_USER"
+	fi
+
+	install -d -m 0755 -o root -g root "$CONF_DIR"
+	if [ ! -e "$CONF_DIR/config.toml" ]; then
+		cat >"$CONF_DIR/config.toml" <<'CONFIG_EOF'
+# AIO Ops configuration. Every key is optional; AIO_OPS_* environment
+# variables override this file.
+
+# Address the web server listens on. Put a TLS reverse proxy in front of it.
+listen = "127.0.0.1:8484"
+
+# The public HTTPS URL users open in the browser (used for passkeys and links).
+public_url = "https://ops.example.com"
+
+# Where the database and keys live.
+data_dir = "/var/lib/aio-ops"
+
+# Unix socket of the root agent.
+agent_socket = "/run/aio-ops/agent.sock"
+
+# The unprivileged user the web server runs as; the agent only accepts it (and root).
+server_user = "aio-ops"
+
+# Addresses of reverse proxies whose X-Forwarded-For header is trusted.
+trusted_proxies = ["127.0.0.1/32"]
+CONFIG_EOF
+		chmod 0644 "$CONF_DIR/config.toml"
+	fi
+	install -d -m 0700 -o "$SVC_USER" -g "$SVC_USER" "$DATA_DIR"
+
+	# Units (kept identical to deploy/systemd/ by deploy/test/install-test.sh).
+	cat >"$UNIT_DIR/aio-ops-agent.service" <<'UNIT_EOF'
+[Unit]
+Description=AIO Ops root agent
+Documentation=https://github.com/viswanathanTJ/aio-ops
+After=network.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/local/bin/aio-ops agent --config /etc/aio-ops/config.toml
+RuntimeDirectory=aio-ops
+RuntimeDirectoryMode=0755
+ProtectSystem=strict
+ReadWritePaths=-/var/lib/aio-ops
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+UNIT_EOF
+	cat >"$UNIT_DIR/aio-ops-server.service" <<'UNIT_EOF'
+[Unit]
+Description=AIO Ops web server
+Documentation=https://github.com/viswanathanTJ/aio-ops
+After=network.target aio-ops-agent.service
+Wants=aio-ops-agent.service
+
+[Service]
+Type=simple
+User=aio-ops
+Group=aio-ops
+ExecStart=/usr/local/bin/aio-ops server --config /etc/aio-ops/config.toml
+StateDirectory=aio-ops
+StateDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+UNIT_EOF
+	chmod 0644 "$UNIT_DIR/aio-ops-agent.service" "$UNIT_DIR/aio-ops-server.service"
+
+	if [ "$START" -eq 1 ] && config_has_placeholder_url "$CONF_DIR/config.toml"; then
+		# The public URL becomes the passkey origin and setup link; starting
+		# with the placeholder would bake in a wrong one.
+		systemctl daemon-reload
+		echo "Not starting the services: public_url in $CONF_DIR/config.toml is still ops.example.com."
+		echo "Edit $CONF_DIR/config.toml, then run:"
+		echo "  systemctl enable --now aio-ops-agent.service aio-ops-server.service"
+	elif [ "$START" -eq 1 ]; then
+		systemctl daemon-reload
+		systemctl enable aio-ops-agent.service aio-ops-server.service
+		# restart (not just start) so an upgrade runs the new binary
+		systemctl restart aio-ops-agent.service aio-ops-server.service
+	else
+		echo "Skipping service start (--no-start)."
+	fi
+
+	echo "Installed $BIN"
+	echo "Find your setup link with: journalctl -u aio-ops-server -n 50"
+}
+
+# True when the config's public_url is still the shipped placeholder host.
+config_has_placeholder_url() {
+	grep -Eq '^[[:space:]]*public_url[[:space:]]*=[[:space:]]*"[^"]*ops\.example\.com' "$1"
+}
+
+# Tests source this file for the helper functions only.
+if [ -n "${AIO_OPS_INSTALL_LIB_ONLY:-}" ]; then
+	return 0 2>/dev/null || exit 0
+fi
+main "$@"
