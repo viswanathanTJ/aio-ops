@@ -229,7 +229,14 @@ WantedBy=multi-user.target
 UNIT_EOF
 	chmod 0644 "$UNIT_DIR/aio-ops-agent.service" "$UNIT_DIR/aio-ops-server.service"
 
-	if [ "$START" -eq 1 ]; then
+	if [ "$START" -eq 1 ] && config_has_placeholder_url "$CONF_DIR/config.toml"; then
+		# The public URL becomes the passkey origin and setup link; starting
+		# with the placeholder would bake in a wrong one.
+		systemctl daemon-reload
+		echo "Not starting the services: public_url in $CONF_DIR/config.toml is still ops.example.com."
+		echo "Edit $CONF_DIR/config.toml, then run:"
+		echo "  systemctl enable --now aio-ops-agent.service aio-ops-server.service"
+	elif [ "$START" -eq 1 ]; then
 		systemctl daemon-reload
 		systemctl enable aio-ops-agent.service aio-ops-server.service
 		# restart (not just start) so an upgrade runs the new binary
@@ -240,6 +247,11 @@ UNIT_EOF
 
 	echo "Installed $BIN"
 	echo "Find your setup link with: journalctl -u aio-ops-server -n 50"
+}
+
+# True when the config's public_url is still the shipped placeholder host.
+config_has_placeholder_url() {
+	grep -Eq '^[[:space:]]*public_url[[:space:]]*=[[:space:]]*"[^"]*ops\.example\.com' "$1"
 }
 
 # Tests source this file for the helper functions only.

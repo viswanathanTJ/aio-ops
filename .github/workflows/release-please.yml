@@ -111,6 +111,8 @@ jobs:
       TAG: ${{ needs.release-please.outputs.tag_name || 'dryrun' }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
       - uses: actions/download-artifact@v8

@@ -95,3 +95,26 @@ echo '# local edit' >>/etc/aio-ops/config.toml
 bash "$D/install.sh" --from-file "$W/rel/$T" --no-start >/dev/null 2>&1 || fail "re-run succeeds"
 grep -q '# local edit' /etc/aio-ops/config.toml || fail "re-run keeps config"
 ok "re-run is idempotent and keeps config"
+
+# Placeholder public_url: services are not started, with a clear next step.
+mkdir "$W/fakebin"
+cat >"$W/fakebin/systemctl" <<'FAKE'
+#!/bin/sh
+echo "$*" >>"$SYSTEMCTL_LOG"
+FAKE
+chmod +x "$W/fakebin/systemctl"
+export SYSTEMCTL_LOG="$W/systemctl.log"
+: >"$SYSTEMCTL_LOG"
+grep -q 'public_url = "https://ops.example.com"' /etc/aio-ops/config.toml || fail "config still has placeholder"
+PATH="$W/fakebin:$PATH" bash "$D/install.sh" --from-file "$W/rel/$T" >"$W/ph.out" 2>&1 || { cat "$W/ph.out" >&2; fail "install with placeholder url succeeds"; }
+if grep -Eq 'start|restart|enable' "$SYSTEMCTL_LOG"; then fail "placeholder url: services must not be started ($(cat "$SYSTEMCTL_LOG"))"; fi
+grep -q 'edit /etc/aio-ops/config.toml\|Edit /etc/aio-ops/config.toml' "$W/ph.out" || fail "placeholder url: message says to edit config"
+grep -q 'systemctl enable --now aio-ops-agent.service aio-ops-server.service' "$W/ph.out" || fail "placeholder url: message says how to start"
+ok "placeholder public_url: services not started, next step printed"
+
+# A real public_url starts them.
+sed -i 's|^public_url = .*|public_url = "https://panel.example.net"|' /etc/aio-ops/config.toml
+: >"$SYSTEMCTL_LOG"
+PATH="$W/fakebin:$PATH" bash "$D/install.sh" --from-file "$W/rel/$T" >"$W/real.out" 2>&1 || { cat "$W/real.out" >&2; fail "install with real url succeeds"; }
+grep -q 'restart aio-ops-agent.service aio-ops-server.service' "$SYSTEMCTL_LOG" || fail "real url: services restarted ($(cat "$SYSTEMCTL_LOG"))"
+ok "edited public_url: services are started"
