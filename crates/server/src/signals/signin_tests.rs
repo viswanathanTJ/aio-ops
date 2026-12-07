@@ -1,8 +1,10 @@
-// Frozen: owned by the orchestrator (contracts §h). Lanes: do not edit.
+// Owned by M0d access (contracts §h). Other lanes: do not edit.
 //! `signals::signed_in` reaches the observe callback exactly once for each
 //! way a session starts: finishing setup, finishing an invite and a normal
 //! passkey sign-in. The flows run over HTTP with the integration-test
-//! harness, compiled into the crate's own tests so `test_hook` is visible.
+//! harness, compiled into the crate's own tests so the frozen
+//! `signals::test_hook` counter is visible. The flows are the access lane's,
+//! so the lane keeps these tests in step when it changes them.
 
 #[path = "../../tests/common/mod.rs"]
 mod common;

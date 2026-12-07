@@ -8,8 +8,8 @@
 //! and the open are separate steps, so the fallback can race a concurrent
 //! rename; it exists for old kernels only.
 //!
-//! Only a regular file opens, or a directory when the caller asks for one: a
-//! FIFO, socket or device is refused. The open itself is non-blocking, so a
+//! A read opens only a regular file, or a directory when the caller asks for
+//! one: a FIFO, socket or device is refused. Every open is non-blocking, so a
 //! FIFO cannot stall the agent before the type check runs.
 //!
 //! Each lane adds its own extra denies in its own module; [`ALWAYS_DENY`] is
@@ -197,16 +197,18 @@ fn open_beneath_with_deny(
     }
 }
 
-/// Refuses anything but a regular file (or a directory, when asked for), then
-/// clears the `O_NONBLOCK` the open used so the caller gets ordinary I/O.
+/// For a read, refuses anything but a regular file (or a directory, when
+/// asked for); then clears the `O_NONBLOCK` the open used so the caller gets
+/// ordinary I/O.
 fn checked(file: File, opts: &OpenOptions) -> io::Result<File> {
+    let reads = opts.read || !(opts.write || opts.append);
     let kind = file.metadata()?.file_type();
     let wanted = if opts.directory {
         kind.is_dir()
     } else {
         kind.is_file()
     };
-    if !wanted {
+    if (reads || opts.directory) && !wanted {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             if opts.directory {
@@ -363,7 +365,7 @@ mod tests {
     }
 
     /// A FIFO with no writer would block a plain read-open forever; both open
-    /// paths refuse it at once, and refuse it for writing too.
+    /// paths refuse it at once, and a write-open does not block either.
     #[test]
     fn a_fifo_is_refused_without_blocking() {
         let t = tempfile::tempdir().unwrap();

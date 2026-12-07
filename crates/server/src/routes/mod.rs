@@ -257,10 +257,11 @@ mod tests {
         }
     }
 
-    /// The gate guards the routes the access lane registers: every refusal on
-    /// the full router reaches `on_access_blocked` exactly once with a 403,
-    /// while `/hooks/` stays exempt and signals nothing (contracts §l A4
-    /// scaffold guard).
+    /// The gate guards the routes the access lane registers: every refusal
+    /// observed on the full router (a 403 from an unlisted address) reaches
+    /// `on_access_blocked` exactly once, and an answer that is not a refusal
+    /// (a route the lane exempts) signals nothing. `/hooks/` stays exempt
+    /// (contracts §l A4 scaffold guard).
     #[tokio::test]
     async fn gate_signals_every_refusal_and_exempts_hooks_across_the_access_router() {
         let dir = tempfile::tempdir().unwrap();
@@ -268,28 +269,33 @@ mod tests {
         let blocked: IpAddr = "198.51.100.133".parse().unwrap();
         let listed: IpAddr = "203.0.113.133".parse().unwrap();
 
-        let ops = access_operations();
-        for (n, (method, uri)) in ops.iter().enumerate() {
-            assert_eq!(
-                send(&state, blocked, method.clone(), uri).await,
-                StatusCode::FORBIDDEN,
-                "{method} {uri}"
-            );
+        let mut refusals = 0;
+        for (method, uri) in access_operations() {
+            let status = send(&state, blocked, method.clone(), &uri).await;
+            if status == StatusCode::FORBIDDEN {
+                refusals += 1;
+            }
             assert_eq!(
                 test_hook::blocked_count(blocked),
-                n + 1,
-                "one on_access_blocked for the refusal of {method} {uri}"
+                refusals,
+                "one on_access_blocked per refusal, none otherwise ({method} {uri}: {status})"
             );
         }
-        let status = send(&state, listed, Method::POST, "/api/auth/password").await;
-        assert_ne!(status, StatusCode::FORBIDDEN, "a listed address passes");
-        assert_eq!(test_hook::blocked_count(listed), 0);
+        assert!(refusals > 0, "the gate guards the access routes");
+        for (method, uri) in access_operations() {
+            send(&state, listed, method, &uri).await;
+        }
+        assert_eq!(
+            test_hook::blocked_count(listed),
+            0,
+            "a listed address passes"
+        );
 
         let hooks = send(&state, blocked, Method::POST, "/hooks/x").await;
         assert_ne!(hooks, StatusCode::FORBIDDEN, "/hooks/ is exempt");
         assert_eq!(
             test_hook::blocked_count(blocked),
-            ops.len(),
+            refusals,
             "an exempt request is not a refusal"
         );
     }

@@ -42,6 +42,7 @@ mod tests {
             ]
         );
         for k in KINDS {
+            assert!(k.kind.starts_with("access."), "{}", k.kind);
             assert!(kinds::is_registered(k.kind), "{}", k.kind);
         }
     }

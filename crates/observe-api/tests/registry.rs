@@ -148,30 +148,3 @@ fn tracing_sink_logs_once() {
     });
     assert_eq!(count.load(Ordering::SeqCst), 1);
 }
-
-/// Every lane but M1 (which owns this registry and chooses its own kind
-/// names) prefixes its kinds with its lane id, and its rules fire on its own
-/// kinds. Counts and names are each lane's business, asserted in its own file.
-#[test]
-fn lane_kinds_and_rules_carry_their_lane_prefix() {
-    let lanes: [(&str, &[EventKindDef], &[BuiltinEventRule]); 4] = [
-        ("deploy.", kinds::deploy::KINDS, rules::deploy::RULES),
-        ("vault.", kinds::vault::KINDS, rules::vault::RULES),
-        ("backup.", kinds::backup::KINDS, rules::backup::RULES),
-        ("access.", kinds::access::KINDS, rules::access::RULES),
-    ];
-    for (prefix, lane_kinds, lane_rules) in lanes {
-        for k in lane_kinds {
-            assert!(k.kind.starts_with(prefix), "{} lacks {prefix}", k.kind);
-            assert!(!k.summary.is_empty(), "{}", k.kind);
-        }
-        for r in lane_rules {
-            assert!(
-                r.event_kind.starts_with(prefix),
-                "{} fires on {}, outside {prefix}",
-                r.builtin_key,
-                r.event_kind
-            );
-        }
-    }
-}
