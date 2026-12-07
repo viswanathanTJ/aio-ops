@@ -7,8 +7,7 @@ use aio_ops_db::sqlx::SqliteConnection;
 use aio_ops_redact::{MIN_VALUE_LEN, Zeroizing};
 use aio_ops_secrets::{LocalSealedStore, SecretError, StubGroup};
 
-use crate::aad;
-use crate::crypto::{Envelope, Key32, envelope_open};
+use crate::crypto::Key32;
 use crate::keyring::Keys;
 use crate::repo::{system, values};
 use crate::store::open_system;
@@ -64,13 +63,7 @@ enum Candidate {
 }
 
 fn open_value(kek: &Key32, row: &values::ValueRow) -> Option<Zeroizing<Vec<u8>>> {
-    let dek_aad = aad::dek(&row.id, &row.mk_id).ok()?;
-    let value_aad = aad::value(&row.key_id, row.env_id.as_deref(), row.version).ok()?;
-    let env = Envelope {
-        ciphertext: row.ciphertext.clone(),
-        wrapped_dek: row.wrapped_dek.clone(),
-    };
-    envelope_open(kek, &dek_aad, &value_aad, &env).ok()
+    crate::values::open(kek, &row.into()).ok()
 }
 
 fn db_err(e: aio_ops_db::sqlx::Error) -> SecretError {

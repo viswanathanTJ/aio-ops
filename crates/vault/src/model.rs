@@ -1,6 +1,9 @@
 // Owned by M3 vault (contracts §h). Other lanes: do not edit.
-//! The Vault's domain model (spec §7.1): project kinds, the project policy and
-//! the slug rules shared by the API and the CLI.
+//! The Vault's domain model (spec §7.1–§7.3): project kinds, the project
+//! policy, key kinds and exposure, target kinds, and the slug, key-name and
+//! note rules shared by the API and the CLI.
+
+use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 
@@ -114,6 +117,148 @@ pub fn valid_env_slug(s: &str) -> bool {
     valid_slug(s)
 }
 
+/// A key's kind (`vault_keys.kind`, spec §7.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyKind {
+    /// A credential: never shown, revealed only when revealable.
+    Secret,
+    /// A setting, URL or flag: shown to Owners and Operators.
+    Plain,
+}
+
+impl KeyKind {
+    /// The database and API spelling.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Secret => "secret",
+            Self::Plain => "plain",
+        }
+    }
+
+    /// Parses the database spelling.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "secret" => Some(Self::Secret),
+            "plain" => Some(Self::Plain),
+            _ => None,
+        }
+    }
+}
+
+/// Where a key's value may go (`vault_keys.exposure`, spec §7.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Exposure {
+    /// Any target, client builds included.
+    Public,
+    /// Never an Android or web target.
+    ServerOnly,
+}
+
+impl Exposure {
+    /// The database and API spelling.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::ServerOnly => "server_only",
+        }
+    }
+
+    /// Parses the database spelling.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "public" => Some(Self::Public),
+            "server_only" => Some(Self::ServerOnly),
+            _ => None,
+        }
+    }
+}
+
+/// Where values are delivered (`vault_targets.kind`, spec §7.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetKind {
+    /// One environment of an app on this server.
+    ServerEnv,
+    /// A developer machine or PC backend (`env pull`/`run`).
+    Machine,
+    /// An Android client build.
+    Android,
+    /// A web client build.
+    Web,
+}
+
+impl TargetKind {
+    /// The database and API spelling.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ServerEnv => "server_env",
+            Self::Machine => "machine",
+            Self::Android => "android",
+            Self::Web => "web",
+        }
+    }
+
+    /// Parses the database spelling.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "server_env" => Some(Self::ServerEnv),
+            "machine" => Some(Self::Machine),
+            "android" => Some(Self::Android),
+            "web" => Some(Self::Web),
+            _ => None,
+        }
+    }
+
+    /// A client build: anything in it can be read by anyone who has it.
+    #[must_use]
+    pub fn is_client(self) -> bool {
+        matches!(self, Self::Android | Self::Web)
+    }
+}
+
+/// Spec §7.2: `exposure ≠ server_only ∨ target ∉ {android, web}`.
+#[must_use]
+pub fn allowed(e: Exposure, t: TargetKind) -> bool {
+    e != Exposure::ServerOnly || !t.is_client()
+}
+
+/// A key name: `^[A-Za-z][A-Za-z0-9_]{0,127}$` (checked on bytes, so no
+/// trailing newline slips through).
+#[must_use]
+pub fn valid_key_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    let Some((first, rest)) = b.split_first() else {
+        return false;
+    };
+    b.len() <= 128
+        && first.is_ascii_alphabetic()
+        && rest.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+}
+
+/// The longest key note, in characters (SQLite `length()`).
+pub const NOTE_MAX: usize = 200;
+
+/// A key note is at most [`NOTE_MAX`] characters and holds nothing the
+/// redaction patterns recognise (a note never holds a value). Anything but an
+/// untouched, borrowed input counts as a match, so the redactor's fail-closed
+/// marker refuses the note too.
+#[must_use]
+pub fn note_ok(note: &str) -> bool {
+    note.chars().count() <= NOTE_MAX
+        && match aio_ops_redact::redact(note) {
+            Cow::Borrowed(b) => std::ptr::eq(b, note),
+            Cow::Owned(_) => false,
+        }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,6 +306,76 @@ mod tests {
             a.changed_fields(&b),
             vec!["operator_write_envs", "cli_prod_requires_sudo"]
         );
+    }
+
+    #[test]
+    fn exposure_table() {
+        use Exposure::{Public, ServerOnly};
+        use TargetKind::{Android, Machine, ServerEnv, Web};
+        for (e, t, ok) in [
+            (Public, ServerEnv, true),
+            (Public, Machine, true),
+            (Public, Android, true),
+            (Public, Web, true),
+            (ServerOnly, ServerEnv, true),
+            (ServerOnly, Machine, true),
+            (ServerOnly, Android, false),
+            (ServerOnly, Web, false),
+        ] {
+            assert_eq!(allowed(e, t), ok, "{e:?} -> {t:?}");
+        }
+    }
+
+    #[test]
+    fn key_name_rules() {
+        let longest = format!("A{}", "b".repeat(127));
+        for ok in ["PAYMENT_KEY", "a", "Z9", "db_url_2", longest.as_str()] {
+            assert!(valid_key_name(ok), "{ok:?}");
+        }
+        let too_long = format!("A{}", "b".repeat(128));
+        for bad in [
+            "",
+            "_KEY",
+            "9KEY",
+            "PAYMENT-KEY",
+            "PAYMENT KEY",
+            "KEY\n",
+            "KÉY",
+            too_long.as_str(),
+        ] {
+            assert!(!valid_key_name(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn note_rules() {
+        assert!(note_ok("Used by the checkout page."));
+        assert!(note_ok(&"é".repeat(NOTE_MAX)));
+        assert!(!note_ok(&"a".repeat(NOTE_MAX + 1)));
+        // A token-looking note is refused (built at run time).
+        let token = format!("ghp_{}", "A1b2C3d4E5".repeat(4));
+        assert!(!note_ok(&format!("old value {token}")));
+    }
+
+    #[test]
+    fn key_enums_round_trip() {
+        for k in [KeyKind::Secret, KeyKind::Plain] {
+            assert_eq!(KeyKind::parse(k.as_str()), Some(k));
+        }
+        for x in [Exposure::Public, Exposure::ServerOnly] {
+            assert_eq!(Exposure::parse(x.as_str()), Some(x));
+        }
+        for t in [
+            TargetKind::ServerEnv,
+            TargetKind::Machine,
+            TargetKind::Android,
+            TargetKind::Web,
+        ] {
+            assert_eq!(TargetKind::parse(t.as_str()), Some(t));
+        }
+        assert_eq!(KeyKind::parse("secrets"), None);
+        assert_eq!(Exposure::parse("private"), None);
+        assert_eq!(TargetKind::parse("ios"), None);
     }
 
     #[test]

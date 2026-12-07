@@ -41,7 +41,7 @@ const SHARED: &str = "shared";
 const SLUG_RULE: &str =
     "Use up to 63 lowercase letters, numbers and hyphens, starting with a letter or number.";
 
-fn db_err(what: &'static str) -> impl Fn(sqlx::Error) -> ApiError {
+pub(super) fn db_err(what: &'static str) -> impl Fn(sqlx::Error) -> ApiError {
     move |e| internal(e, what)
 }
 
@@ -50,7 +50,7 @@ fn exists(slug: &str) -> ApiError {
 }
 
 /// 403 unless the caller is an owner. Checked again inside each transaction.
-fn owner_only(auth: &AuthSession) -> Result<(), ApiError> {
+pub(super) fn owner_only(auth: &AuthSession) -> Result<(), ApiError> {
     if auth.user.role == Role::Owner {
         Ok(())
     } else {
@@ -70,7 +70,10 @@ fn clean_name(name: &str) -> Result<String, ApiError> {
 }
 
 /// The project `slug`, 404 when it does not exist or is archived.
-async fn live_project(db: &mut SqliteConnection, slug: &str) -> Result<ProjectRow, ApiError> {
+pub(super) async fn live_project(
+    db: &mut SqliteConnection,
+    slug: &str,
+) -> Result<ProjectRow, ApiError> {
     projects::by_slug(db, slug)
         .await
         .map_err(db_err("vault project: read"))?
@@ -127,14 +130,14 @@ async fn detail(
 
 /// Re-checks, inside the write's transaction and after its change, that the
 /// actor is still an owner (the extractor read the role on another
-/// connection), then appends the audit row.
-async fn audit(
+/// connection), then appends the audit row with `target` (a row id).
+pub(super) async fn audit(
     state: &AppState,
     tx: &mut Tx,
     auth: &AuthSession,
     meta: &ReqMeta,
     action: &str,
-    project_id: &str,
+    target: &str,
     summary: serde_json::Value,
 ) -> Result<(), ApiError> {
     actor_still_owner(tx, &auth.user).await?;
@@ -145,7 +148,7 @@ async fn audit(
             action,
             Some(&auth.user),
             meta,
-            Some(project_id.to_owned()),
+            Some(target.to_owned()),
             summary,
             AuditResult::Ok,
         ),
@@ -609,7 +612,7 @@ pub(crate) async fn remove_environment(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn is_unique(e: &sqlx::Error) -> bool {
+pub(super) fn is_unique(e: &sqlx::Error) -> bool {
     e.as_database_error()
         .is_some_and(sqlx::error::DatabaseError::is_unique_violation)
 }

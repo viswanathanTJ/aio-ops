@@ -1,9 +1,10 @@
 // Owned by M3 vault (contracts §h). Other lanes: do not edit.
 //! Request and response bodies of the Vault routes, and the Vault's error
 //! answers. None of the bodies can carry a secret value, except
-//! [`RecoveryKit`], the one-time kit download.
+//! [`RecoveryKit`], the one-time kit download. [`VaultKeyView`] carries a
+//! `plain` key's value (a setting, never a secret) for Owners and Operators.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
 use webauthn_rs_proto::{PublicKeyCredential, RequestChallengeResponse};
 
@@ -182,6 +183,173 @@ pub struct VaultNewEnvironment {
     pub slug: String,
 }
 
+/// A key's kind (spec §7.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultKeyKind {
+    /// A credential: never shown; revealed only when revealable.
+    Secret,
+    /// A setting, URL or flag: shown to Owners and Operators.
+    Plain,
+}
+
+impl From<aio_ops_vault::model::KeyKind> for VaultKeyKind {
+    fn from(k: aio_ops_vault::model::KeyKind) -> Self {
+        use aio_ops_vault::model::KeyKind;
+        match k {
+            KeyKind::Secret => Self::Secret,
+            KeyKind::Plain => Self::Plain,
+        }
+    }
+}
+
+impl From<VaultKeyKind> for aio_ops_vault::model::KeyKind {
+    fn from(k: VaultKeyKind) -> Self {
+        match k {
+            VaultKeyKind::Secret => Self::Secret,
+            VaultKeyKind::Plain => Self::Plain,
+        }
+    }
+}
+
+/// Where a key's value may go (spec §7.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultKeyExposure {
+    /// Any target, client builds included.
+    Public,
+    /// Never an Android or web target.
+    ServerOnly,
+}
+
+impl From<aio_ops_vault::model::Exposure> for VaultKeyExposure {
+    fn from(e: aio_ops_vault::model::Exposure) -> Self {
+        use aio_ops_vault::model::Exposure;
+        match e {
+            Exposure::Public => Self::Public,
+            Exposure::ServerOnly => Self::ServerOnly,
+        }
+    }
+}
+
+impl From<VaultKeyExposure> for aio_ops_vault::model::Exposure {
+    fn from(e: VaultKeyExposure) -> Self {
+        match e {
+            VaultKeyExposure::Public => Self::Public,
+            VaultKeyExposure::ServerOnly => Self::ServerOnly,
+        }
+    }
+}
+
+/// The current version of one layer of a key. Never its value.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct VaultKeyLayer {
+    /// The environment slug; `null` is the shared layer.
+    pub env: Option<String>,
+    pub version: u32,
+    /// When the version was written (RFC 3339).
+    pub updated_at: String,
+    /// Who wrote it: a username, or the stored actor (`user:{id}`,
+    /// `system:vault`) when no user matches.
+    pub updated_by: String,
+    pub is_empty: bool,
+    pub is_placeholder: bool,
+    /// The override was removed: the key is hidden in this environment.
+    pub tombstone: bool,
+}
+
+/// A key in a project's key list. Not `Debug`: it may carry a plain value,
+/// which is wiped when the body has been serialised.
+#[derive(Serialize, ToSchema)]
+pub struct VaultKeyView {
+    pub name: String,
+    pub kind: VaultKeyKind,
+    pub exposure: VaultKeyExposure,
+    /// Only a secret can be revealable.
+    pub revealable: bool,
+    /// Days between rotation reminders; `null` is off.
+    pub rotate_after_days: Option<u32>,
+    pub note: Option<String>,
+    /// The shared layer first, then each live environment's, in display
+    /// order. With `?env=`, only the shared layer and that environment's.
+    pub layers: Vec<VaultKeyLayer>,
+    /// A `plain` key's value, for Owners and Operators only (never a
+    /// Viewer, never a secret): with `?env=`, the value that environment
+    /// gets (its override, else the shared value; a tombstone hides it);
+    /// without, the shared value. `null` while the Vault is sealed.
+    pub value: Option<String>,
+}
+
+impl Drop for VaultKeyView {
+    fn drop(&mut self) {
+        if let Some(v) = self.value.as_mut() {
+            zeroize::Zeroize::zeroize(v);
+        }
+    }
+}
+
+/// `Some(None)` for an explicit `null`, so a change can tell "clear it" from
+/// "leave it" (with `#[serde(default)]` giving `None` when absent).
+fn present<'de, T, D>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
+/// A new key, with no value yet. Owner and a secrets step-up; a revealable
+/// key also needs sudo.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VaultNewKey {
+    /// `^[A-Za-z][A-Za-z0-9_]{0,127}$`, unique among the project's live keys.
+    pub name: String,
+    pub kind: VaultKeyKind,
+    pub exposure: VaultKeyExposure,
+    /// Only for a `secret` (needs sudo).
+    pub revealable: bool,
+    /// 1 to 3650 days; `null` turns reminders off; absent takes the
+    /// `vault.rotation_default_days` setting (365).
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<u32>)]
+    pub rotate_after_days: Option<Option<u32>>,
+    /// Up to 200 characters, and never a value: anything that looks like a
+    /// token or credential is refused.
+    pub note: Option<String>,
+}
+
+/// A change to a key; absent fields stay. A kind change or turning
+/// `revealable` on also needs sudo.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VaultKeyChange {
+    /// `secret` → `plain` also turns `revealable` off.
+    pub kind: Option<VaultKeyKind>,
+    /// `server_only` is refused (422 `server_only_to_client`) while the key
+    /// is assigned to an Android or web target.
+    pub exposure: Option<VaultKeyExposure>,
+    pub revealable: Option<bool>,
+    /// 1 to 3650 days; `null` turns reminders off.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<u32>)]
+    pub rotate_after_days: Option<Option<u32>>,
+    /// Up to 200 characters, never a value; `null` or blank clears it.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<String>)]
+    pub note: Option<Option<String>>,
+}
+
+/// The key list's environment filter.
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+pub struct VaultKeysQuery {
+    /// A live environment slug: only the shared layer and that
+    /// environment's, and plain values as that environment gets them.
+    pub env: Option<String>,
+}
+
 /// The Vault's error answers (spec §13), built with [`ApiError::new`].
 pub(crate) mod errors {
     use axum::http::StatusCode;
@@ -244,7 +412,6 @@ pub(crate) mod errors {
     }
 
     /// 422: a server-only key cannot reach a client target (spec §7.2).
-    #[allow(dead_code, reason = "used by the Vault write routes (Tasks 7-11)")]
     pub(crate) fn server_only_to_client(key: &str) -> ApiError {
         ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,

@@ -105,3 +105,40 @@ pub async fn soft_delete(db: &mut SqliteConnection, id: &str, now: i64) -> Resul
     .await?;
     Ok(())
 }
+
+/// The message of the `server_only_to_client` triggers (migration 3101).
+pub const EXPOSURE_REFUSED: &str = "server_only_to_client";
+
+/// Whether `e` is a `server_only_to_client` trigger refusal (spec §7.2, the
+/// database's second line behind the API check).
+#[must_use]
+pub fn is_exposure_refusal(e: &sqlx::Error) -> bool {
+    e.as_database_error()
+        .is_some_and(|d| d.message() == EXPOSURE_REFUSED)
+}
+
+/// How many Android or web targets the key is assigned to.
+pub async fn client_assignments(
+    db: &mut SqliteConnection,
+    key_id: &str,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar!(
+        "SELECT COUNT(*) FROM vault_key_targets kt JOIN vault_targets t ON t.id = kt.target_id \
+         WHERE kt.key_id = ? AND t.kind IN ('android', 'web')",
+        key_id
+    )
+    .fetch_one(db)
+    .await
+}
+
+/// The `vault.rotation_default_days` setting (JSON number, or `null` for
+/// off); `None` when it is missing or malformed.
+pub async fn default_rotation_days(
+    db: &mut SqliteConnection,
+) -> Result<Option<Option<i64>>, sqlx::Error> {
+    let raw =
+        sqlx::query_scalar!("SELECT value FROM settings WHERE key = 'vault.rotation_default_days'")
+            .fetch_optional(db)
+            .await?;
+    Ok(raw.and_then(|v| serde_json::from_str::<Option<i64>>(&v).ok()))
+}

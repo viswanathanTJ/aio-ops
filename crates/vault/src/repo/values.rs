@@ -241,3 +241,87 @@ pub async fn current_secrets(db: &mut SqliteConnection) -> Result<Vec<ValueRow>,
     .await?;
     rows.into_iter().map(|r| value_row!(r)).collect()
 }
+
+/// The top version of one layer of a key, for the key list. The ciphertext
+/// halves are present only for `plain` keys and only when asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayerRow {
+    pub id: String,
+    pub key_id: String,
+    /// `None` is the shared layer.
+    pub env_id: Option<String>,
+    /// The environment's slug; `None` for the shared layer.
+    pub env_slug: Option<String>,
+    pub version: u32,
+    pub mk_id: String,
+    pub is_empty: bool,
+    pub is_placeholder: bool,
+    pub tombstone: bool,
+    pub created_at: i64,
+    pub created_by: String,
+    /// The writer's username when `created_by` is `user:{id}` of a known user.
+    pub created_by_name: Option<String>,
+    pub ciphertext: Option<Vec<u8>>,
+    pub wrapped_dek: Option<Vec<u8>>,
+}
+
+/// The current (highest) version of every layer of every live key of the
+/// project, in one query: the shared layer and the layers of live (not
+/// removed) environments, only `env_id`'s when it is given. With
+/// `with_plain`, `plain` keys' rows carry their ciphertext.
+pub async fn current_layers(
+    db: &mut SqliteConnection,
+    project_id: &str,
+    env_id: Option<&str>,
+    with_plain: bool,
+) -> Result<Vec<LayerRow>, sqlx::Error> {
+    let rows = sqlx::query!(
+        "SELECT v.id AS \"id!\", v.key_id, v.env_id, e.slug AS \"env_slug?\", v.version, \
+                v.mk_id, v.is_empty AS \"is_empty!: bool\", \
+                v.is_placeholder AS \"is_placeholder!: bool\", \
+                v.tombstone AS \"tombstone!: bool\", v.created_at, v.created_by, \
+                u.username AS \"created_by_name?\", \
+                CASE WHEN ?1 AND k.kind = 'plain' THEN v.ciphertext END \
+                    AS \"ciphertext?: Vec<u8>\", \
+                CASE WHEN ?1 AND k.kind = 'plain' THEN v.wrapped_dek END \
+                    AS \"wrapped_dek?: Vec<u8>\" \
+         FROM vault_values v \
+         JOIN vault_keys k ON k.id = v.key_id \
+         LEFT JOIN vault_environments e ON e.id = v.env_id \
+         LEFT JOIN users u ON substr(v.created_by, 1, 5) = 'user:' \
+                          AND u.id = substr(v.created_by, 6) \
+         WHERE k.project_id = ?2 AND k.deleted_at IS NULL \
+           AND (v.env_id IS NULL \
+                OR (e.removed_at IS NULL AND (?3 IS NULL OR v.env_id = ?3))) \
+           AND v.version = ( \
+               SELECT MAX(w.version) FROM vault_values w \
+               WHERE w.key_id = v.key_id \
+                 AND COALESCE(w.env_id, '') = COALESCE(v.env_id, '')) \
+         ORDER BY v.key_id, e.position, e.slug",
+        with_plain,
+        project_id,
+        env_id
+    )
+    .fetch_all(db)
+    .await?;
+    rows.into_iter()
+        .map(|r| {
+            Ok(LayerRow {
+                id: r.id,
+                key_id: r.key_id,
+                env_id: r.env_id,
+                env_slug: r.env_slug,
+                version: ver(r.version)?,
+                mk_id: r.mk_id,
+                is_empty: r.is_empty,
+                is_placeholder: r.is_placeholder,
+                tombstone: r.tombstone,
+                created_at: r.created_at,
+                created_by: r.created_by,
+                created_by_name: r.created_by_name,
+                ciphertext: r.ciphertext,
+                wrapped_dek: r.wrapped_dek,
+            })
+        })
+        .collect()
+}

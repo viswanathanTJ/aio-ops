@@ -2,6 +2,7 @@
 //! The vault lane's routes (contracts §d.1), merged before the `/api` fallback.
 
 pub(crate) mod dto;
+mod keys;
 mod kit;
 mod openapi;
 mod projects;
@@ -42,6 +43,14 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/api/vault/projects/{p}/environments/{e}",
             delete(projects::remove_environment),
+        )
+        .route(
+            "/api/vault/projects/{p}/keys",
+            get(keys::list).post(keys::create),
+        )
+        .route(
+            "/api/vault/projects/{p}/keys/{k}",
+            axum::routing::patch(keys::update).delete(keys::delete),
         )
 }
 

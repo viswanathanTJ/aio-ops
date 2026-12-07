@@ -1,0 +1,172 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT v.id AS \"id!\", v.key_id, v.env_id, e.slug AS \"env_slug?\", v.version, v.mk_id, v.is_empty AS \"is_empty!: bool\", v.is_placeholder AS \"is_placeholder!: bool\", v.tombstone AS \"tombstone!: bool\", v.created_at, v.created_by, u.username AS \"created_by_name?\", CASE WHEN ?1 AND k.kind = 'plain' THEN v.ciphertext END AS \"ciphertext?: Vec<u8>\", CASE WHEN ?1 AND k.kind = 'plain' THEN v.wrapped_dek END AS \"wrapped_dek?: Vec<u8>\" FROM vault_values v JOIN vault_keys k ON k.id = v.key_id LEFT JOIN vault_environments e ON e.id = v.env_id LEFT JOIN users u ON substr(v.created_by, 1, 5) = 'user:' AND u.id = substr(v.created_by, 6) WHERE k.project_id = ?2 AND k.deleted_at IS NULL AND (v.env_id IS NULL OR (e.removed_at IS NULL AND (?3 IS NULL OR v.env_id = ?3))) AND v.version = ( SELECT MAX(w.version) FROM vault_values w WHERE w.key_id = v.key_id AND COALESCE(w.env_id, '') = COALESCE(v.env_id, '')) ORDER BY v.key_id, e.position, e.slug",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "key_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "key_id"
+          }
+        }
+      },
+      {
+        "name": "env_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "env_id"
+          }
+        }
+      },
+      {
+        "name": "env_slug?",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_environments",
+            "name": "slug"
+          }
+        }
+      },
+      {
+        "name": "version",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "name": "mk_id",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "mk_id"
+          }
+        }
+      },
+      {
+        "name": "is_empty!: bool",
+        "ordinal": 6,
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "is_empty"
+          }
+        }
+      },
+      {
+        "name": "is_placeholder!: bool",
+        "ordinal": 7,
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "is_placeholder"
+          }
+        }
+      },
+      {
+        "name": "tombstone!: bool",
+        "ordinal": 8,
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "tombstone"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "created_by",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "name": "created_by_name?",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "username"
+          }
+        }
+      },
+      {
+        "name": "ciphertext?: Vec<u8>",
+        "ordinal": 12,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "wrapped_dek?: Vec<u8>",
+        "ordinal": 13,
+        "type_info": "Null",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "ec673e2727a175194fd6c9309e3e01c37cf0aca02cbc0cab6ce11672dcc30c10"
+}

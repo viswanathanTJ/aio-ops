@@ -206,9 +206,11 @@ async fn trigger_refuses_exposure_flip_with_client_assignment() {
     keys::insert(&mut c, &k).await.unwrap();
     let web = insert_target(&mut c, &p.id, &e.id, "web").await;
     assign(&mut c, &k.id, &web).await.unwrap();
+    assert_eq!(keys::client_assignments(&mut c, &k.id).await.unwrap(), 1);
     k.exposure = "server_only".to_owned();
     let err = keys::update(&mut c, &k).await.unwrap_err();
     assert!(err.to_string().contains("server_only_to_client"), "{err}");
+    assert!(keys::is_exposure_refusal(&err), "{err}");
     let row = keys::by_name(&mut c, &p.id, "PUBLIC_URL")
         .await
         .unwrap()
@@ -567,4 +569,122 @@ async fn trigger_refuses_target_kind_flip_and_assignment_move() {
         .execute(&mut *c)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn exposure_refusal_predicate_only_matches_the_trigger() {
+    let (_d, pool) = db().await;
+    let mut c = pool.acquire().await.unwrap();
+    let p = project(&mut c, "shop").await;
+    let k = key(&p.id, "PAYMENT_KEY", "public");
+    keys::insert(&mut c, &k).await.unwrap();
+    // A unique violation is not an exposure refusal.
+    let dup = KeyRow {
+        id: id(),
+        ..k.clone()
+    };
+    let err = keys::insert(&mut c, &dup).await.unwrap_err();
+    assert!(!keys::is_exposure_refusal(&err), "{err}");
+    // No client assignment: none counted.
+    assert_eq!(keys::client_assignments(&mut c, &k.id).await.unwrap(), 0);
+    assert_eq!(
+        keys::default_rotation_days(&mut c).await.unwrap(),
+        Some(Some(365))
+    );
+}
+
+#[tokio::test]
+async fn current_layers_tops_live_envs_and_plain_only_ciphertext() {
+    let (_d, pool) = db().await;
+    let mut c = pool.acquire().await.unwrap();
+    let p = project(&mut c, "shop").await;
+    let dev = dev_env(&mut c, &p.id).await;
+    let prod = EnvRow {
+        id: id(),
+        project_id: p.id.clone(),
+        slug: "prod".to_owned(),
+        position: 1,
+    };
+    projects::environments::insert(&mut c, &prod).await.unwrap();
+    let secret = key(&p.id, "PAYMENT_KEY", "public");
+    keys::insert(&mut c, &secret).await.unwrap();
+    let plain = KeyRow {
+        id: id(),
+        name: "SITE_URL".to_owned(),
+        kind: "plain".to_owned(),
+        ..secret.clone()
+    };
+    keys::insert(&mut c, &plain).await.unwrap();
+    for (k, env, v) in [
+        (&secret.id, None, 1),
+        (&secret.id, None, 2),
+        (&secret.id, Some(&dev.id), 1),
+        (&plain.id, None, 1),
+        (&plain.id, Some(&prod.id), 1),
+        (&plain.id, Some(&prod.id), 2),
+    ] {
+        values::insert(&mut c, &value(k, env.map(String::as_str), v))
+            .await
+            .unwrap();
+    }
+
+    let all = values::current_layers(&mut c, &p.id, None, true)
+        .await
+        .unwrap();
+    let got: Vec<(String, Option<String>, u32, bool)> = all
+        .iter()
+        .map(|r| {
+            (
+                r.key_id.clone(),
+                r.env_slug.clone(),
+                r.version,
+                r.ciphertext.is_some(),
+            )
+        })
+        .collect();
+    let mut want = vec![
+        (secret.id.clone(), None, 2, false),
+        (secret.id.clone(), Some("development".to_owned()), 1, false),
+        (plain.id.clone(), None, 1, true),
+        (plain.id.clone(), Some("prod".to_owned()), 2, true),
+    ];
+    want.sort();
+    let mut got_sorted = got.clone();
+    got_sorted.sort();
+    assert_eq!(got_sorted, want);
+    // Shared first within a key.
+    let first_plain = all.iter().find(|r| r.key_id == plain.id).unwrap();
+    assert_eq!(first_plain.env_id, None);
+
+    // Without plain: no ciphertext at all.
+    let bare = values::current_layers(&mut c, &p.id, None, false)
+        .await
+        .unwrap();
+    assert_eq!(bare.len(), 4);
+    assert!(
+        bare.iter()
+            .all(|r| r.ciphertext.is_none() && r.wrapped_dek.is_none())
+    );
+
+    // One environment: shared plus that one.
+    let only = values::current_layers(&mut c, &p.id, Some(&prod.id), false)
+        .await
+        .unwrap();
+    let envs: Vec<Option<String>> = only.iter().map(|r| r.env_slug.clone()).collect();
+    assert_eq!(only.len(), 3, "{envs:?}");
+    assert!(!envs.contains(&Some("development".to_owned())));
+
+    // A removed environment's layers leave the list; a deleted key's too.
+    projects::environments::soft_remove(&mut c, &prod.id, 300)
+        .await
+        .unwrap();
+    keys::soft_delete(&mut c, &secret.id, 300).await.unwrap();
+    let left = values::current_layers(&mut c, &p.id, None, true)
+        .await
+        .unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(
+        (left[0].key_id.as_str(), left[0].env_id.as_deref()),
+        (plain.id.as_str(), None)
+    );
 }
