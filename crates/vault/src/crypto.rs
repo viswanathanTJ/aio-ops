@@ -31,6 +31,9 @@ pub enum CryptoError {
     /// A sealed value could not be opened: wrong key or AAD, truncated, or altered.
     #[error("could not open sealed value")]
     Open,
+    /// An AAD or fingerprint component was empty, contained a delimiter, or was reserved.
+    #[error("invalid associated-data component")]
+    BadAad,
     /// A padded plaintext is malformed.
     #[error("malformed padded value")]
     Padding,
@@ -62,8 +65,12 @@ impl Key32 {
     /// # Errors
     /// [`CryptoError::KeyLength`] for any other length.
     pub fn from_slice(b: &[u8]) -> Result<Self, CryptoError> {
-        let arr: [u8; 32] = b.try_into().map_err(|_| CryptoError::KeyLength)?;
-        Ok(Self(Zeroizing::new(arr)))
+        if b.len() != 32 {
+            return Err(CryptoError::KeyLength);
+        }
+        let mut k = Zeroizing::new([0u8; 32]);
+        k.copy_from_slice(b);
+        Ok(Self(k))
     }
 
     /// The raw key bytes. Handle with care.
@@ -197,12 +204,17 @@ pub fn envelope_open(
 ///
 /// # Panics
 /// Never in practice: HMAC accepts a 32-byte key.
-#[must_use]
-pub fn fingerprint(fpk: &Key32, key_id: &str, value: &[u8]) -> [u8; 32] {
+///
+/// # Errors
+/// [`CryptoError::BadAad`] when `key_id` contains a NUL byte (the separator).
+pub fn fingerprint(fpk: &Key32, key_id: &str, value: &[u8]) -> Result<[u8; 32], CryptoError> {
+    if key_id.contains('\0') {
+        return Err(CryptoError::BadAad);
+    }
     let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(fpk.expose())
         .expect("HMAC accepts any key length");
     mac.update(key_id.as_bytes());
     mac.update(&[0]);
     mac.update(value);
-    mac.finalize().into_bytes().into()
+    Ok(mac.finalize().into_bytes().into())
 }

@@ -102,7 +102,11 @@ fn wrap(
     key: &Key32,
 ) -> (Vec<u8>, String, KeyKindTag) {
     (
-        seal(parent, &aad::slot(slot.as_str(), key_id), key.expose()),
+        seal(
+            parent,
+            &aad::slot(slot.as_str(), key_id).expect("slot names and key ids are ULIDs"),
+            key.expose(),
+        ),
         key_id.to_owned(),
         kind,
     )
@@ -141,8 +145,8 @@ async fn unwrap(
         if entry.key_id != *id {
             return Err(KeyringError::Corrupt);
         }
-        let plain =
-            open(parent, &aad::slot(slot.as_str(), id), &entry.wrapped).map_err(|_| wrong())?;
+        let aad = aad::slot(slot.as_str(), id).map_err(|_| KeyringError::Corrupt)?;
+        let plain = open(parent, &aad, &entry.wrapped).map_err(|_| wrong())?;
         out.push(Key32::from_slice(&plain).map_err(|_| KeyringError::Corrupt)?);
     }
     let sk = out.pop().ok_or(KeyringError::Corrupt)?;
