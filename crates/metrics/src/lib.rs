@@ -2,7 +2,9 @@
 //! series keys. Pure crate: no network, no server types.
 
 pub mod chunk;
+pub mod collect;
 pub mod key;
+pub mod proc;
 pub mod query;
 pub mod retention;
 pub mod rollup;
