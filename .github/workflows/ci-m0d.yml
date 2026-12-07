@@ -50,7 +50,7 @@ jobs:
           npm --prefix e2e ci
           npm --prefix e2e run install:browser
       - name: Phone-size e2e
-        run: cd e2e && npx playwright test -c tests/m0d-mobile.config.ts tests/m0d-
+        run: cd e2e && npx playwright test -c tests/m0d-mobile.config.ts
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

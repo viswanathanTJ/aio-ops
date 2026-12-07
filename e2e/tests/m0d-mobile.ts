@@ -6,17 +6,24 @@
 import { devices, expect, type Page } from '@playwright/test';
 import { en } from '../../web/src/lib/i18n/en.ts';
 
-export type PhoneName = 'Pixel 7' | 'iPhone 14';
+export type PhoneName = 'Pixel 7' | 'iPhone 14' | 'Phone 360';
 
-/** `devices[name]` without `defaultBrowserType`, so it can run inside the Chromium project. */
+/** The narrowest phone the spec names (360 CSS px): the Pixel 7 profile at 360 x 780. */
+const PHONE_360 = { ...devices['Pixel 7'], viewport: { width: 360, height: 780 }, screen: { width: 360, height: 780 } };
+
+function profile(name: PhoneName) {
+  return name === 'Phone 360' ? PHONE_360 : devices[name];
+}
+
+/** The device profile without `defaultBrowserType`, so it can run inside the Chromium project. */
 export function mobile(name: PhoneName): Omit<(typeof devices)[string], 'defaultBrowserType'> {
-  const { defaultBrowserType: _ignored, ...rest } = devices[name];
+  const { defaultBrowserType: _ignored, ...rest } = profile(name);
   return rest;
 }
 
 /** The nominal CSS width of the device (emulated mobile grows `innerWidth`). */
 export function nominalWidth(name: PhoneName): number {
-  return devices[name].viewport.width;
+  return profile(name).viewport.width;
 }
 
 export const nav = (page: Page) => page.getByRole('navigation', { name: en['nav.label'] });

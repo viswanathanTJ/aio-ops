@@ -2,7 +2,7 @@
 .PHONY: m0d-check-motion m0d-check m0d-e2e-mobile
 
 # Path filter for the phone e2e run; set empty to run the whole suite at phone sizes.
-M0D_E2E_SPECS ?= tests/m0d-
+M0D_E2E_SPECS ?=
 
 # Motion lint: only transform/opacity may animate (scripts/check-motion.sh).
 m0d-check-motion:

@@ -11,7 +11,7 @@ async function signedIn(page: Page, server: Server) {
   await signIn(page, await ensureOwner(page, server));
 }
 
-for (const device of ['Pixel 7', 'iPhone 14'] as PhoneName[]) {
+for (const device of ['Pixel 7', 'iPhone 14', 'Phone 360'] as PhoneName[]) {
   test.describe(`mobile shell (${device})`, () => {
     test.use(mobile(device));
 

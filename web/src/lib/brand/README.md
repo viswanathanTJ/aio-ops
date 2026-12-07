@@ -52,7 +52,8 @@ Drawer (`lib/components/drawer.svelte.ts`):
 - New fields carry `type`, `inputmode`, `autocomplete` and `enterkeyhint`. Inputs are 16 px so iOS does not zoom.
 - Breakpoints: drawer at 900 px and below; phone at 760 px and below; touch sizing at `(max-width:760px), (pointer:coarse) and (max-width:1100px)`; at 420 px and below the TopBar agent tag label becomes sr-only (the dot stays).
 - CSP is `style-src 'self'`: no `style=` attributes and no `{@html}`. Set CSS variables with `el.style.setProperty` and remove the `style` attribute when you clear the last property.
-  - Gotcha: the frozen e2e `shell.spec.ts` requires that on the dashboard no element except `#svelte-announcer` has a `style` attribute. Do not render `Progress`, `CodeGrid` or `SuccessCheck` (they use `setProperty`) on the dashboard.
+  - `data-brand-dynamic`: every element that a brand component styles at run time with `setProperty` carries this attribute (the `Progress` bar, each `CodeGrid` code, each `SuccessCheck` spark). Put it on any element of your own that you style with `setProperty`.
+  - Gotcha: the frozen e2e `shell.spec.ts` currently requires that on the dashboard no element except `#svelte-announcer` has a `style` attribute. M0d-4 will amend that assertion to also allow elements marked `data-brand-dynamic`. Until it lands, do not render `Progress`, `CodeGrid` or `SuccessCheck` on the dashboard.
 - Use only example data (`ops.example.com`, `203.0.113.x`). No personal domains.
 
 ## Icons
@@ -65,4 +66,4 @@ Drawer (`lib/components/drawer.svelte.ts`):
 
 - Helpers are in `e2e/tests/m0d-mobile.ts`: `mobile(name)` gives a phone device profile, `navTo(page, name)` clicks a nav link and opens the drawer first when needed.
 - At 900 px and below the nav links are behind the "Menu" button, inside the nav landmark.
-- Build the binary first (`make e2e` does), then run the phone projects with `make m0d-e2e-mobile`. Set `M0D_E2E_SPECS=` (empty) to run the whole suite at phone sizes. Until the contracts §h.4 `navTo` amendment lands, the frozen specs fail there (they click nav links that sit behind the closed drawer); that is expected.
+- Build the binary first (`make e2e` does), then run the whole suite at phone sizes (Pixel 7, iPhone 14 and 360 px) with `make m0d-e2e-mobile`; CI runs it too. Set `M0D_E2E_SPECS=tests/m0d-` to run only the M0d specs. Specs that open a page through the nav must use `navTo(page, name)` from `e2e/fixtures/helpers.ts` (contracts §h.4 amendment), never a direct nav-link click.
