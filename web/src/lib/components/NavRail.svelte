@@ -65,7 +65,6 @@
     border-radius: 16px;
     display: grid;
     place-items: center;
-    transition: background 0.15s;
   }
   a:hover .pill {
     background: var(--surface-c-highest);

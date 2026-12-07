@@ -2,6 +2,8 @@
   import { t } from '#lib/i18n/en.ts';
   import '#lib/styles/fonts.css';
   import '#lib/styles/m3.css';
+  import '#lib/styles/brand.css';
+  import '#lib/styles/motion.css';
   import type { Snippet } from 'svelte';
 
   let { children }: { children: Snippet } = $props();
