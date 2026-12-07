@@ -1,0 +1,2 @@
+.collapse-rows, .other { transition: grid-template-rows .3s; }
+@keyframes ring { to { box-shadow: 0 0 0 4px red; } }

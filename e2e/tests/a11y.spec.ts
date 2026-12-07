@@ -8,6 +8,7 @@ import { templateRegex, type CspViolation } from '../fixtures/helpers.ts';
 import { tamperAuditRow } from '../fixtures/tamper.ts';
 import { totp } from '../fixtures/totp.ts';
 import { addAuthenticator } from '../fixtures/webauthn.ts';
+import { navTo } from '../fixtures/helpers.ts';
 
 // One tour of the app per colour scheme. It completes setup and resets the owner's passkeys, so
 // each scheme gets its own server.
@@ -81,7 +82,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await axe.scan('/');
     await openAccount(page);
     await axe.scan('/account');
-    await nav.getByRole('link', { name: en['nav.security'] }).click();
+    await navTo(page, en['nav.security']);
     await expect(heading(en['security.allowlist.title'])).toBeVisible();
     await axe.scan('/security');
     await page.getByLabel(en['security.allowlist.cidr']).fill('10.0.0.0/8');
@@ -180,7 +181,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await signIn(page, await ensureOwner(page, server));
 
     // Users, then the invite dialog before and after the link exists.
-    await page.getByRole('navigation', { name: en['nav.label'] }).getByRole('link', { name: en['nav.users'] }).click();
+    await navTo(page, en['nav.users']);
     await expect(page.getByRole('heading', { name: new RegExp(`^${en['users.members.title']}`) })).toBeVisible();
     await axe.scan('/users');
     await page.getByRole('button', { name: en['invite.open'] }).click();
@@ -246,7 +247,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await signIn(page, await ensureOwner(page, server));
 
     // The list with a row expanded.
-    await page.getByRole('navigation', { name: en['nav.label'] }).getByRole('link', { name: en['nav.audit'] }).click();
+    await navTo(page, en['nav.audit']);
     const table = page.getByRole('table', { name: en['audit.list'] });
     await expect(table).toBeVisible();
     await table.getByRole('button', { name: templateRegex(en['audit.row.show']) }).first().click();

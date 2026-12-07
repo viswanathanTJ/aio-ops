@@ -1,0 +1,3 @@
+# test
+web/src/*.css:.collapse-rows  # glob + selector-list part
+web/src/a.css:ring  # keyframe

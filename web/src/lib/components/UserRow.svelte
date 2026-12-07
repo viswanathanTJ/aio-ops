@@ -97,12 +97,16 @@
   function onWindowClick(event: MouseEvent) {
     if (menuOpen && !(event.target as Element | null)?.closest('.menu-wrap')) closeMenu();
   }
+  /** Scrolls this soon after opening are the browser bringing the button into view, not the user. */
+  const SCROLL_GRACE_MS = 100;
+  let openedAt = 0;
   /** The menu is placed from a measurement, so any scroll or resize would leave it adrift. */
   function onWindowMove() {
-    if (menuOpen) closeMenu();
+    if (menuOpen && performance.now() - openedAt >= SCROLL_GRACE_MS) closeMenu();
   }
   $effect(() => {
     if (!menuOpen) return;
+    openedAt = performance.now();
     // `scroll` does not bubble: listen in the capture phase to also hear the table's own scroll box.
     window.addEventListener('scroll', onWindowMove, true);
     return () => window.removeEventListener('scroll', onWindowMove, true);
@@ -282,12 +286,12 @@
     cursor: pointer;
     text-decoration: underline;
   }
-  .actions-cell {
-    text-align: right;
-  }
+  /* The button sits at the cell's end without right-aligning the cell, so dialogs opened from it keep start-aligned text. */
   .menu-wrap {
     position: relative;
-    display: inline-block;
+    display: block;
+    width: max-content;
+    margin-inline-start: auto;
   }
   .menu {
     /* In the top layer (popover): placed from the button's measurements by `style:top/right`. */

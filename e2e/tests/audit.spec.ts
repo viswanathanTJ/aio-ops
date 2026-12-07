@@ -6,6 +6,7 @@ import { confirmSudo, ensureOwner, signIn, sudoUntil } from '../fixtures/owner.t
 import { expect, test } from '../fixtures/server.ts';
 import { templateRegex } from '../fixtures/helpers.ts';
 import { tamperAuditRow } from '../fixtures/tamper.ts';
+import { navTo } from '../fixtures/helpers.ts';
 
 // Step-up with the passkey moves its sign count, and the log is account state: each test gets its own server.
 test.use({ isolated: true });
@@ -16,7 +17,7 @@ const CSV_HEADER = 'seq,ts,actor_kind,actor_id,ip,user_agent,action,target,summa
 const nav = (page: Page) => page.getByRole('navigation', { name: en['nav.label'] });
 const table = (page: Page) => page.getByRole('table', { name: en['audit.list'] });
 const openAudit = async (page: Page) => {
-  await nav(page).getByRole('link', { name: en['nav.audit'] }).click();
+  await navTo(page, en['nav.audit']);
   await expect(table(page)).toBeVisible();
 };
 const rowsOf = (page: Page, label: string) => table(page).getByRole('row').filter({ hasText: label });
@@ -46,7 +47,7 @@ async function exportAs(
 
 test('actions taken in the panel appear in the audit log', async ({ page, server }) => {
   await signIn(page, await ensureOwner(page, server));
-  await nav(page).getByRole('link', { name: en['nav.security'] }).click();
+  await navTo(page, en['nav.security']);
   await page.getByLabel(en['security.allowlist.cidr']).fill('127.0.0.1');
   await page.getByRole('button', { name: en['security.allowlist.add'] }).click();
   await sudoUntil(page, () =>

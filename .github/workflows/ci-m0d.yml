@@ -1,0 +1,59 @@
+name: ci-m0d
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-m0d-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  NODE_VERSION: "22"
+
+jobs:
+  motion:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: sh scripts/check-motion.sh
+      - run: sh scripts/tests/m0d-motion/run.sh
+
+  e2e-mobile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            e2e/package-lock.json
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      # Same build as `make e2e`, without its desktop suite (ci.yml runs that).
+      - name: Build the web UI
+        run: cd web && npm ci && npm run build
+      - name: Build the server and fake agent
+        run: |
+          AIO_OPS_REQUIRE_UI=1 cargo build --locked -p aio-ops --features e2e-test-hooks
+          cargo build --locked -p aio-ops-test-support --bin aio-ops-fake-agent
+      - name: Install e2e dependencies and browser
+        run: |
+          npm --prefix e2e ci
+          npm --prefix e2e run install:browser
+      - name: Phone-size e2e
+        run: cd e2e && npx playwright test -c tests/m0d-mobile.config.ts
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: e2e-mobile-test-results
+          path: e2e/test-results
+          if-no-files-found: ignore

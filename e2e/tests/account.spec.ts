@@ -3,6 +3,7 @@ import { en } from '../../web/src/lib/i18n/en.ts';
 import { confirmSudo, ensureOwner, openAccount, signIn } from '../fixtures/owner.ts';
 import { expect, test } from '../fixtures/server.ts';
 import { addAuthenticator } from '../fixtures/webauthn.ts';
+import { navTo } from '../fixtures/helpers.ts';
 
 // Passkeys and sessions are account state: each test gets its own server.
 test.use({ isolated: true });
@@ -29,7 +30,7 @@ test('revoking a session signs the other browser out within 5 s', async ({ page,
     }
 
     // Nothing is polled: the other browser notices on its next call to the server.
-    await otherPage.getByRole('navigation', { name: en['nav.label'] }).getByRole('link', { name: en['nav.security'] }).click();
+    await navTo(otherPage, en['nav.security']);
     await otherPage.waitForURL((url) => url.pathname === '/signin', { timeout: 5000 });
   } finally {
     await other.close();
@@ -80,7 +81,7 @@ for (const scheme of ['light', 'dark'] as const) {
     };
     await openAccount(page);
     expect(await blocking()).toEqual([]);
-    await page.getByRole('navigation', { name: en['nav.label'] }).getByRole('link', { name: en['nav.security'] }).click();
+    await navTo(page, en['nav.security']);
     await expect(page.getByRole('heading', { name: en['security.allowlist.title'] })).toBeVisible();
     expect(await blocking()).toEqual([]);
   });

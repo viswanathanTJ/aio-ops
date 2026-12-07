@@ -64,7 +64,7 @@
   {#if agentStatus}
     <span class="tag agent" data-status={agentStatus}>
       <span class="dot" class:warn={agentStatus === 'mismatch'} class:err={agentStatus === 'down'}></span>
-      {t(`topbar.agent.${agentStatus}`)}
+      <span class="label">{t(`topbar.agent.${agentStatus}`)}</span>
     </span>
   {/if}
   <button
@@ -166,5 +166,38 @@
   .menu a:hover,
   .menu button:hover {
     background: var(--surface-c-highest);
+  }
+  @media (max-width: 760px) {
+    .topbar {
+      height: calc(64px + env(safe-area-inset-top));
+      padding-top: env(safe-area-inset-top);
+      padding-left: max(16px, env(safe-area-inset-left));
+      padding-right: max(16px, env(safe-area-inset-right));
+    }
+  }
+  /* <= 900px: the title clears NavRail's fixed 48px hamburger (8px inset + 48px + 8px gap), and the
+     row gets the safe-area top inset at the same breakpoint as the hamburger's top offset.
+     After the <= 760px block so it wins there too. */
+  @media (max-width: 900px) {
+    .topbar {
+      height: calc(64px + env(safe-area-inset-top));
+      padding-top: env(safe-area-inset-top);
+      padding-left: calc(max(8px, env(safe-area-inset-left)) + 56px);
+    }
+  }
+  /* <= 420px: the agent tag keeps its dot; the text stays for screen readers only (R7). */
+  @media (max-width: 420px) {
+    .agent .label {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
+    }
   }
 </style>

@@ -1,0 +1,112 @@
+/* AIO Ops motion system. Single source of durations and easings.
+   Animate only transform and opacity. Allowed exceptions (scripts/motion-allowlist.txt):
+   b-ring (box-shadow, success badge), b-draw (stroke-dashoffset on an SVG path),
+   .collapse-rows (grid-template-rows).
+   Never use animation-fill-mode both|forwards on layout containers: step enter uses backwards.
+   1 press/hover, 2 fades/steps/toasts, 3 sheets/drawers/dialogs, 4 progress fill and success. */
+:root {
+  --dur-1: 150ms;
+  --dur-2: 200ms;
+  --dur-3: 300ms;
+  --dur-4: 420ms;
+  --ease-out: var(--b-ease);
+  --ease-emph: cubic-bezier(0.05, 0.7, 0.1, 1); /* decelerate: entering */
+  --ease-emph-in: cubic-bezier(0.3, 0, 0.8, 0.15); /* accelerate: leaving */
+}
+
+@keyframes b-in {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes b-in-back {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes b-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes b-pop {
+  0% {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+@keyframes b-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes b-ring {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--b-ok) 40%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 28px transparent;
+  }
+}
+@keyframes b-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+@keyframes b-spark {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0) scale(0.4);
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--x), var(--y)) scale(1);
+  }
+}
+
+/* Reduced motion: the one global block. Durations collapse to .01ms (not 0, so
+   animationend/transitionend still fire) and the success check is drawn at rest. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
+  }
+  .b-check path {
+    stroke-dashoffset: 0;
+  }
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}

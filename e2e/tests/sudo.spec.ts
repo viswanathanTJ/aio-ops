@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test';
 import { en } from '../../web/src/lib/i18n/en.ts';
 import { confirmSudo, ensureOwner, signIn } from '../fixtures/owner.ts';
 import { expect, test } from '../fixtures/server.ts';
+import { navTo } from '../fixtures/helpers.ts';
 
 // Changing the allowlist spends the sudo window and these tests move the clock: own server each.
 test.use({ isolated: true });
@@ -9,7 +10,7 @@ test.use({ isolated: true });
 const sudoDialog = (page: Page) => page.getByRole('dialog', { name: en['sudo.title'] });
 
 async function openSecurity(page: Page) {
-  await page.getByRole('navigation', { name: en['nav.label'] }).getByRole('link', { name: en['nav.security'] }).click();
+  await navTo(page, en['nav.security']);
   await expect(page.getByRole('heading', { name: en['security.allowlist.title'] })).toBeVisible();
 }
 

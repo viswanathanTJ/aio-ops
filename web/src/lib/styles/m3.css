@@ -258,17 +258,6 @@ h2[tabindex='-1']:focus-visible {
   font-weight: 500;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.001ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.001ms !important;
-    scroll-behavior: auto !important;
-  }
-}
-
 /* Modal dialogs */
 dialog.modal {
   width: min(480px, calc(100vw - 32px));
@@ -299,4 +288,266 @@ dialog.modal .actions {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* ---- Mobile: tables (M0d-1) --------------------------------------------------------------------
+   Phones render each row as a card; labels come from `data-label` set by stackTable/autoStackTables.
+   Everything table-related lives inside the media query so desktop is unchanged. `:root ` prefixes
+   beat Svelte-scoped route rules such as `table.svelte-xyz th`. */
+:root .table-wrap {
+  max-width: 100%;
+}
+.copy-id {
+  display: none;
+}
+@media (max-width: 760px) {
+  :root table:not(.tbl-scroll),
+  :root table:not(.tbl-scroll) tbody,
+  :root table:not(.tbl-scroll) tr,
+  :root table:not(.tbl-scroll) th,
+  :root table:not(.tbl-scroll) td {
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+  :root table:not(.tbl-scroll) {
+    width: 100%;
+    min-width: 0;
+  }
+  :root table:not(.tbl-scroll) thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  :root table:not(.tbl-scroll) tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  :root table:not(.tbl-scroll) tr {
+    padding: 12px 16px;
+    border: 1px solid var(--outline-variant);
+    border-radius: var(--r-m);
+    background: var(--surface-c);
+  }
+  :root table:not(.tbl-scroll) td {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 12px;
+    width: auto;
+    padding: 6px 0;
+    border: 0;
+    overflow-wrap: anywhere;
+    text-align: start;
+  }
+  :root table:not(.tbl-scroll) td[data-label]:not([data-label=''])::before {
+    content: attr(data-label);
+    flex: 0 0 auto;
+    min-width: 6.5em;
+    color: var(--on-surface-variant);
+    font-size: var(--fs-label);
+  }
+  :root table:not(.tbl-scroll) td[data-lead] {
+    padding-top: 0;
+    padding-bottom: 8px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid var(--outline-variant);
+    font-size: 16px;
+    font-weight: 500;
+  }
+  .tbl-wrap {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .tbl-wrap .tbl-scroll th:first-child,
+  .tbl-wrap .tbl-scroll td:first-child {
+    position: sticky;
+    inset-inline-start: 0;
+    background: var(--surface-c);
+  }
+  .copy-id-host {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    min-width: 0;
+  }
+  .copy-id-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .copy-id {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--on-surface-variant);
+    cursor: pointer;
+  }
+}
+
+/* ---- Mobile: stacked-table tightening (M0d-1 Task 5) ---------------------------------------------
+   Compact mockup card layout: label left, value right, first cell is the title, actions pinned to
+   the card's top-right so the card stays short. Overrides the Task 6 block above. */
+@media (max-width: 760px) {
+  :root table:not(.tbl-scroll) tr {
+    position: relative;
+    margin-bottom: 10px;
+    padding: 10px 16px;
+  }
+  :root table:not(.tbl-scroll) tbody {
+    gap: 0;
+  }
+  :root table:not(.tbl-scroll) td {
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 0;
+    text-align: right;
+  }
+  :root table:not(.tbl-scroll) td[data-label]:not([data-label=''])::before {
+    flex: none;
+    min-width: 0;
+    max-width: 42%;
+    font-size: 12px;
+    text-align: left;
+  }
+  :root table:not(.tbl-scroll) td:empty {
+    display: none;
+  }
+  :root table:not(.tbl-scroll) td:first-child:not(:empty) {
+    display: block;
+    padding-top: 2px;
+    padding-bottom: 8px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid var(--outline-variant);
+    font-weight: 500;
+    text-align: left;
+  }
+  :root table:not(.tbl-scroll) td:first-child::before {
+    content: none;
+  }
+  :root table:not(.tbl-scroll) td[data-label=''] {
+    justify-content: flex-end;
+  }
+  :root table:not(.tbl-scroll) td[data-label='']:last-child:not(:first-child):not([colspan]) {
+    position: absolute;
+    top: 4px;
+    right: 8px;
+    padding: 0;
+    border: 0;
+  }
+  :root table:not(.tbl-scroll) tr:has(> td[data-label='']:last-child:not(:first-child):not([colspan])) > td:first-child {
+    padding-right: 48px;
+  }
+  /* audit-style detail row: one wide cell, reads as plain wrapped text */
+  :root table:not(.tbl-scroll) td[colspan] {
+    display: block;
+    text-align: left;
+  }
+}
+
+/* ---- Mobile: sheets (M0d-1 Task 5) ---------------------------------------------------------------
+   Every modal <dialog> becomes a bottom sheet. `:root dialog:modal` beats Svelte-scoped dialog rules. */
+@media (max-width: 760px) {
+  :root dialog:modal {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    max-height: calc(100dvh - var(--kb, 0px));
+    margin: auto 0 0;
+    /* Lift the sheet above the on-screen keyboard so its sticky actions stay reachable. */
+    margin-bottom: var(--kb, 0px);
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-right: max(16px, env(safe-area-inset-right));
+    overflow: auto;
+    overscroll-behavior: contain;
+    border-radius: var(--r-xl) var(--r-xl) 0 0;
+    text-align: start;
+  }
+  :root dialog:modal[open] {
+    transition: transform var(--dur-3) var(--ease-emph);
+  }
+  @starting-style {
+    :root dialog:modal[open] {
+      transform: translateY(100%);
+    }
+  }
+  :root dialog:modal .actions {
+    position: sticky;
+    bottom: 0;
+    padding-top: 12px;
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
+    background: var(--surface-c-high);
+  }
+  html:has(dialog:modal),
+  html.scroll-lock {
+    overflow: hidden;
+  }
+  html.scroll-lock body {
+    overflow: hidden;
+  }
+}
+
+/* Nav drawer (<= 900px, NavRail): lock page scroll while it is open. Class-driven, no style attribute. */
+@media (max-width: 900px) {
+  html:has(nav.rail.open) {
+    overflow: hidden;
+  }
+}
+
+/* Safe areas for the top bar and content gutters live in TopBar.svelte / AppShell.svelte (scoped, so they win). */
+
+/* ---- Touch sizing (M0d-1 Task 5) ----------------------------------------------------------------- */
+@media (max-width: 760px), (pointer: coarse) and (max-width: 1100px) {
+  :root .btn,
+  :root .icon-btn,
+  :root .icon-btn.sm,
+  :root button.chip,
+  :root a.chip,
+  :root a.tag,
+  :root button.tag,
+  :root [role='tab'],
+  :root:root:root select,
+  :root:root:root .input,
+  :root:root:root input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='color']) {
+    min-height: 44px;
+  }
+  :root .icon-btn,
+  :root .icon-btn.sm {
+    min-width: 44px;
+  }
+  /* Text-style buttons in table cells (e.g. the live-sessions count on /users). */
+  :root:root:root main button.link {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  :root:root:root select,
+  :root:root:root .input,
+  :root:root:root input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='color']),
+  :root:root:root textarea {
+    font-size: 16px;
+  }
+}
+@media (max-width: 760px) {
+  :root:root:root select,
+  :root:root:root .input,
+  :root:root:root input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='color']) {
+    min-height: 48px;
+  }
 }
