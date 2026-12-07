@@ -269,17 +269,28 @@ async fn prefix_map_creates_override() {
 #[tokio::test]
 async fn import_preview_never_echoes_values() {
     let (e, _owner, who) = shop_env().await;
-    let v: Vec<String> = (0..9).map(|_| secret()).collect();
+    let v: Vec<String> = (0..10).map(|_| secret()).collect();
+    // A PEM-shaped value over four lines, built from pieces at run time.
+    let pem_lines = [
+        ["-----BEGIN ", "TEST", " BLOCK-----"].concat(),
+        format!("k{}==", &v[9][3..30]),
+        format!("LINEKEY={}", &v[9][30..]),
+        ["-----END ", "TEST", " BLOCK-----"].concat(),
+    ];
     let text = [
         format!("PAYMENT_KEY={}", v[0]),
         format!("export API_TOKEN=\"{}\"", v[1]),
         format!("1BAD={}", v[2]),
-        format!("OPEN=\"{}", v[3]),
         format!("DUP={}", v[4]),
         format!("DUP={}", v[5]),
         format!("NUL={}\0", v[6]),
         format!("PRE_PAYMENT_KEY='{}'", v[7]),
         format!("SITE_URL=https://ops.example.com/{}", v[8]),
+        format!("CERT_PEM=\"{}", pem_lines[0]),
+        pem_lines[1].clone(),
+        pem_lines[2].clone(),
+        format!("{}\"", pem_lines[3]),
+        format!("OPEN=\"{}", v[3]),
     ]
     .join("\r\n");
     let r = preview(&e, &who, &text, json!({ "PRE_": "pre" })).await;
@@ -289,14 +300,32 @@ async fn import_preview_never_echoes_values() {
         assert!(!body.contains(s.as_str()), "a value in the preview: {body}");
         assert!(!body.contains(&s[3..20]), "part of a value in the preview");
     }
-    assert!(!body.contains("ops.example.com"), "{body}");
-    assert_eq!(r.2["refused_lines"], json!([3, 4, 7]));
+    for s in ["ops.example.com", "BEGIN", "LINEKEY", &pem_lines[1][..10]] {
+        assert!(!body.contains(s), "{s} in {body}");
+    }
+    assert_eq!(r.2["refused_lines"], json!([3, 6, 13]));
     assert_eq!(r.2["duplicates"], json!(["DUP"]));
     let names: Vec<String> = items(&r).into_iter().map(|i| i.0).collect();
     assert_eq!(
         names,
-        ["PAYMENT_KEY", "API_TOKEN", "DUP", "PAYMENT_KEY", "SITE_URL"]
+        [
+            "PAYMENT_KEY",
+            "API_TOKEN",
+            "DUP",
+            "PAYMENT_KEY",
+            "SITE_URL",
+            "CERT_PEM"
+        ]
     );
+    // No line inside a value became a key.
+    for n in &names {
+        assert!(
+            !v.iter()
+                .chain(pem_lines.iter())
+                .any(|s| s.contains(n.as_str())),
+            "item `{n}` is part of a value"
+        );
+    }
     // Refusals don't echo either.
     for bad in [format!("\0{}", v[0]), format!("# {}\n", v[1])] {
         let r = preview(&e, &who, &bad, json!({})).await;
