@@ -70,6 +70,7 @@ pub struct PasskeyList {
 pub struct SetupFinished {
     #[serde(flatten)]
     pub signed_in: SignedIn,
+    #[schema(required = true)]
     pub setup_ip: Option<String>,
 }
 
