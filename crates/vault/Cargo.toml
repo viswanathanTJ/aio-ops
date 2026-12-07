@@ -18,13 +18,16 @@ lane = "m3"
 
 [dependencies]
 aes-gcm = "0.11"
+aio-ops-core = { path = "../core" }
 aio-ops-db = { path = "../db" }
 async-trait.workspace = true
+base32 = "0.5.1"
 getrandom = "0.4.3"
 hkdf = "0.13"
 hmac = "0.13.0"
 secrecy.workspace = true
 sha2 = "0.11.3"
+subtle = "2.6"
 sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio", "macros"] }
 tokio = { version = "1", features = ["sync"] }
 thiserror = "2.0.21"

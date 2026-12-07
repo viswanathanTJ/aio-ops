@@ -405,14 +405,17 @@ name = "aio-ops-vault"
 version = "0.0.2"
 dependencies = [
  "aes-gcm",
+ "aio-ops-core",
  "aio-ops-db",
  "async-trait",
+ "base32",
  "getrandom",
  "hkdf",
  "hmac",
  "secrecy",
  "sha2",
  "sqlx",
+ "subtle",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

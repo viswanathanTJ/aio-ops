@@ -5,4 +5,7 @@
 pub mod aad;
 pub mod crypto;
 pub mod flags;
+pub mod keyring;
+pub mod kit;
 pub mod repo;
+pub mod unlock;
