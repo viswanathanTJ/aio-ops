@@ -8,19 +8,25 @@
 #   3. aio-ops-agent depends only on aio-ops-core and aio-ops-proto among the
 #      workspace crates (external crates: scripts/check-agent-deps.sh).
 # Lane crates are classified by `[package.metadata.aio-ops] lane = "..."` in
-# their manifest. Absent crates are simply not checked.
+# their manifest. A workspace crate with no lane that is not in the explicit
+# foundation / interface / application lists below is an error (rule 4), so a
+# new crate cannot slip past the checks unclassified.
 #
 # Usage: scripts/check-crate-layers.sh [METADATA.json]
 # With no argument it runs `cargo metadata`; the argument is for the self-test
 # in scripts/tests/crate-layers/.
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
-
 if [[ $# -ge 1 ]]; then
   META=$(cat "$1")
 else
+  cd "$(dirname "$0")/.."
   META=$(cargo metadata --format-version 1 --locked)
+fi
+
+if ! jq -e '[.packages[] | select(.source == null)] | length > 0' <<<"$META" >/dev/null; then
+  echo "check-crate-layers: the metadata lists no workspace packages" >&2
+  exit 1
 fi
 
 OUT=$(mktemp)
@@ -32,8 +38,9 @@ jq -r '
     if (["aio-ops-core", "aio-ops-db", "aio-ops-audit", "aio-ops-auth", "aio-ops-proto"] | index($n)) != null then "foundation"
     elif (["aio-ops-secrets", "aio-ops-hub", "aio-ops-redact", "aio-ops-netguard"] | index($n)) != null
          or ($n | endswith("-api")) then "interface"
+    elif (["aio-ops-server", "aio-ops-cli", "aio-ops", "aio-ops-agent", "aio-ops-web-embed", "aio-ops-test-support"] | index($n)) != null then "app"
     elif $l != null then "implementation"
-    else "other" end;
+    else "unclassified" end;
 
   (.packages | map(select(.source == null) | {key: .id, value: {name: .name, lane: lane}}) | from_entries) as $ws
   | ($ws | map_values(.name + "") ) as $name
@@ -47,12 +54,15 @@ jq -r '
       # Rule 1
       [$edges[] | $name[.to] as $target | select($class[.from] == "interface"
           and ($class[.to] == "implementation"
-               or (["aio-ops-server", "aio-ops-cli", "aio-ops"] | index($target)) != null))
-        | "rule 1 (interface crate depends on an implementation crate or the server): \($name[.from]) -> \($name[.to])"],
+               or (["aio-ops-server", "aio-ops-cli", "aio-ops", "aio-ops-agent", "aio-ops-web-embed", "aio-ops-test-support"] | index($target)) != null))
+        | "rule 1 (interface crate depends on an implementation crate or an application crate): \($name[.from]) -> \($name[.to])"],
       # Rule 2
       [$edges[] | select($class[.from] == "implementation" and $class[.to] == "implementation"
                          and $ws[.from].lane != $ws[.to].lane)
         | "rule 2 (cross-lane implementation dependency, lanes \($ws[.from].lane) and \($ws[.to].lane)): \($name[.from]) -> \($name[.to])"],
+      # Rule 4
+      [$ws | to_entries[] | select($class[.key] == "unclassified")
+        | "rule 4 (workspace crate has no [package.metadata.aio-ops] lane and is not a listed foundation, interface or application crate): \(.value.name)"],
       # Rule 3
       ( ($ws | to_entries | map(select(.value.name == "aio-ops-agent") | .key) | first) as $root
         | if $root == null then []

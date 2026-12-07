@@ -339,15 +339,23 @@ UNIT_EOF
 # then stop and disable the units and remove the units and the binary. The
 # config and data directories and the service user stay.
 uninstall() {
-	uninstall_m0d || die "uninstall_m0d failed; nothing was removed"
-	uninstall_m1 || die "uninstall_m1 failed; nothing was removed"
-	uninstall_m2 || die "uninstall_m2 failed; nothing was removed"
-	uninstall_m3 || die "uninstall_m3 failed; nothing was removed"
-	uninstall_m4 || die "uninstall_m4 failed; nothing was removed"
+	# Each hook is called bare so set -e applies inside it (a `|| die` would
+	# switch set -e off for the whole hook body). The ERR trap, inherited by
+	# functions through set -E, turns any failing command into an abort.
+	local hook=""
+	set -E
+	trap 'die "$hook failed; nothing was removed"' ERR
+	for hook in uninstall_m0d uninstall_m1 uninstall_m2 uninstall_m3 uninstall_m4; do
+		"$hook"
+	done
+	trap - ERR
+	set +E
 
 	if command -v systemctl >/dev/null 2>&1; then
-		# The server first: it Wants the agent. A unit that was never loaded is not an error.
-		systemctl disable --now aio-ops-server.service aio-ops-agent.service >/dev/null 2>&1 || true
+		# The server first: it Wants the agent. Each unit on its own, so a unit
+		# that was never loaded (or a failure on one) does not skip the other.
+		systemctl disable --now aio-ops-server.service >/dev/null 2>&1 || true
+		systemctl disable --now aio-ops-agent.service >/dev/null 2>&1 || true
 	fi
 	rm -f "$UNIT_DIR/aio-ops-agent.service" "$UNIT_DIR/aio-ops-server.service" "$BIN"
 	# Drop-in directories go only when the lane hooks left them empty.

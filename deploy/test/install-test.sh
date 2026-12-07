@@ -173,15 +173,31 @@ case "$out" in *"must run as root"*) ;; *) fail "--uninstall non-root refusal sa
 if bash "$D/install.sh" --uninstall --from-file "$W/rel/$T" >/dev/null 2>&1; then fail "--uninstall rejects --from-file"; fi
 [ -x /usr/local/bin/aio-ops ] || fail "rejected --uninstall removed nothing"
 
-# A failing lane hook aborts before anything is removed.
-if (uninstall_m2() { return 1; }; uninstall) >"$W/abort.out" 2>&1; then fail "a failing uninstall hook aborts"; fi
-[ -x /usr/local/bin/aio-ops ] && [ -f /etc/systemd/system/aio-ops-agent.service ] || fail "aborted uninstall removed nothing"
-grep -q 'uninstall_m2 failed' "$W/abort.out" || fail "aborted uninstall names the hook"
+# A failing lane hook aborts before anything is removed. Each hook runs in a
+# fresh shell (an `if` around a subshell would switch set -e off and hide the
+# bug). The stub fails in the middle of its body: `false; true` only aborts if
+# set -e applies inside the hook.
+for lane in m0d m1 m2 m3 m4; do
+	rc=0
+	AIO_OPS_INSTALL_LIB_ONLY=1 bash -c '. "$1"; eval "uninstall_$2() { false; true; }"; uninstall' _ "$D/install.sh" "$lane" >"$W/abort.out" 2>&1 || rc=$?
+	[ "$rc" -ne 0 ] || fail "a failing uninstall_$lane hook aborts"
+	[ -x /usr/local/bin/aio-ops ] && [ -f /etc/systemd/system/aio-ops-agent.service ] && [ -f /etc/systemd/system/aio-ops-server.service ] || fail "aborted uninstall_$lane removed nothing"
+	grep -q "uninstall_$lane failed; nothing was removed" "$W/abort.out" || fail "aborted uninstall names uninstall_$lane: $(cat "$W/abort.out")"
+done
 ok "--uninstall refuses non-root and aborts on a failing lane hook"
 
 : >"$SYSTEMCTL_LOG"
-PATH="$W/fakebin:$PATH" bash "$D/install.sh" --uninstall >"$W/un.out" 2>&1 || { cat "$W/un.out" >&2; fail "--uninstall succeeds"; }
-grep -q 'disable --now aio-ops-server.service aio-ops-agent.service' "$SYSTEMCTL_LOG" || fail "uninstall stops and disables both units ($(cat "$SYSTEMCTL_LOG"))"
+# The server unit "is not loaded" (systemctl fails for it): the agent unit is still disabled.
+mkdir "$W/failbin"
+cat >"$W/failbin/systemctl" <<'FAKE'
+#!/bin/sh
+echo "$*" >>"$SYSTEMCTL_LOG"
+case "$*" in *aio-ops-server.service*) exit 5 ;; esac
+FAKE
+chmod +x "$W/failbin/systemctl"
+PATH="$W/failbin:$PATH" bash "$D/install.sh" --uninstall >"$W/un.out" 2>&1 || { cat "$W/un.out" >&2; fail "--uninstall succeeds"; }
+grep -qx 'disable --now aio-ops-server.service' "$SYSTEMCTL_LOG" || fail "uninstall disables the server unit on its own ($(cat "$SYSTEMCTL_LOG"))"
+grep -qx 'disable --now aio-ops-agent.service' "$SYSTEMCTL_LOG" || fail "uninstall disables the agent unit on its own, even when the server unit failed ($(cat "$SYSTEMCTL_LOG"))"
 [ ! -e /usr/local/bin/aio-ops ] || fail "uninstall removes the binary"
 for u in aio-ops-agent aio-ops-server; do
 	[ ! -e "/etc/systemd/system/$u.service" ] || fail "uninstall removes $u.service"

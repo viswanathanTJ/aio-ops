@@ -30,4 +30,14 @@ expect_bad bad-access-to-lane.json "aio-ops-access -> aio-ops-metrics"
 expect_bad bad-agent-direct.json "aio-ops-agent -> aio-ops-db"
 expect_bad bad-agent-transitive.json "aio-ops-agent -> aio-ops-auth"
 
+expect_bad bad-unclassified.json "aio-ops-mystery"
+expect_bad bad-interface-to-agent.json "aio-ops-hub -> aio-ops-agent"
+expect_bad bad-interface-to-webembed.json "aio-ops-hub -> aio-ops-web-embed"
+expect_bad bad-interface-to-testsupport.json "aio-ops-hub -> aio-ops-test-support"
+expect_bad bad-empty.json "no workspace packages"
+
+# A relative fixture path works from any directory (the script must resolve it
+# before it changes directory).
+if (cd "$here" && "$script" ok.json >/dev/null 2>&1); then echo "ok - relative fixture path"; else echo "FAIL - relative fixture path" >&2; fails=$((fails + 1)); fi
+
 [ "$fails" -eq 0 ] || exit 1
