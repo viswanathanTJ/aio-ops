@@ -1,211 +1,89 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
-  import { api, ApiFailure } from '#lib/api/client.ts';
-  import { errorText } from '#lib/api/errors.ts';
-  import type { components } from '#lib/api/client.ts';
-  import { loadSession, session, setSignedIn, type SignedIn } from '#lib/auth/session.svelte.ts';
-  import { usePasskey } from '#lib/auth/webauthn.ts';
-  import Banner from '#lib/components/Banner.svelte';
-  import Icon from '#lib/components/Icon.svelte';
-  import TextField from '#lib/components/TextField.svelte';
+  import Lockout from '#lib/access/signin/Lockout.svelte';
+  import { createSigninMachine } from '#lib/access/signin/machine.svelte.ts';
+  import Main from '#lib/access/signin/Main.svelte';
+  import { safeNext } from '#lib/access/signin/next.ts';
+  import Password from '#lib/access/signin/Password.svelte';
+  import RateLimit from '#lib/access/signin/RateLimit.svelte';
+  import Recovery from '#lib/access/signin/Recovery.svelte';
+  import Totp from '#lib/access/signin/Totp.svelte';
+  import { loadSession, session } from '#lib/auth/session.svelte.ts';
+  import { BrandShell, Chip, Steps } from '#lib/brand/index.ts';
   import { t } from '#lib/i18n/en.ts';
   import { onMount, tick } from 'svelte';
 
-  type PasswordStep = components['schemas']['PasswordStep'];
-  type PasskeyChallenge = components['schemas']['PasskeySigninChallenge'];
+  const blank = () => Array<string>(6).fill('');
 
-  let step = $state<'choose' | 'password' | 'second' | 'recovery'>('choose');
+  /** Where to go after signing in: a checked same-origin `?next=` path, filled in on mount. */
+  const target: { next: string | null } = { next: null };
+  const m = createSigninMachine(undefined, target);
+
+  // No API carries the public URL: the chip names the host this page was served from.
+  let host = $state('');
   let username = $state('');
   let password = $state('');
-  let code = $state('');
-  let ticket = $state<string | null>(null);
-  let methods = $state<string[]>([]);
-  let error = $state<string | null>(null);
-  let busy = $state(false);
+  let digits = $state(blank());
+  let recUsername = $state('');
+  let recCode = $state('');
 
-  class PasskeyCancelled extends Error {}
-
-  async function askPasskey(options: object) {
-    try {
-      return await usePasskey(options);
-    } catch {
-      throw new PasskeyCancelled();
-    }
-  }
-
-  /** Runs one action: busy while it runs, any failure shown as text. */
-  async function run(action: () => Promise<void>) {
-    busy = true;
-    error = null;
-    try {
-      await action();
-    } catch (e) {
-      error =
-        e instanceof ApiFailure
-          ? errorText(e, 'signin')
-          : e instanceof PasskeyCancelled
-            ? t('error.passkeyFailed')
-            : t('error.network');
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function done(signedIn: SignedIn, viaRecovery = false) {
-    setSignedIn(signedIn);
-    if (viaRecovery) sessionStorage.setItem('aio.recoveryLeft', String(signedIn.recovery_codes_left));
-    await goto(resolve('/(app)'));
-  }
-
-  // A live session needs its CSRF token before any POST, so load it here; a
-  // signed-in visitor has nothing to do on this page and goes home.
+  // A live session needs its CSRF token before any POST, so load it here; a signed-in visitor has
+  // nothing to do on this page and goes on.
   onMount(() => {
+    host = location.host;
+    target.next = safeNext(new URLSearchParams(location.search).get('next'), location.origin);
     void loadSession()
       .then(() => {
-        if (session.value) return goto(resolve('/(app)'));
+        // eslint-disable-next-line svelte/no-navigation-without-resolve -- checked by safeNext
+        if (session.value) return goto(target.next ?? resolve('/(app)'));
       })
       .catch(() => {
         // Unreachable server: the form shows the failure when it is used.
       });
+    return () => m.destroy();
   });
 
-  let heading = $state<HTMLHeadingElement>();
+  // Keyboard and screen-reader users follow the move to a new view.
+  let shown: string | undefined;
+  $effect(() => {
+    const view = m.view;
+    if (shown !== undefined && shown !== view) {
+      void tick().then(() => document.querySelector<HTMLElement>(`[data-step="${view}"] h1`)?.focus());
+    }
+    shown = view;
+  });
 
-  function go(next: typeof step) {
-    step = next;
-    error = null;
-    code = '';
-    // The heading is re-rendered for the new step; focus it once it exists.
-    void tick().then(() => heading?.focus());
+  async function submitPassword() {
+    await m.submitPassword(username.trim(), password);
+    if (m.view !== 'pw') password = '';
   }
 
-  function submitPassword(event: SubmitEvent) {
-    event.preventDefault();
-    void run(async () => {
-      const res = await api<PasswordStep>('POST', '/api/auth/password', { username, password });
-      ticket = res.ticket;
-      methods = res.methods;
-      password = '';
-      go(!res.methods.includes('totp') && res.methods.includes('recovery') ? 'recovery' : 'second');
-    });
+  async function submitTotp() {
+    await m.submitTotp(digits.join(''));
+    // A wrong code starts over from the first box.
+    if (m.view === 'totp' && m.message) {
+      digits = blank();
+      document.querySelector<HTMLInputElement>('[data-step="totp"] input')?.focus();
+    }
   }
 
-  function submitTotp(event: SubmitEvent) {
-    event.preventDefault();
-    void run(async () => done(await api<SignedIn>('POST', '/api/auth/totp', { ticket, code })));
-  }
-
-  function submitRecovery(event: SubmitEvent) {
-    event.preventDefault();
-    void run(async () => {
-      const body = ticket ? { ticket, code } : { username, code };
-      await done(await api<SignedIn>('POST', '/api/auth/recovery', body), true);
-    });
-  }
-
-  function signInWithPasskey() {
-    void run(async () => {
-      const start = await api<PasskeyChallenge>('POST', '/api/auth/passkey/start', {});
-      const credential = await askPasskey(start.options);
-      await done(await api<SignedIn>('POST', '/api/auth/passkey/finish', { challenge_id: start.challenge_id, credential }));
-    });
+  async function submitRecovery() {
+    await m.submitRecovery(recCode.trim(), m.hasTicket ? undefined : recUsername.trim());
   }
 </script>
 
-{#if step === 'choose'}
-  <div class="step">
-    <div>
-      <h1 tabindex="-1" bind:this={heading}>{t('signin.title')}</h1>
-      <p class="muted">{t('signin.subtitle')}</p>
-    </div>
-    {#if error}<Banner kind="error" message={error} />{/if}
-    <button type="button" class="btn filled big" disabled={busy} onclick={signInWithPasskey}>
-      <Icon name="passkey" />{t('signin.passkey')}
-    </button>
-    <div class="links">
-      <button type="button" class="btn text" onclick={() => go('password')}>{t('signin.password.link')}</button>
-      <button type="button" class="btn text" onclick={() => go('recovery')}>{t('signin.recovery.link')}</button>
-    </div>
-  </div>
-{:else if step === 'password'}
-  <form class="step" onsubmit={submitPassword}>
-    <h1 tabindex="-1" bind:this={heading}>{t('signin.title')}</h1>
-    {#if error}<Banner kind="error" message={error} />{/if}
-    <TextField label={t('signin.username')} autocomplete="username" bind:value={username} />
-    <TextField label={t('signin.password')} type="password" autocomplete="current-password" bind:value={password} />
-    <button type="submit" class="btn filled big" disabled={busy}>{t('signin.continue')}</button>
-    <div class="links">
-      <button type="button" class="btn text" onclick={() => go('choose')}>{t('signin.back')}</button>
-    </div>
-  </form>
-{:else if step === 'second'}
-  <div class="step">
-    <div>
-      <h1 tabindex="-1" bind:this={heading}>{t('signin.totp.title')}</h1>
-      {#if methods.includes('totp')}<p class="muted">{t('signin.totp.hint')}</p>{/if}
-    </div>
-    {#if error}<Banner kind="error" message={error} />{/if}
-    {#if methods.includes('totp')}
-      <form class="step" onsubmit={submitTotp}>
-        <TextField label={t('signin.totp.code')} autocomplete="one-time-code" inputmode="numeric" bind:value={code} />
-        <button type="submit" class="btn filled big" disabled={busy}>{t('signin.verify')}</button>
-      </form>
-    {/if}
-    <div class="links">
-      {#if methods.includes('passkey')}
-        <button type="button" class="btn text" disabled={busy} onclick={signInWithPasskey}>{t('signin.passkey.link')}</button>
-      {/if}
-      {#if methods.includes('recovery')}
-        <button type="button" class="btn text" onclick={() => go('recovery')}>{t('signin.recovery.link')}</button>
-      {/if}
-      <button type="button" class="btn text" onclick={() => { ticket = null; go('choose'); }}>{t('signin.back')}</button>
-    </div>
-  </div>
-{:else}
-  <form class="step" onsubmit={submitRecovery}>
-    <div>
-      <h1 tabindex="-1" bind:this={heading}>{t('signin.recovery.title')}</h1>
-      <p class="muted">{t('signin.recovery.hint')}</p>
-    </div>
-    {#if error}<Banner kind="error" message={error} />{/if}
-    {#if !ticket}
-      <TextField label={t('signin.username')} autocomplete="username" bind:value={username} />
-    {/if}
-    <TextField label={t('signin.recovery.code')} autocomplete="off" bind:value={code} />
-    <button type="submit" class="btn filled big" disabled={busy}>{t('signin.verify')}</button>
-    <div class="links">
-      <button type="button" class="btn text" onclick={() => go(ticket ? 'second' : 'choose')}>{t('signin.back')}</button>
-    </div>
-  </form>
-{/if}
-
-<style>
-  .step {
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-  }
-  h1 {
-    margin: 0 0 6px;
-    font-size: 28px;
-    font-weight: 400;
-  }
-  p {
-    margin: 0;
-  }
-  .big {
-    height: 48px;
-    justify-content: center;
-  }
-  .links {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: 4px 8px;
-  }
-  .btn:disabled {
-    opacity: 0.6;
-    cursor: default;
-  }
-</style>
+<BrandShell>
+  {#snippet foot()}{t('access.signin.foot')}{/snippet}
+  {#if m.view === 'main' && host}<Chip dot>{host}</Chip>{/if}
+  <Steps current={m.view} direction={m.direction}>
+    <section data-step="main"><Main {m} /></section>
+    <section data-step="pw"><Password {m} bind:username bind:password onsubmit={submitPassword} /></section>
+    <section data-step="totp"><Totp {m} bind:digits onsubmit={submitTotp} /></section>
+    <section data-step="rec">
+      <Recovery {m} bind:username={recUsername} bind:code={recCode} onsubmit={submitRecovery} />
+    </section>
+    <section data-step="lock"><Lockout {m} /></section>
+    <section data-step="rate"><RateLimit {m} /></section>
+  </Steps>
+</BrandShell>
