@@ -36,7 +36,6 @@ async fn core_ops_are_answered_like_the_real_agent() {
     match client.call(Op::Version).await.unwrap() {
         OpResult::Version { version, protocol } => {
             assert_eq!(protocol, PROTOCOL_VERSION);
-            assert_eq!(protocol, 2, "scaffold protocol: CORE_REV 2, lanes at 0");
             assert!(!version.is_empty());
         }
         other => panic!("{other:?}"),

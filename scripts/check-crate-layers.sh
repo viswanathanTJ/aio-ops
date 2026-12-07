@@ -10,7 +10,7 @@
 #   5. aio-ops-test-support is a dev-dependency only: it is absent from the
 #      non-dev dependency closure of the `aio-ops` binary (contracts §g.3).
 #      Without a fixture argument the same is also asserted on the output of
-#      `cargo tree -p aio-ops -e normal`.
+#      `cargo tree -p aio-ops -e normal,build`.
 # Lane crates are classified by `[package.metadata.aio-ops] lane = "..."` in
 # their manifest. A workspace crate with no lane that is not in the explicit
 # foundation / interface / application lists below is an error (rule 4), so a
@@ -106,9 +106,9 @@ if [[ -s "$OUT" ]]; then
 fi
 if [[ $# -eq 0 ]]; then
   # The same rule on cargo's own view of the release graph.
-  TREE=$(cargo tree --locked -p aio-ops -e normal --prefix none)
+  TREE=$(cargo tree --locked -p aio-ops -e normal,build --prefix none)
   if grep -q '^aio-ops-test-support ' <<<"$TREE"; then
-    echo "check-crate-layers: rule 5 (aio-ops-test-support is in the release graph of aio-ops): cargo tree -p aio-ops -e normal lists it" >&2
+    echo "check-crate-layers: rule 5 (aio-ops-test-support is in the release graph of aio-ops): cargo tree -p aio-ops -e normal,build lists it" >&2
     exit 1
   fi
 fi

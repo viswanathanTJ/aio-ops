@@ -18,7 +18,7 @@ web:
 	cd web && npm ci && npm run build
 
 build: web
-	AIO_OPS_REQUIRE_UI=1 cargo build --release --locked
+	AIO_OPS_REQUIRE_UI=1 cargo build --release --locked -p aio-ops
 
 e2e: web
 	AIO_OPS_REQUIRE_UI=1 cargo build --locked -p aio-ops --features e2e-test-hooks
