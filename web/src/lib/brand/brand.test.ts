@@ -1,6 +1,6 @@
 import { createRawSnippet } from "svelte";
-import { render, screen, waitFor } from "@testing-library/svelte";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { describe, expect, it, vi } from "vitest";
 import { Button, Field, Mark, Note } from "./index.ts";
 
 const text = (t: string) =>
@@ -76,5 +76,119 @@ describe("brand primitives", () => {
     expect(ids).toHaveLength(2);
     expect(ids[0]).not.toBe(ids[1]);
     expect(ids[0]).not.toBe("");
+  });
+
+  it("button_onclick_not_called_when_busy_or_inert", async () => {
+    const onclick = vi.fn();
+    const a = render(Button, { busy: true, onclick, children: text("A") });
+    await fireEvent.click(a.getByRole("button"));
+    const b = render(Button, {
+      href: "/x",
+      disabled: true,
+      onclick,
+      children: text("B"),
+    });
+    await fireEvent.click(b.getByRole("link"));
+    expect(onclick).not.toHaveBeenCalled();
+    const c = render(Button, { onclick, children: text("C") });
+    await fireEvent.click(c.getByRole("button", { name: "C" }));
+    expect(onclick).toHaveBeenCalledTimes(1);
+  });
+
+  describe("field wiring", () => {
+    const inputSnippet = (attrs = "") =>
+      createRawSnippet(() => ({
+        render: () => `<input id="f" ${attrs} />`,
+      }));
+
+    it("field_id_change_cleans_old_element", async () => {
+      const two = createRawSnippet(() => ({
+        render: () => `<div><input id="a" /><input id="b" /></div>`,
+      }));
+      const r = render(Field, {
+        id: "a",
+        label: "L",
+        hint: "h",
+        children: two,
+      });
+      const a = r.container.querySelector("#a")!;
+      await waitFor(() =>
+        expect(a).toHaveAttribute("aria-describedby", "a-hint"),
+      );
+      await r.rerender({ id: "b", label: "L", hint: "h", children: two });
+      await waitFor(() =>
+        expect(r.container.querySelector("#b")).toHaveAttribute(
+          "aria-describedby",
+          "b-hint",
+        ),
+      );
+      expect(a).not.toHaveAttribute("aria-describedby");
+    });
+
+    it("field_hint_and_error_removal_clears_attrs", async () => {
+      const kids = inputSnippet();
+      const r = render(Field, {
+        id: "f",
+        label: "L",
+        hint: "h",
+        error: "e",
+        children: kids,
+      });
+      const el = r.container.querySelector("#f")!;
+      await waitFor(() => expect(el).toHaveAttribute("aria-invalid", "true"));
+      await r.rerender({
+        id: "f",
+        label: "L",
+        hint: undefined,
+        error: undefined,
+        children: kids,
+      });
+      await waitFor(() => expect(el).not.toHaveAttribute("aria-describedby"));
+      expect(el).not.toHaveAttribute("aria-invalid");
+    });
+
+    it("field_preserves_existing_describedby", async () => {
+      const kids = inputSnippet('aria-describedby="ext"');
+      const r = render(Field, {
+        id: "f",
+        label: "L",
+        hint: "h",
+        children: kids,
+      });
+      const el = r.container.querySelector("#f")!;
+      await waitFor(() =>
+        expect(el.getAttribute("aria-describedby")).toBe("ext f-hint"),
+      );
+      await r.rerender({
+        id: "f",
+        label: "L",
+        hint: undefined,
+        error: undefined,
+        children: kids,
+      });
+      await waitFor(() =>
+        expect(el.getAttribute("aria-describedby")).toBe("ext"),
+      );
+      r.unmount();
+      expect(el.getAttribute("aria-describedby")).toBe("ext");
+    });
+
+    it("field_wires_late_mounted_input", async () => {
+      const r = render(Field, {
+        id: "f",
+        label: "L",
+        hint: "h",
+        children: createRawSnippet(() => ({
+          render: () => `<div id="slot"></div>`,
+        })),
+      });
+      r.container
+        .querySelector("#slot")!
+        .insertAdjacentHTML("beforeend", '<input id="f" />');
+      const el = r.container.querySelector("#f")!;
+      await waitFor(() =>
+        expect(el).toHaveAttribute("aria-describedby", "f-hint"),
+      );
+    });
   });
 });

@@ -19,7 +19,7 @@
     `${variant === "link" ? "b-link" : `b-btn ${variant}`}${p.busy ? " busy" : ""}`,
   );
 
-  function onAnchorClick(e: MouseEvent) {
+  function onActivate(e: MouseEvent) {
     if (inert) {
       e.preventDefault();
       return;
@@ -42,11 +42,12 @@
   <!-- eslint-disable svelte/no-navigation-without-resolve -->
   <a
     class={cls}
+    role={inert ? "link" : undefined}
     href={inert ? undefined : p.href}
     aria-disabled={inert ? "true" : undefined}
     aria-busy={p.busy ? "true" : undefined}
     tabindex={inert ? -1 : undefined}
-    onclick={onAnchorClick}
+    onclick={onActivate}
   >
     {@render inner()}
   </a>
@@ -57,7 +58,7 @@
     type={p.type ?? "button"}
     disabled={inert}
     aria-busy={p.busy ? "true" : undefined}
-    onclick={p.onclick}
+    onclick={onActivate}
   >
     {@render inner()}
   </button>

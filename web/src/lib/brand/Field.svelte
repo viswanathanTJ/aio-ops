@@ -10,22 +10,66 @@
     children: Snippet;
   } = $props();
 
+  let wrap: HTMLElement | undefined = $state();
+
   // A child snippet's input cannot receive attributes from here, so wire the
-  // a11y attributes onto the element carrying `id` once it is mounted.
+  // a11y attributes onto the element carrying `id` inside the wrapper. Merges
+  // with existing tokens, removes only what it added, and follows late mounts.
   $effect(() => {
-    const el = document.getElementById(p.id);
-    if (!el) return;
-    const ids = [p.hint ? `${p.id}-hint` : "", p.error ? `${p.id}-err` : ""]
-      .filter(Boolean)
-      .join(" ");
-    if (ids) el.setAttribute("aria-describedby", ids);
-    else el.removeAttribute("aria-describedby");
-    if (p.error) el.setAttribute("aria-invalid", "true");
-    else el.removeAttribute("aria-invalid");
+    const root = wrap;
+    const id = p.id;
+    if (!root) return;
+    const tokens = [p.hint ? `${id}-hint` : "", p.error ? `${id}-err` : ""].filter(
+      Boolean,
+    );
+    const invalid = Boolean(p.error);
+    let current: Element | null = null;
+    let added: string[] = [];
+    let setInvalid = false;
+
+    const unwire = () => {
+      if (current) {
+        const left = (current.getAttribute("aria-describedby") ?? "")
+          .split(/\s+/)
+          .filter((t) => t && !added.includes(t));
+        if (left.length) current.setAttribute("aria-describedby", left.join(" "));
+        else current.removeAttribute("aria-describedby");
+        if (setInvalid) current.removeAttribute("aria-invalid");
+      }
+      current = null;
+      added = [];
+      setInvalid = false;
+    };
+    const wire = () => {
+      const el = root.querySelector(`#${CSS.escape(id)}`);
+      if (el === current) return;
+      unwire();
+      if (!el) return;
+      current = el;
+      const existing = (el.getAttribute("aria-describedby") ?? "")
+        .split(/\s+/)
+        .filter(Boolean);
+      added = tokens.filter((t) => !existing.includes(t));
+      if (added.length) {
+        el.setAttribute("aria-describedby", [...existing, ...added].join(" "));
+      }
+      if (invalid && !el.hasAttribute("aria-invalid")) {
+        el.setAttribute("aria-invalid", "true");
+        setInvalid = true;
+      }
+    };
+
+    wire();
+    const mo = new MutationObserver(wire);
+    mo.observe(root, { childList: true, subtree: true });
+    return () => {
+      mo.disconnect();
+      unwire();
+    };
   });
 </script>
 
-<div class="b-field">
+<div class="b-field" bind:this={wrap}>
   <label for={p.id}>
     {p.label}{#if p.optional}&nbsp;<em>(optional)</em>{/if}
   </label>
