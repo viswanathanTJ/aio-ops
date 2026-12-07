@@ -46,20 +46,42 @@ async fn audit_update_is_blocked() {
     assert!(err.to_string().contains("append-only"), "{err}");
 }
 
+/// The number of migration files, counted at run time so a lane's new
+/// migration never needs an edit here.
+fn migration_files() -> i64 {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    let n = std::fs::read_dir(dir)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|x| x == "sql")
+        })
+        .count();
+    i64::try_from(n).unwrap()
+}
+
+async fn applied(pool: &sqlx::SqlitePool) -> i64 {
+    sqlx::query("SELECT COUNT(*) FROM _sqlx_migrations")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+        .get(0)
+}
+
 #[tokio::test]
 async fn open_twice_is_idempotent() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("x.db");
     let first = open(&path).await.unwrap();
     insert_audit(&first).await;
+    let applied_first = applied(&first).await;
+    assert_eq!(applied_first, migration_files());
     first.close().await;
     let second = open(&path).await.unwrap();
-    let applied: i64 = sqlx::query("SELECT COUNT(*) FROM _sqlx_migrations")
-        .fetch_one(&second)
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(applied, 4);
+    assert_eq!(applied(&second).await, applied_first);
     let rows: i64 = sqlx::query("SELECT COUNT(*) FROM audit_log")
         .fetch_one(&second)
         .await

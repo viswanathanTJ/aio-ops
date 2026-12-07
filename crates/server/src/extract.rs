@@ -154,7 +154,7 @@ impl FromRequestParts<AppState> for RequireSudo {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        crate::signals::access::stepup_allowed(parts)?;
+        crate::signals::stepup_allowed(parts)?;
         let meta = ReqMeta::from_request_parts(parts, state).await?;
         sensitive_ip_gate(state, &meta).await?;
         let auth = AuthSession::from_request_parts(parts, state).await?;
@@ -180,7 +180,7 @@ impl FromRequestParts<AppState> for RequireSecretsIfVault {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        crate::signals::access::stepup_allowed(parts)?;
+        crate::signals::stepup_allowed(parts)?;
         // Sudo first, so the IP gate, session and sudo answers come in the
         // usual order and nobody without sudo learns the vault's state.
         let RequireSudo(auth) = RequireSudo::from_request_parts(parts, state).await?;
@@ -200,7 +200,7 @@ impl FromRequestParts<AppState> for RequireSecrets {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        crate::signals::access::stepup_allowed(parts)?;
+        crate::signals::stepup_allowed(parts)?;
         let _auth = AuthSession::from_request_parts(parts, state).await?;
         Err(not_available())
     }
@@ -480,13 +480,14 @@ mod tests {
     /// The step-up extractors ask the access lane's network hook before
     /// anything else (contracts §l A6): a request rejected at each
     /// extractor's earliest existing step (no client address, no session)
-    /// has still reached `stepup_allowed`.
+    /// has still reached `signals::stepup_allowed`, exactly once for
+    /// `RequireSudo` and `RequireSecrets` and twice for
+    /// `RequireSecretsIfVault` (itself, then through `RequireSudo`).
     #[tokio::test]
     async fn stepup_extractors_call_the_access_hook_first() {
         use axum::extract::FromRequestParts;
 
         use super::{RequireSecrets, RequireSecretsIfVault, RequireSudo};
-        use crate::signals::access::test_hook as stepup;
 
         let dir = tempfile::tempdir().unwrap();
         let config = Config {
@@ -518,13 +519,13 @@ mod tests {
                 .await
                 .is_err()
         );
-        for path in [
-            "/stepup-first/sudo",
-            "/stepup-first/secrets",
-            "/stepup-first/secrets-if-vault",
+        for (path, want) in [
+            ("/stepup-first/sudo", 1),
+            ("/stepup-first/secrets", 1),
+            ("/stepup-first/secrets-if-vault", 2),
         ] {
-            assert!(stepup::calls(path) >= 1, "{path} skipped stepup_allowed");
+            assert_eq!(test_hook::stepup_count(path), want, "{path}");
         }
-        assert_eq!(stepup::calls("/stepup-first/never"), 0);
+        assert_eq!(test_hook::stepup_count("/stepup-first/never"), 0);
     }
 }

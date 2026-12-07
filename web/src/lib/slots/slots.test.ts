@@ -4,7 +4,6 @@ import Slot from '../components/Slot.svelte';
 import Probe from './Probe.test.svelte';
 import type { SlotEntry } from './types';
 import { collect } from './types';
-import { entries as dashboardTop } from './dashboard-top/index.ts';
 
 const mk = (id: string, order: number, visible?: SlotEntry['visible']): SlotEntry => ({
   id,
@@ -13,7 +12,13 @@ const mk = (id: string, order: number, visible?: SlotEntry['visible']): SlotEntr
   load: async () => ({ default: Probe })
 });
 
-// `app` carries test entries (out of order, one hidden); every other surface keeps its real, empty registry.
+// Every registry the tests render is mocked, so a lane's real entries never change these tests:
+// `app` carries test entries (out of order, one hidden); every other surface is mocked empty.
+vi.mock('./dashboard/index.ts', () => ({ entries: [] }));
+vi.mock('./dashboard-top/index.ts', () => ({ entries: [] }));
+vi.mock('./container/index.ts', () => ({ entries: [] }));
+vi.mock('./services/index.ts', () => ({ entries: [] }));
+vi.mock('./security/index.ts', () => ({ entries: [] }));
 vi.mock('./app/index.ts', async () => {
   const { collect } = await import('./types');
   const probe = (await import('./Probe.test.svelte')).default;
@@ -56,11 +61,11 @@ describe('slot registries', () => {
     expect(container.querySelector('[data-slot]')).toBeNull();
   });
 
-  it('the dashboard-top surface exists and is empty', () => {
-    expect(dashboardTop).toEqual([]);
-    const { container } = render(Slot, { surface: 'dashboard-top', ctx: { role: 'owner' } });
-    expect(container.textContent?.trim()).toBe('');
-    expect(container.querySelector('[data-slot]')).toBeNull();
+  // The `as const` list is typed against Slot's `surface` prop, so `npm run check` fails if a key is missing.
+  it('every surface key exists in the registries map', () => {
+    for (const surface of ['dashboard', 'dashboard-top', 'container', 'services', 'security'] as const) {
+      expect(() => render(Slot, { surface, ctx: { role: 'owner' } }), surface).not.toThrow();
+    }
   });
 
   it('collect sorts by order', () => {

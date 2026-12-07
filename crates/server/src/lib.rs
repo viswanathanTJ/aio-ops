@@ -1,5 +1,10 @@
 //! HTTP API, agent client and shared state for the AIO Ops web server.
 
+// The crate's own tests reuse the integration-test harness, which names the
+// crate `aio_ops_server`.
+#[cfg(test)]
+extern crate self as aio_ops_server;
+
 mod agent_client;
 mod audit_ctx;
 pub mod cookies;

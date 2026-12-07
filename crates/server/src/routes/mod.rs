@@ -154,24 +154,47 @@ mod tests {
     use aio_ops_audit::LocalKey;
     use aio_ops_auth::allowlist::{add, parse_entry};
     use aio_ops_core::{Config, SystemClock};
+    use axum::Router;
     use axum::body::Body;
     use axum::extract::connect_info::MockConnectInfo;
     use axum::http::header::CONTENT_TYPE;
     use axum::http::{Method, Request, StatusCode};
+    use http_body_util::BodyExt;
     use tower::ServiceExt;
+    use utoipa::OpenApi;
 
+    use super::access::{self, AccessApi};
     use crate::signals::test_hook;
     use crate::{AppState, api_router};
 
-    /// One route of each handler file whose registration lives in the access
-    /// lane's router (contracts §l A4), plus the M0 sign-out that stays here.
-    const MOVED: [(Method, &str); 5] = [
-        (Method::POST, "/api/auth/password"),
-        (Method::POST, "/api/auth/sudo/start"),
-        (Method::GET, "/api/setup/state"),
-        (Method::GET, "/api/allowlist"),
-        (Method::POST, "/api/auth/logout"),
-    ];
+    /// Every operation in the access lane's OpenAPI document, with each path
+    /// parameter filled in. The list follows whatever the lane documents.
+    fn access_operations() -> Vec<(Method, String)> {
+        let mut ops = Vec::new();
+        for (path, item) in AccessApi::openapi().paths.paths {
+            let uri = path
+                .split('/')
+                .map(|seg| if seg.starts_with('{') { "x" } else { seg })
+                .collect::<Vec<_>>()
+                .join("/");
+            for (method, op) in [
+                (Method::GET, &item.get),
+                (Method::PUT, &item.put),
+                (Method::POST, &item.post),
+                (Method::DELETE, &item.delete),
+                (Method::PATCH, &item.patch),
+                (Method::OPTIONS, &item.options),
+                (Method::HEAD, &item.head),
+                (Method::TRACE, &item.trace),
+            ] {
+                if op.is_some() {
+                    ops.push((method, uri.clone()));
+                }
+            }
+        }
+        assert!(!ops.is_empty(), "the access lane documents its routes");
+        ops
+    }
 
     async fn state(dir: &std::path::Path) -> AppState {
         let config = Config {
@@ -197,20 +220,47 @@ mod tests {
         state
     }
 
-    async fn send(state: &AppState, peer: IpAddr, method: Method, uri: &str) -> StatusCode {
-        let app = api_router(state.clone()).layer(MockConnectInfo(SocketAddr::new(peer, 40000)));
-        let req = Request::builder()
+    fn request(method: Method, uri: &str) -> Request<Body> {
+        Request::builder()
             .method(method)
             .uri(uri)
             .header(CONTENT_TYPE, "application/json")
             .body(Body::from("{}"))
-            .unwrap();
-        app.oneshot(req).await.unwrap().status()
+            .unwrap()
+    }
+
+    async fn send(state: &AppState, peer: IpAddr, method: Method, uri: &str) -> StatusCode {
+        let app = api_router(state.clone()).layer(MockConnectInfo(SocketAddr::new(peer, 40000)));
+        app.oneshot(request(method, uri)).await.unwrap().status()
+    }
+
+    /// Every operation the access lane documents is served by its own router,
+    /// with no fallback behind it: no router-level 405, and no router-level
+    /// 404 (which has an empty body; a handler's 404 carries a JSON body).
+    #[tokio::test]
+    async fn access_router_serves_every_documented_operation() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path()).await;
+        let peer: IpAddr = "203.0.113.134".parse().unwrap();
+        for (method, uri) in access_operations() {
+            let app: Router = access::router()
+                .with_state(state.clone())
+                .layer(MockConnectInfo(SocketAddr::new(peer, 40000)));
+            let res = app.oneshot(request(method.clone(), &uri)).await.unwrap();
+            let status = res.status();
+            let body = res.into_body().collect().await.unwrap().to_bytes();
+            assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED, "{method} {uri}");
+            assert!(
+                status != StatusCode::NOT_FOUND || !body.is_empty(),
+                "{method} {uri} is not routed by the access router"
+            );
+        }
     }
 
     /// The gate guards the routes the access lane registers: every refusal on
-    /// the full router reaches `on_access_blocked` once, while `/hooks/` stays
-    /// exempt and signals nothing (contracts §l A4 scaffold guard).
+    /// the full router reaches `on_access_blocked` exactly once with a 403,
+    /// while `/hooks/` stays exempt and signals nothing (contracts §l A4
+    /// scaffold guard).
     #[tokio::test]
     async fn gate_signals_every_refusal_and_exempts_hooks_across_the_access_router() {
         let dir = tempfile::tempdir().unwrap();
@@ -218,53 +268,29 @@ mod tests {
         let blocked: IpAddr = "198.51.100.133".parse().unwrap();
         let listed: IpAddr = "203.0.113.133".parse().unwrap();
 
-        for (method, uri) in MOVED {
+        let ops = access_operations();
+        for (n, (method, uri)) in ops.iter().enumerate() {
             assert_eq!(
                 send(&state, blocked, method.clone(), uri).await,
                 StatusCode::FORBIDDEN,
                 "{method} {uri}"
             );
-            // A listed address reaches the handler: the route is registered.
-            // (Setup routes answer an unknown route's 404 without a token.)
-            if uri.starts_with("/api/setup/") {
-                continue;
-            }
-            let status = send(&state, listed, method.clone(), uri).await;
-            assert_ne!(status, StatusCode::NOT_FOUND, "{method} {uri}");
-            assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED, "{method} {uri}");
+            assert_eq!(
+                test_hook::blocked_count(blocked),
+                n + 1,
+                "one on_access_blocked for the refusal of {method} {uri}"
+            );
         }
-        assert_eq!(test_hook::blocked_count(blocked), MOVED.len());
+        let status = send(&state, listed, Method::POST, "/api/auth/password").await;
+        assert_ne!(status, StatusCode::FORBIDDEN, "a listed address passes");
         assert_eq!(test_hook::blocked_count(listed), 0);
 
         let hooks = send(&state, blocked, Method::POST, "/hooks/x").await;
         assert_ne!(hooks, StatusCode::FORBIDDEN, "/hooks/ is exempt");
         assert_eq!(
             test_hook::blocked_count(blocked),
-            MOVED.len(),
+            ops.len(),
             "an exempt request is not a refusal"
         );
-    }
-
-    /// The moved routes are registered by the access lane's router, not here.
-    #[test]
-    fn access_router_owns_the_moved_routes() {
-        let src = include_str!("mod.rs");
-        let core = &src[..src.find("#[cfg(test)]\nmod tests").unwrap()];
-        for prefix in [
-            "\"/api/auth/passkey/",
-            "\"/api/auth/password\"",
-            "\"/api/auth/totp\"",
-            "\"/api/auth/recovery\"",
-            "\"/api/auth/sudo/",
-            "\"/api/setup/",
-            "\"/api/allowlist",
-        ] {
-            assert!(
-                !core.contains(prefix),
-                "{prefix} is registered in routes/mod.rs"
-            );
-        }
-        assert!(core.contains("\"/api/auth/logout\""));
-        assert!(core.contains(".merge(access::router())"));
     }
 }

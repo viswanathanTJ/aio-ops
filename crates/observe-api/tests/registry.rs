@@ -149,33 +149,29 @@ fn tracing_sink_logs_once() {
     assert_eq!(count.load(Ordering::SeqCst), 1);
 }
 
-/// The access lane's kinds and rule (contracts §l A8) are in the registries,
-/// carry the `access.` prefix and pass the registry checks.
+/// Every lane but M1 (which owns this registry and chooses its own kind
+/// names) prefixes its kinds with its lane id, and its rules fire on its own
+/// kinds. Counts and names are each lane's business, asserted in its own file.
 #[test]
-fn access_kinds_and_rule_are_registered() {
-    let access: Vec<&EventKindDef> = kinds::access::KINDS.iter().collect();
-    assert_eq!(
-        access
-            .iter()
-            .map(|k| (k.kind, k.default_severity))
-            .collect::<Vec<_>>(),
-        [
-            ("access.request_created", Severity::Info),
-            ("access.request_denied", Severity::Warning),
-            ("access.layer_disabled", Severity::Warning),
-        ]
-    );
-    for k in &access {
-        assert!(k.kind.starts_with("access."), "{}", k.kind);
-        assert!(kinds::is_registered(k.kind), "{}", k.kind);
-        assert!(!k.summary.is_empty(), "{}", k.kind);
+fn lane_kinds_and_rules_carry_their_lane_prefix() {
+    let lanes: [(&str, &[EventKindDef], &[BuiltinEventRule]); 4] = [
+        ("deploy.", kinds::deploy::KINDS, rules::deploy::RULES),
+        ("vault.", kinds::vault::KINDS, rules::vault::RULES),
+        ("backup.", kinds::backup::KINDS, rules::backup::RULES),
+        ("access.", kinds::access::KINDS, rules::access::RULES),
+    ];
+    for (prefix, lane_kinds, lane_rules) in lanes {
+        for k in lane_kinds {
+            assert!(k.kind.starts_with(prefix), "{} lacks {prefix}", k.kind);
+            assert!(!k.summary.is_empty(), "{}", k.kind);
+        }
+        for r in lane_rules {
+            assert!(
+                r.event_kind.starts_with(prefix),
+                "{} fires on {}, outside {prefix}",
+                r.builtin_key,
+                r.event_kind
+            );
+        }
     }
-    let rule = rules::all_event_rules()
-        .find(|r| r.builtin_key == "access_layer_disabled")
-        .expect("access_layer_disabled is a built-in rule");
-    assert_eq!(rule.event_kind, "access.layer_disabled");
-    assert_eq!(rule.severity, Severity::Warning);
-    assert_eq!((rule.min_count, rule.window_s), (1, 0), "instant");
-    assert!(!rule.digest_only);
-    assert_eq!(rules::access::RULES.len(), 1);
 }

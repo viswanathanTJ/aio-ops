@@ -20,3 +20,29 @@ pub const KINDS: &[EventKindDef] = &[
         summary: "IP access layer turned off",
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::KINDS;
+    use crate::Severity;
+    use crate::kinds;
+
+    /// The access lane's kinds (contracts §l A8) are registered.
+    #[test]
+    fn access_kinds_are_registered() {
+        assert_eq!(
+            KINDS
+                .iter()
+                .map(|k| (k.kind, k.default_severity))
+                .collect::<Vec<_>>(),
+            [
+                ("access.request_created", Severity::Info),
+                ("access.request_denied", Severity::Warning),
+                ("access.layer_disabled", Severity::Warning),
+            ]
+        );
+        for k in KINDS {
+            assert!(kinds::is_registered(k.kind), "{}", k.kind);
+        }
+    }
+}

@@ -62,23 +62,29 @@ mod tests {
     }
 
     #[test]
-    fn allowlist_exempts_exactly_hooks() {
-        assert!(allowlist_exempt(&req(Method::POST, "/hooks/x")));
-        // M2 adds the ACME challenge in its own file; the scaffold does not.
-        assert!(!allowlist_exempt(&req(
+    fn core_allowlist_exempts_exactly_hooks() {
+        assert!(core::allowlist_exempt(&req(Method::POST, "/hooks/x")));
+        // M2 adds the ACME challenge in its own file; core does not.
+        assert!(!core::allowlist_exempt(&req(
             Method::GET,
             "/.well-known/acme-challenge/x"
         )));
         for uri in ["/", "/api/health", "/hooks", "/hook/x", "/api/hooks/x"] {
-            assert!(!allowlist_exempt(&req(Method::GET, uri)), "{uri}");
+            assert!(!core::allowlist_exempt(&req(Method::GET, uri)), "{uri}");
         }
     }
 
     #[test]
-    fn no_csrf_exemption_or_rate_class_yet() {
+    fn core_has_no_csrf_exemption_or_rate_class() {
         for uri in ["/api/users", "/api/env/x", "/hooks/x"] {
-            assert!(!csrf_exempt(&req(Method::POST, uri)), "{uri}");
-            assert_eq!(rate_class(&req(Method::POST, uri)), None, "{uri}");
+            assert!(!core::csrf_exempt(&req(Method::POST, uri)), "{uri}");
+            assert_eq!(core::rate_class(&req(Method::POST, uri)), None, "{uri}");
         }
+    }
+
+    /// A core exemption survives the fan-out whatever the lanes add.
+    #[test]
+    fn fan_out_keeps_the_core_exemption() {
+        assert!(allowlist_exempt(&req(Method::POST, "/hooks/x")));
     }
 }
