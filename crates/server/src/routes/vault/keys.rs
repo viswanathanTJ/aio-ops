@@ -197,14 +197,16 @@ async fn views(
     Ok(out)
 }
 
-/// The view of one key (an owner wrote it, so `plain` values show).
+/// The view of one key after a write: its layers, never a value (the list is
+/// the only place a value is decrypted, so a value that does not open never
+/// blocks a metadata change).
 async fn one_view(
     state: &AppState,
     db: &mut SqliteConnection,
     project: &ProjectRow,
     row: KeyRow,
 ) -> Result<VaultKeyView, ApiError> {
-    views(state, db, project, None, true, vec![row])
+    views(state, db, project, None, false, vec![row])
         .await?
         .pop()
         .ok_or_else(|| internal("no view", "vault key: view"))
@@ -233,7 +235,8 @@ pub(crate) async fn list(
     let Query(q) = query.map_err(|_| ApiError::validation("That query isn't valid."))?;
     let mut c = state.db.acquire().await.map_err(db_err("vault keys: db"))?;
     let project = live_project(&mut c, &p).await?;
-    let env = match q.env.as_deref() {
+    // `?env=` with nothing after it means no filter.
+    let env = match q.env.as_deref().filter(|x| !x.is_empty()) {
         Some(slug) => Some(
             environments::by_slug(&mut c, &project.id, slug)
                 .await

@@ -537,6 +537,18 @@ async fn operator_list_shows_plain_value_only() {
     assert_eq!(entry(&l, "SITE_URL")["layers"].as_array().unwrap().len(), 1);
     assert!(!l.to_string().contains(&secret));
 
+    // An empty filter is no filter.
+    let (status, _, l) = list(&e, &olga, Some("")).await;
+    assert_eq!(status, StatusCode::OK, "{l}");
+    assert_eq!(entry(&l, "SITE_URL")["value"], shared.as_str());
+    assert_eq!(entry(&l, "SITE_URL")["layers"].as_array().unwrap().len(), 2);
+
+    // A write's answer carries no value, plain included.
+    let owner_view = patch(&e, &who, "SITE_URL", json!({ "note": "Public site." })).await;
+    assert_eq!(owner_view.0, StatusCode::OK, "{}", owner_view.2);
+    assert_eq!(owner_view.2["value"], Value::Null);
+    assert_eq!(owner_view.2["layers"].as_array().unwrap().len(), 2);
+
     // An unknown environment is 404.
     assert_error(
         &list(&e, &olga, Some("staging")).await,
@@ -712,6 +724,9 @@ async fn plain_value_that_does_not_open_fails_closed() {
     let r = list(&e, &who, None).await;
     assert_error(&r, StatusCode::INTERNAL_SERVER_ERROR, "internal");
     assert!(!r.2.to_string().contains(&url), "{}", r.2);
+    // Its metadata can still be changed (a write decrypts nothing).
+    let r = patch(&e, &who, "SITE_URL", json!({ "note": "Being fixed." })).await;
+    assert_eq!(r.0, StatusCode::OK, "{}", r.2);
     // A Viewer's list decrypts nothing, so it still answers.
     let viewer = add_with_role(&e, "vic", Role::Viewer, true, false, false, false).await;
     let vic = login(&e, &viewer).await;

@@ -347,6 +347,7 @@ pub struct VaultKeyChange {
 pub struct VaultKeysQuery {
     /// A live environment slug: only the shared layer and that
     /// environment's, and plain values as that environment gets them.
+    /// Empty means no filter.
     pub env: Option<String>,
 }
 
