@@ -25,10 +25,6 @@ use utoipa::OpenApi;
         crate::routes::setup::recovery_generate,
         crate::routes::setup::recovery_ack,
         crate::routes::setup::kit_downloaded,
-        crate::routes::setup::set_allowlist,
-        crate::routes::setup::set_password,
-        crate::routes::setup::totp_start,
-        crate::routes::setup::totp_confirm,
         crate::routes::setup::finish
     ),
     components(schemas(
@@ -48,9 +44,7 @@ use utoipa::OpenApi;
         crate::routes::setup::OwnerInfo,
         crate::routes::setup::OwnerBody,
         crate::routes::setup::PasskeyList,
-        crate::routes::setup::AllowlistBody,
-        crate::routes::setup::AllowlistEntries,
-        crate::routes::setup::PasswordBody
+        crate::routes::setup::SetupFinished
     ))
 )]
 pub(crate) struct AccessApi;

@@ -777,23 +777,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/setup/allowlist": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Records the allowlist decision. Posting again replaces the earlier setup entries. */
-        post: operations["set_allowlist"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/setup/finish": {
         parameters: {
             query?: never;
@@ -803,7 +786,12 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Ends setup and signs the owner in. Exactly one concurrent caller succeeds. */
+        /**
+         * Ends setup and signs the owner in. Exactly one concurrent caller succeeds.
+         *     Unless the request came through a proxy that hid the visitor's address, the
+         *     address is saved in `settings['access.setup_ip']` for when the IP layer is
+         *     turned on; no allowlist row is written and the layer stays off (spec §6).
+         */
         post: operations["finish"];
         delete?: never;
         options?: never;
@@ -856,23 +844,6 @@ export interface paths {
         put?: never;
         /** Starts registering a passkey for the owner. */
         post: operations["passkey_start"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/setup/password": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Sets the owner's password (the optional second sign-in method). */
-        post: operations["set_password"];
         delete?: never;
         options?: never;
         head?: never;
@@ -944,40 +915,6 @@ export interface paths {
         get: operations["get_state"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/setup/totp/confirm": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Confirms the authenticator app with a code. */
-        post: operations["totp_confirm"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/setup/totp/start": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Starts an authenticator-app enrolment for the owner. */
-        post: operations["totp_start"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1063,20 +1000,6 @@ export interface components {
          * @enum {string}
          */
         AgentStatus: "up" | "down" | "mismatch";
-        AllowlistBody: {
-            /** @description Set after the person has confirmed ranges that exclude their own address. */
-            confirm_self_block?: boolean | null;
-            /**
-             * @description `allow_current`, `ranges` or `skipped`.
-             * @example allow_current
-             */
-            decision: string;
-            /** @description For `ranges`: addresses or CIDR ranges. */
-            ranges?: string[] | null;
-        };
-        AllowlistEntries: {
-            entries: components["schemas"]["EntryView"][];
-        };
         /**
          * @description What the IP allowlist guards.
          * @enum {string}
@@ -1320,9 +1243,6 @@ export interface components {
             last_used_at?: string | null;
             name: string;
         };
-        PasswordBody: {
-            password: string;
-        };
         PasswordChange: {
             /** @description Required when the account already has a password. */
             current_password?: string | null;
@@ -1379,24 +1299,27 @@ export interface components {
             last_seen_at: string;
             user_agent?: string | null;
         };
+        /**
+         * @description The owner is signed in; `setup_ip` is the address saved for the IP layer
+         *     (`null` when the request came through a proxy that hid it).
+         */
+        SetupFinished: components["schemas"]["SignedIn"] & {
+            setup_ip?: string | null;
+        };
         SetupStateResponse: {
-            /** @description `allow_current`, `ranges` or `skipped`. */
-            allowlist_decision?: string | null;
             can_finish: boolean;
             /** @description The address this request came from, as the server sees it. */
             client_ip: string;
             /**
              * @description True when `client_ip` is loopback or a trusted proxy: the proxy is not
-             *     passing the visitor's address on, so "allow my address" would allow everyone.
+             *     passing the visitor's address on, so finishing saves no setup IP.
              */
             client_ip_is_proxy: boolean;
             kit_downloaded: boolean;
             owner?: components["schemas"]["OwnerInfo"] | null;
             passkeys: components["schemas"]["PasskeyView"][];
-            password_set: boolean;
             recovery_acknowledged: boolean;
             recovery_generated: boolean;
-            totp_enabled: boolean;
         };
         /** @description What a sign-in answers with. */
         SignedIn: {
@@ -3542,57 +3465,6 @@ export interface operations {
             };
         };
     };
-    set_allowlist: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AllowlistBody"];
-            };
-        };
-        responses: {
-            /** @description The allowlist after the change */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AllowlistEntries"];
-                };
-            };
-            /** @description Invalid range */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Setup is closed or the token is wrong */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description The ranges exclude the caller and were not confirmed (code `self_block`) */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
     finish: {
         parameters: {
             query?: never;
@@ -3608,7 +3480,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SignedIn"];
+                    "application/json": components["schemas"]["SetupFinished"];
                 };
             };
             /** @description Setup is closed or the token is wrong */
@@ -3762,55 +3634,6 @@ export interface operations {
             };
         };
     };
-    set_password: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PasswordBody"];
-            };
-        };
-        responses: {
-            /** @description Password set */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Too short or too long */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Setup is closed or the token is wrong */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description No owner yet */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
     recovery_ack: {
         parameters: {
             query?: never;
@@ -3941,84 +3764,6 @@ export interface operations {
             };
             /** @description Setup is closed or the token is wrong */
             404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    totp_confirm: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TotpConfirmBody"];
-            };
-        };
-        responses: {
-            /** @description Authenticator app enabled */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description That didn't match */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Setup is closed, the token is wrong or the enrolment expired */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    totp_start: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The seed, shown once */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TotpEnrolment"];
-                };
-            };
-            /** @description Setup is closed or the token is wrong */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description No owner yet */
-            409: {
                 headers: {
                     [name: string]: unknown;
                 };

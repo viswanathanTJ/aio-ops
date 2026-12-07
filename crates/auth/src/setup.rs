@@ -1,5 +1,6 @@
 //! First-run setup: the one-time token and the progress of the wizard.
 
+use std::net::IpAddr;
 use std::str::FromStr;
 
 use aio_ops_db::sqlx::{self, SqliteConnection, SqlitePool};
@@ -13,6 +14,9 @@ use crate::{
 
 /// How long a setup link works.
 pub const SETUP_TOKEN_TTL_S: i64 = 1800;
+
+/// The settings key holding the address setup finished from (spec §5.3, §6).
+pub const SETUP_IP_KEY: &str = "access.setup_ip";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,7 +52,8 @@ impl FromStr for AllowlistDecision {
     }
 }
 
-/// The wizard's progress, as stored.
+/// The wizard's progress, as stored. `allowlist_decision` is a v0.0.2 column:
+/// nothing writes it any more and finishing no longer needs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetupState {
     pub completed_at: Option<i64>,
@@ -67,15 +72,47 @@ pub fn missing_step(st: &SetupState, passkeys: i64) -> Option<&'static str> {
         Some("Create the owner account first.")
     } else if passkeys == 0 {
         Some("Add a passkey first.")
-    } else if st.recovery_ack_at.is_none() {
+    } else if st.recovery_generated_at.is_none() || st.recovery_ack_at.is_none() {
         Some("Save your recovery codes first.")
     } else if st.kit_downloaded_at.is_none() {
         Some("Download your recovery kit first.")
-    } else if st.allowlist_decision.is_none() {
-        Some("Choose an IP allowlist option first.")
     } else {
         None
     }
+}
+
+/// Whether setup can finish for `owner_id`: it is the recorded owner, has at
+/// least one passkey, and its recovery codes were generated, acknowledged and
+/// the kit downloaded.
+pub async fn can_finish(db: &mut SqliteConnection, owner_id: &str) -> Result<bool, AuthError> {
+    let st = state(&mut *db).await?;
+    if st.owner_user_id.as_deref() != Some(owner_id) {
+        return Ok(false);
+    }
+    let passkeys = crate::passkeys::count(&mut *db, owner_id).await?;
+    Ok(missing_step(&st, passkeys).is_none())
+}
+
+/// Stores the address setup finished from as `settings['access.setup_ip']` =
+/// `{"ip": <canonical>, "saved_at": now}`, inside the caller's transaction.
+/// It writes no allowlist row: the M0 gate would enforce it (spec §6).
+pub async fn save_setup_ip(
+    db: &mut SqliteConnection,
+    ip: IpAddr,
+    now: i64,
+) -> Result<(), AuthError> {
+    let key = SETUP_IP_KEY;
+    let json =
+        serde_json::json!({ "ip": ip.to_canonical().to_string(), "saved_at": now }).to_string();
+    sqlx::query!(
+        "INSERT INTO settings (key, value) VALUES (?, ?) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        key,
+        json
+    )
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// The link a person opens: `public_url` + `/setup?token=…`.
@@ -220,26 +257,12 @@ pub async fn mark_kit_downloaded(db: &mut SqliteConnection, now: i64) -> Result<
     Ok(done.rows_affected() == 1)
 }
 
-pub async fn set_allowlist_decision(
-    db: &mut SqliteConnection,
-    decision: AllowlistDecision,
-) -> Result<(), AuthError> {
-    let decision = decision.as_str();
-    sqlx::query!(
-        "UPDATE setup_state SET allowlist_decision = ? WHERE id = 1 AND completed_at IS NULL",
-        decision
-    )
-    .execute(db)
-    .await?;
-    Ok(())
-}
-
 /// Spends `token` and stamps `completed_at`, in one IMMEDIATE transaction.
 /// `true` for exactly one caller: the token must be unused and unexpired and
 /// setup still open, so a second finisher (or a replay) gets `false`.
 ///
 /// The stamping UPDATE also requires every step (owner, a passkey, recovery
-/// ack and kit, allowlist decision) at commit time, so a step undone by a
+/// generated, acknowledged and kit downloaded) at commit time, so a step undone by a
 /// concurrent request after the caller's own check makes this `false` and
 /// leaves the token unspent and setup open.
 pub async fn complete(pool: &SqlitePool, token: &str, now: i64) -> Result<bool, AuthError> {
@@ -276,8 +299,8 @@ pub async fn complete_in(
     let stamped = sqlx::query!(
         "UPDATE setup_state SET completed_at = ? \
          WHERE id = 1 AND completed_at IS NULL \
-           AND owner_user_id IS NOT NULL AND recovery_ack_at IS NOT NULL \
-           AND kit_downloaded_at IS NOT NULL AND allowlist_decision IS NOT NULL \
+           AND owner_user_id IS NOT NULL AND recovery_generated_at IS NOT NULL \
+           AND recovery_ack_at IS NOT NULL AND kit_downloaded_at IS NOT NULL \
            AND EXISTS (SELECT 1 FROM passkeys WHERE user_id = setup_state.owner_user_id)",
         now
     )
