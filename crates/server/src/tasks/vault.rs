@@ -72,7 +72,8 @@ const PURGE_INTERVAL: Duration = Duration::from_secs(86_400);
 
 /// Starts the lane's background tasks: the daily purge of `.env` import
 /// originals older than 90 days (`aio_ops_vault::import::purge_expired`,
-/// one audited transaction per row). Errors are logged.
+/// one audited transaction per row) and of expired import previews. Errors
+/// are logged.
 pub fn spawn(state: &AppState) {
     let state = state.clone();
     tokio::spawn(async move {
@@ -81,6 +82,8 @@ pub fn spawn(state: &AppState) {
         loop {
             tick.tick().await;
             let now = now_unix(&*state.clock);
+            // Expired previews hold plaintext: drop them too.
+            state.vault.imports.sweep(now);
             match import::purge_expired(&state.db, &state.audit, now).await {
                 Ok(p) if p.deleted > 0 || p.failed > 0 => tracing::info!(
                     deleted = p.deleted,

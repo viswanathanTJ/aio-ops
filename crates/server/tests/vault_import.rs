@@ -149,6 +149,36 @@ async fn count(e: &Env, sql: &'static str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(&e.st.db).await.unwrap()
 }
 
+/// Assigns `key` to a new web target of `prod`.
+async fn assign_web(e: &Env, key: &str) {
+    let (project_id, env_id, key_id): (String, String, String) = sqlx::query_as(
+        "SELECT p.id, x.id, k.id FROM vault_projects p \
+         JOIN vault_environments x ON x.project_id = p.id AND x.slug = 'prod' \
+         JOIN vault_keys k ON k.project_id = p.id AND k.name = ? AND k.deleted_at IS NULL",
+    )
+    .bind(key)
+    .fetch_one(&e.st.db)
+    .await
+    .unwrap();
+    let target = format!("t-{key}");
+    sqlx::query(
+        "INSERT INTO vault_targets (id, project_id, env_id, kind, name, delivery, created_at) \
+         VALUES (?, ?, ?, 'web', 'site', '{}', 1)",
+    )
+    .bind(&target)
+    .bind(&project_id)
+    .bind(&env_id)
+    .execute(&e.st.db)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO vault_key_targets (key_id, target_id, delivery) VALUES (?, ?, 'env')")
+        .bind(&key_id)
+        .bind(&target)
+        .execute(&e.st.db)
+        .await
+        .unwrap();
+}
+
 /// `(target, summary)` of every audit row with `action`, oldest first.
 async fn audits(e: &Env, action: &str) -> Vec<(Option<String>, Value)> {
     let rows: Vec<(Option<String>, String)> =
@@ -269,13 +299,17 @@ async fn prefix_map_creates_override() {
 #[tokio::test]
 async fn import_preview_never_echoes_values() {
     let (e, _owner, who) = shop_env().await;
-    let v: Vec<String> = (0..10).map(|_| secret()).collect();
+    let v: Vec<String> = (0..12).map(|_| secret()).collect();
     // A PEM-shaped value over four lines, built from pieces at run time.
     let pem_lines = [
         ["-----BEGIN ", "TEST", " BLOCK-----"].concat(),
         format!("k{}==", &v[9][3..30]),
         format!("LINEKEY={}", &v[9][30..]),
         ["-----END ", "TEST", " BLOCK-----"].concat(),
+        // The unquoted PEM block's inner lines, and a NUL-carrying quote's.
+        format!("m{}==", &v[9][5..32]),
+        format!("RAWKEY={}", &v[9][32..]),
+        format!("QKEY={}", v[11]),
     ];
     let text = [
         format!("PAYMENT_KEY={}", v[0]),
@@ -290,6 +324,13 @@ async fn import_preview_never_echoes_values() {
         pem_lines[1].clone(),
         pem_lines[2].clone(),
         format!("{}\"", pem_lines[3]),
+        format!("RAW_PEM={}", pem_lines[0]),
+        pem_lines[4].clone(),
+        pem_lines[5].clone(),
+        pem_lines[3].clone(),
+        format!("NULQ=\"{}", v[10]),
+        "x\0y".to_owned(),
+        format!("{}\"", pem_lines[6]),
         format!("OPEN=\"{}", v[3]),
     ]
     .join("\r\n");
@@ -300,10 +341,21 @@ async fn import_preview_never_echoes_values() {
         assert!(!body.contains(s.as_str()), "a value in the preview: {body}");
         assert!(!body.contains(&s[3..20]), "part of a value in the preview");
     }
-    for s in ["ops.example.com", "BEGIN", "LINEKEY", &pem_lines[1][..10]] {
+    for s in [
+        "ops.example.com",
+        "BEGIN",
+        "LINEKEY",
+        "RAWKEY",
+        "QKEY",
+        &pem_lines[1][..10],
+        &pem_lines[4][..10],
+    ] {
         assert!(!body.contains(s), "{s} in {body}");
     }
-    assert_eq!(r.2["refused_lines"], json!([3, 6, 13]));
+    assert_eq!(
+        r.2["refused_lines"],
+        json!([3, 6, 13, 14, 15, 16, 17, 18, 19, 20])
+    );
     assert_eq!(r.2["duplicates"], json!(["DUP"]));
     let names: Vec<String> = items(&r).into_iter().map(|i| i.0).collect();
     assert_eq!(
@@ -670,7 +722,10 @@ async fn import_roles_and_stepup() {
         StatusCode::FORBIDDEN,
         "forbidden",
     );
-    // An Operator imports into `operator_write_envs` (development) only.
+    // An Operator imports into `operator_write_envs` (development) only,
+    // and only for keys an owner created.
+    new_key(&e, &owner_s, "PAYMENT_KEY", "secret", "server_only").await;
+    new_key(&e, &owner_s, "LOG_LEVEL", "plain", "server_only").await;
     let op = add_with_role(&e, "olga", Role::Operator, true, false, false, false).await;
     let op = login_secrets(&e, &op).await;
     let id = preview_id(&e, &op, &text, map.clone()).await;
@@ -720,6 +775,196 @@ async fn import_roles_and_stepup() {
     )
     .await;
     assert_error(&r, StatusCode::NOT_FOUND, "not_found");
+}
+
+/// C28: only an Owner creates keys through an import. An Operator's lines
+/// for unknown keys are refused and listed; the rule is checked again in
+/// the apply transaction.
+#[tokio::test]
+async fn operator_import_never_creates_keys() {
+    let (e, _owner, owner_s) = shop_env().await;
+    new_key(&e, &owner_s, "PAYMENT_KEY", "secret", "server_only").await;
+    let op = add_with_role(&e, "olga", Role::Operator, true, false, false, false).await;
+    let op = login_secrets(&e, &op).await;
+    let map = json!({ "DEV_": "development" });
+    let text = format!(
+        "DEV_PAYMENT_KEY={}\nDEV_NEW_TOKEN={}\nDEV_LOG_LEVEL=debug\n",
+        secret(),
+        secret()
+    );
+    let r = preview(&e, &op, &text, map.clone()).await;
+    assert_ok(&r, StatusCode::OK);
+    assert_eq!(
+        items(&r),
+        vec![item(
+            "PAYMENT_KEY",
+            Some("development"),
+            "add",
+            "secret",
+            "server_only"
+        )]
+    );
+    assert_eq!(r.2["refused_lines"], json!([2, 3]));
+    assert_eq!(
+        r.2["refused_keys"],
+        json!([
+            { "key": "NEW_TOKEN", "line": 2, "reason": "An owner must create this key first." },
+            { "key": "LOG_LEVEL", "line": 3, "reason": "An owner must create this key first." },
+        ])
+    );
+    let keys_before = count(&e, "SELECT COUNT(*) FROM vault_keys").await;
+    let r = apply(&e, &op, r.2["preview_id"].as_str().unwrap()).await;
+    assert_ok(&r, StatusCode::OK);
+    assert_eq!(r.2["added"], 1);
+    assert_eq!(
+        count(&e, "SELECT COUNT(*) FROM vault_keys").await,
+        keys_before
+    );
+    // Only new keys: refused outright.
+    let r = preview(&e, &op, &format!("DEV_OTHER={}\n", secret()), map.clone()).await;
+    assert_error(&r, StatusCode::FORBIDDEN, "forbidden");
+    // The key is deleted between preview and apply: the transaction sees it
+    // is unknown and refuses, saving nothing.
+    let id = preview_id(&e, &op, &format!("DEV_PAYMENT_KEY={}\n", secret()), map).await;
+    let r = acct::delete(&e.app, &format!("{PROJECT}/keys/PAYMENT_KEY"), &owner_s).await;
+    assert!(r.0.is_success(), "{}", r.2);
+    let values_before = count(&e, "SELECT COUNT(*) FROM vault_values").await;
+    assert_error(
+        &apply(&e, &op, &id).await,
+        StatusCode::FORBIDDEN,
+        "forbidden",
+    );
+    assert_eq!(
+        count(&e, "SELECT COUNT(*) FROM vault_values").await,
+        values_before
+    );
+    assert_eq!(
+        count(
+            &e,
+            "SELECT COUNT(*) FROM vault_keys WHERE deleted_at IS NULL"
+        )
+        .await,
+        0
+    );
+}
+
+/// C27: the fail-closed `server_only` default of an unknown plain name never
+/// refuses; an existing key delivered to a web target keeps its exposure.
+#[tokio::test]
+async fn plain_default_never_trips_the_exposure_guard() {
+    let (e, _owner, who) = shop_env().await;
+    new_key(&e, &who, "LOG_LEVEL", "plain", "public").await;
+    assign_web(&e, "LOG_LEVEL").await;
+    let id = preview_id(&e, &who, "LOG_LEVEL=debug\n", json!({})).await;
+    let r = apply(&e, &who, &id).await;
+    assert_ok(&r, StatusCode::OK);
+    let exposure: String = sqlx::query_scalar(
+        "SELECT exposure FROM vault_keys WHERE name = 'LOG_LEVEL' AND deleted_at IS NULL",
+    )
+    .fetch_one(&e.st.db)
+    .await
+    .unwrap();
+    assert_eq!(exposure, "public");
+    // A value the redaction patterns know is still refused for it.
+    let token = format!("ghp_{}", "A1b2C3d4E5".repeat(4));
+    let r = preview(&e, &who, &format!("LOG_LEVEL={token}\n"), json!({})).await;
+    assert_error(
+        &r,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "server_only_to_client",
+    );
+    assert!(!r.2.to_string().contains(&token));
+}
+
+/// Sends a `multipart/form-data` preview with `file` (and `prefix_map`).
+async fn upload(e: &Env, who: &Login, file: &[u8], map: Option<&str>) -> Reply {
+    let boundary = format!("b{}", hex(&random_key()[..8]));
+    let mut body = Vec::new();
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"x.env\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(file);
+    body.extend_from_slice(b"\r\n");
+    if let Some(m) = map {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"prefix_map\"\r\n\r\n{m}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    let req = common::request(
+        Method::POST,
+        PREVIEW,
+        Some(&who.cookie),
+        Some(&who.csrf),
+        None,
+    );
+    let (mut parts, _) = req.into_parts();
+    parts.headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        format!("multipart/form-data; boundary={boundary}")
+            .parse()
+            .unwrap(),
+    );
+    common::send(
+        &e.app,
+        axum::http::Request::from_parts(parts, axum::body::Body::from(body)),
+    )
+    .await
+}
+
+/// C30: the raw file as a multipart `file` field.
+#[tokio::test]
+async fn multipart_upload_previews_and_applies() {
+    let (e, _owner, who) = shop_env().await;
+    let text = format!("PRE_PAYMENT_KEY={}\nLOG_LEVEL=info\n", secret());
+    let r = upload(&e, &who, text.as_bytes(), Some(r#"{"PRE_":"pre"}"#)).await;
+    assert_ok(&r, StatusCode::OK);
+    assert_eq!(
+        items(&r),
+        vec![
+            item("PAYMENT_KEY", Some("pre"), "add", "secret", "server_only"),
+            item("LOG_LEVEL", None, "add", "plain", "server_only"),
+        ]
+    );
+    assert_ok(
+        &apply(&e, &who, r.2["preview_id"].as_str().unwrap()).await,
+        StatusCode::OK,
+    );
+    let source: String = sqlx::query_scalar("SELECT source FROM vault_imports")
+        .fetch_one(&e.st.db)
+        .await
+        .unwrap();
+    assert_eq!(source, "upload");
+    // Not UTF-8: 422.
+    let mut bad = b"A=1\nB=".to_vec();
+    bad.extend_from_slice(&[0xff, 0xfe, 0x80]);
+    assert_error(
+        &upload(&e, &who, &bad, None).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "not_dotenv",
+    );
+    // Over 256 KiB: 413; exactly 256 KiB previews.
+    let line = format!("PAYMENT_KEY={}\n", secret());
+    let mut big = line.repeat(import::TEXT_MAX / line.len() + 1).into_bytes();
+    assert_error(
+        &upload(&e, &who, &big, None).await,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "validation",
+    );
+    big.truncate(import::TEXT_MAX);
+    assert_ok(&upload(&e, &who, &big, None).await, StatusCode::OK);
+    // A bad prefix map field.
+    assert_error(
+        &upload(&e, &who, b"A=1\n", Some("not json")).await,
+        StatusCode::BAD_REQUEST,
+        "validation",
+    );
 }
 
 #[tokio::test]

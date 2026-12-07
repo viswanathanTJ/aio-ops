@@ -7,8 +7,11 @@
 //!   `add`, `change` or `same` (keyed fingerprint, constant-time compare).
 //!   The answer holds key names, layers and line numbers, never a value, a
 //!   length or a fingerprint. The text waits in [`Pending`] (one per user,
-//!   10 minutes, wiped buffers). Over 256 KiB is 413; a text with no
-//!   readable line is 422 `not_dotenv`.
+//!   10 minutes, wiped buffers). A paste is JSON `{text, prefix_map,
+//!   source}`; an upload is `multipart/form-data` with the raw file as
+//!   `file` (and an optional JSON `prefix_map` field). Over 256 KiB is 413;
+//!   a file that is not UTF-8, or a text with no readable line, is 422
+//!   `not_dotenv`.
 //! - **Apply** takes the pending preview and, in one `BEGIN IMMEDIATE`
 //!   transaction, plans it again against the database, re-reads the role and
 //!   the project policy, refuses an item in an unknown environment (400) or a
@@ -20,11 +23,17 @@
 //!   once and each written layer is announced.
 //! - **Who:** an Owner, or an Operator when every item lands in one of the
 //!   project's `operator_write_envs` (never `shared`); both with a secrets
-//!   step-up and a ready Vault. Viewers never.
+//!   step-up and a ready Vault. Viewers never. Only an Owner creates keys:
+//!   an Operator's lines for unknown keys are refused by line and listed in
+//!   `refused_keys` (checked again in the apply transaction).
+//! - **Exposure (C27):** only a value the classifier calls a secret (an
+//!   explicit name or value rule) is refused for a key already delivered to a
+//!   client build. The fail-closed default for an unknown plain name never
+//!   refuses: an existing key keeps its stored exposure.
 //!
 //! [`Pending`]: aio_ops_vault::import::Pending
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use aio_ops_auth::token::now_unix;
 use aio_ops_auth::{Role, User};
@@ -41,13 +50,13 @@ use aio_ops_vault::repo::keys::{self as key_repo, KeyRow};
 use aio_ops_vault::repo::projects::{EnvRow, ProjectRow, environments};
 use aio_ops_vault::values::{self as vault_values, Origin};
 use axum::Json;
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::extract::{FromRequest, Path, Request, State};
+use axum::http::{StatusCode, header};
 use zeroize::Zeroizing;
 
 use super::dto::{
     VaultImportApplied, VaultImportApply, VaultImportItem, VaultImportOp, VaultImportPreview,
-    VaultImportPreviewRequest, VaultImportSource, errors,
+    VaultImportPreviewRequest, VaultImportRefusedKey, VaultImportSource, VaultImportUpload, errors,
 };
 use super::projects::{db_err, live_project};
 use super::require_ready;
@@ -63,6 +72,7 @@ const _: () = assert!(import::VALUE_MAX == super::values::VALUE_MAX);
 const DEFAULT_DAYS: i64 = 365;
 
 const VIEWER_NO: &str = "Viewers can't import values.";
+const OWNER_CREATES: &str = "An owner must create this key first.";
 const SHARED_NO: &str =
     "Only an owner can import shared values. Map each line to an environment you can change.";
 
@@ -208,29 +218,70 @@ impl Known {
     }
 }
 
-/// Spec §7.2: a value the classifier calls server-only never goes to a key
-/// already delivered to an Android or web target (422, nothing saved).
+/// Spec §7.2 (C27): a value the classifier calls a secret (an explicit
+/// name or value rule, so `server_only`) never goes to a key already
+/// delivered to an Android or web target (422, nothing saved). The
+/// fail-closed `server_only` default of an unknown plain name does not count.
+/// One query for every key the plan writes.
 async fn exposure_guard(
     db: &mut SqliteConnection,
     known: &Known,
     plan: &ImportPlan,
 ) -> Result<(), ApiError> {
-    for item in plan.items.iter().filter(|i| i.op != Op::Same) {
-        if item.exposure != Exposure::ServerOnly {
-            continue;
-        }
-        let Some(row) = known.keys.get(&item.key) else {
-            continue;
-        };
-        if key_repo::client_assignments(&mut *db, &row.id)
-            .await
-            .map_err(db_err("vault import: assignments"))?
-            > 0
-        {
-            return Err(errors::server_only_to_client(&item.key));
-        }
+    let suspects: Vec<(&str, &str)> = plan
+        .items
+        .iter()
+        .filter(|i| i.op != Op::Same && i.kind == KeyKind::Secret)
+        .filter_map(|i| {
+            known
+                .keys
+                .get(&i.key)
+                .map(|r| (i.key.as_str(), r.id.as_str()))
+        })
+        .collect();
+    let ids: Vec<String> = suspects.iter().map(|(_, id)| (*id).to_owned()).collect();
+    let assigned = import_repo::client_assigned(db, &ids)
+        .await
+        .map_err(db_err("vault import: assignments"))?;
+    match suspects.iter().find(|(_, id)| assigned.contains(*id)) {
+        Some((key, _)) => Err(errors::server_only_to_client(key)),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// C28: only an Owner creates keys. For anyone else, items for keys the
+/// project lacks leave the plan: their lines join `refused_lines`, and they
+/// are returned to be listed.
+fn owner_creates(role: Role, known: &Known, plan: &mut ImportPlan) -> Vec<(String, u32)> {
+    if role == Role::Owner {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    plan.items.retain(|i| {
+        let ok = known.keys.contains_key(&i.key);
+        if !ok {
+            out.push((i.key.clone(), i.line));
+        }
+        ok
+    });
+    plan.refused_lines.extend(out.iter().map(|(_, l)| *l));
+    plan.refused_lines.sort_unstable();
+    plan.refused_lines.dedup();
+    out
+}
+
+/// After [`owner_creates`]: 403 when only new keys were left, 422
+/// `not_dotenv` when nothing was readable at all.
+fn nothing_left(plan: &ImportPlan, needs_owner: &[(String, u32)]) -> Result<(), ApiError> {
+    if !plan.items.is_empty() {
+        Ok(())
+    } else if needs_owner.is_empty() {
+        Err(errors::not_dotenv())
+    } else {
+        Err(ApiError::forbidden(
+            "An owner must create these keys first.",
+        ))
+    }
 }
 
 fn kind_of(row: &KeyRow) -> Result<KeyKind, ApiError> {
@@ -274,22 +325,106 @@ fn parse_text(text: &str) -> Result<dotenv::Parsed, ApiError> {
     Ok(parsed)
 }
 
+/// The limit of an upload's `prefix_map` field, in bytes.
+const MAP_FIELD_MAX: u64 = 16 * 1024;
+
+fn upload_err(e: &multer::Error) -> ApiError {
+    match e {
+        multer::Error::FieldSizeExceeded { .. } | multer::Error::StreamSizeExceeded { .. } => {
+            ApiError::payload_too_large()
+        }
+        _ => {
+            ApiError::validation("Send the upload as multipart/form-data with the file as `file`.")
+        }
+    }
+}
+
+/// The text, prefix map and source of a preview request: JSON (a paste, or
+/// an upload the browser read), or `multipart/form-data` with the raw file
+/// as `file` (≤ 256 KiB, else 413; not UTF-8 is 422 `not_dotenv`).
+async fn read_preview(
+    req: Request,
+    state: &AppState,
+) -> Result<(Zeroizing<String>, BTreeMap<String, String>, ImportSource), ApiError> {
+    let multipart = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .filter(|ct| ct.to_ascii_lowercase().starts_with("multipart/form-data"))
+        .map(str::to_owned);
+    let Some(ct) = multipart else {
+        let ApiJson(mut body) =
+            ApiJson::<VaultImportPreviewRequest>::from_request(req, state).await?;
+        let text = Zeroizing::new(std::mem::take(&mut body.text));
+        let map = std::mem::take(&mut body.prefix_map);
+        return Ok((text, map, source_of(body.source)));
+    };
+    let boundary = multer::parse_boundary(&ct).map_err(|e| upload_err(&e))?;
+    let max = u64::try_from(import::TEXT_MAX).unwrap_or(u64::MAX);
+    let limits = multer::SizeLimit::new()
+        .whole_stream(max + MAP_FIELD_MAX + 4096)
+        .per_field(max)
+        .for_field("prefix_map", MAP_FIELD_MAX);
+    let constraints = multer::Constraints::new()
+        .allowed_fields(vec!["file", "prefix_map"])
+        .size_limit(limits);
+    let mut form = multer::Multipart::with_constraints(
+        req.into_body().into_data_stream(),
+        boundary,
+        constraints,
+    );
+    let mut file: Option<Zeroizing<Vec<u8>>> = None;
+    let mut map = BTreeMap::new();
+    while let Some(mut field) = form.next_field().await.map_err(|e| upload_err(&e))? {
+        if field.name() == Some("file") {
+            if file.is_some() {
+                return Err(ApiError::validation("Send one file."));
+            }
+            // Room for the largest file up front: the buffer never grows,
+            // so no unwiped copy is left behind.
+            let mut buf = Zeroizing::new(Vec::with_capacity(import::TEXT_MAX));
+            while let Some(chunk) = field.chunk().await.map_err(|e| upload_err(&e))? {
+                if buf.len() + chunk.len() > import::TEXT_MAX {
+                    return Err(ApiError::payload_too_large());
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            file = Some(buf);
+        } else {
+            let raw = field.text().await.map_err(|e| upload_err(&e))?;
+            map = serde_json::from_str(&raw).map_err(|_| {
+                ApiError::validation("`prefix_map` must be a JSON object of prefix to environment.")
+            })?;
+        }
+    }
+    let mut bytes = file.ok_or_else(|| ApiError::validation("Choose a file to upload."))?;
+    if std::str::from_utf8(&bytes).is_err() {
+        return Err(errors::not_dotenv());
+    }
+    // The same allocation moves into the String (checked above, so no copy).
+    let text = String::from_utf8(std::mem::take(&mut *bytes)).map_err(|_| errors::not_dotenv())?;
+    Ok((Zeroizing::new(text), map, ImportSource::Upload))
+}
+
 /// Previews a pasted or uploaded `.env` text. No value is written, and none
 /// comes back.
 #[utoipa::path(
     post,
     path = "/api/vault/projects/{p}/import/preview",
     params(("p" = String, Path, description = "Project slug")),
-    request_body = VaultImportPreviewRequest,
+    request_body(content(
+        (VaultImportPreviewRequest = "application/json"),
+        (VaultImportUpload = "multipart/form-data"),
+    )),
     responses(
         (status = 200, description = "The plan, without values", body = VaultImportPreview),
-        (status = 400, description = "`validation`: a bad body or prefix map", body = ErrorBody),
+        (status = 400, description = "`validation`: a bad body, form or prefix map", body = ErrorBody),
         (status = 401, description = "Not signed in", body = ErrorBody),
-        (status = 403, description = "`secrets_required`, `forbidden` (role or environment) or `ip_blocked`", body = ErrorBody),
+        (status = 403, description = "`secrets_required`, `forbidden` (role, environment, or only keys an owner must create) or `ip_blocked`", body = ErrorBody),
         (status = 404, description = "No such project, or archived", body = ErrorBody),
         (status = 409, description = "`recovery_kit_required` or `vault_not_set_up`", body = ErrorBody),
-        (status = 413, description = "`validation`: the text is over 256 KiB", body = ErrorBody),
-        (status = 422, description = "`not_dotenv` (no readable line) or `server_only_to_client`", body = ErrorBody),
+        (status = 413, description = "`validation`: the text or file is over 256 KiB", body = ErrorBody),
+        (status = 422, description = "`not_dotenv` (not UTF-8, or no readable line) or `server_only_to_client`", body = ErrorBody),
         (status = 423, description = "`vault_sealed`", body = ErrorBody),
     )
 )]
@@ -297,15 +432,12 @@ pub(crate) async fn preview(
     State(state): State<AppState>,
     RequireSecrets(auth): RequireSecrets,
     Path(p): Path<String>,
-    ApiJson(mut body): ApiJson<VaultImportPreviewRequest>,
+    req: Request,
 ) -> Result<Json<VaultImportPreview>, ApiError> {
-    let text = Zeroizing::new(std::mem::take(&mut body.text));
-    let raw_map = std::mem::take(&mut body.prefix_map);
-    let source = source_of(body.source);
-    drop(body);
     let now = now_unix(&*state.clock);
     not_viewer(&auth)?;
     require_ready(&state).await?;
+    let (text, raw_map, source) = read_preview(req, &state).await?;
     let parsed = parse_text(&text)?;
     let map = prefix_map(raw_map)?;
     let keys = loaded_keys(&state)?;
@@ -317,11 +449,10 @@ pub(crate) async fn preview(
         .map_err(db_err("vault import: db"))?;
     let project = live_project(&mut c, &p).await?;
     let known = Known::load(&mut c, &project).await?;
-    let plan = known.plan(&parsed, &map, &keys);
+    let mut plan = known.plan(&parsed, &map, &keys);
     drop(parsed);
-    if plan.items.is_empty() {
-        return Err(errors::not_dotenv());
-    }
+    let needs_owner = owner_creates(auth.user.role, &known, &mut plan);
+    nothing_left(&plan, &needs_owner)?;
     may_import(auth.user.role, &policy_of(&project)?, &plan)?;
     exposure_guard(&mut c, &known, &plan).await?;
     drop(c);
@@ -364,6 +495,14 @@ pub(crate) async fn preview(
         expires_in_s: u32::try_from(import::PENDING_TTL_S).unwrap_or(600),
         items,
         refused_lines: plan.refused_lines,
+        refused_keys: needs_owner
+            .into_iter()
+            .map(|(key, line)| VaultImportRefusedKey {
+                key,
+                line,
+                reason: OWNER_CREATES.to_owned(),
+            })
+            .collect(),
         duplicates: plan.duplicates,
         unknown_envs: plan.unknown_envs,
     }))
@@ -418,10 +557,9 @@ pub(crate) async fn apply(
     }
     let role = fresh_role(&mut tx, &auth.user).await?;
     let known = Known::load(&mut tx, &project).await?;
-    let plan = known.plan(&parsed, &pending.map, &keys);
-    if plan.items.is_empty() {
-        return Err(errors::not_dotenv());
-    }
+    let mut plan = known.plan(&parsed, &pending.map, &keys);
+    let needs_owner = owner_creates(role, &known, &mut plan);
+    nothing_left(&plan, &needs_owner)?;
     if let Some(env) = plan
         .items
         .iter()
@@ -477,6 +615,9 @@ pub(crate) async fn apply(
             None => match created.get(&item.key) {
                 Some(k) => k.clone(),
                 None => {
+                    if role != Role::Owner {
+                        return Err(ApiError::forbidden(OWNER_CREATES));
+                    }
                     let row = KeyRow {
                         id: model::new_id(),
                         project_id: project.id.clone(),

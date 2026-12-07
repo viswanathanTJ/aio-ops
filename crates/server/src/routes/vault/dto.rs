@@ -501,11 +501,38 @@ pub struct VaultImportPreview {
     /// Lines that were not read (a NUL, not `KEY=VALUE`, a bad key name or
     /// a value over 64 KiB). They are skipped on apply.
     pub refused_lines: Vec<u32>,
+    /// Keys only an owner may create (the caller is not one): skipped on
+    /// apply, their lines also in `refused_lines`.
+    pub refused_keys: Vec<VaultImportRefusedKey>,
     /// Keys given more than once for one layer: the last one wins.
     pub duplicates: Vec<String>,
     /// Environments the prefix map names that the project does not have.
     /// Apply refuses while an item lands in one.
     pub unknown_envs: Vec<String>,
+}
+
+/// A line the caller may not import as it stands. Never its value.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct VaultImportRefusedKey {
+    pub key: String,
+    pub line: u32,
+    /// Why, e.g. "An owner must create this key first.".
+    pub reason: String,
+}
+
+/// The `multipart/form-data` form of an upload (documentation only: the
+/// handler reads the stream itself).
+#[derive(ToSchema)]
+#[allow(
+    dead_code,
+    reason = "an OpenAPI schema; the form is read field by field"
+)]
+pub struct VaultImportUpload {
+    /// The raw file, at most 256 KiB, UTF-8.
+    #[schema(value_type = String, format = Binary)]
+    pub file: Vec<u8>,
+    /// Optional JSON object, prefix → environment slug.
+    pub prefix_map: Option<String>,
 }
 
 /// Applies a preview.

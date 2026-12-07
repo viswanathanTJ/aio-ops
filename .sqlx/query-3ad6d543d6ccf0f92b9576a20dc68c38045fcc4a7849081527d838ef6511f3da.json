@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT DISTINCT kt.key_id AS \"key_id!\" FROM vault_key_targets kt JOIN vault_targets t ON t.id = kt.target_id WHERE t.kind IN ('android', 'web') AND kt.key_id IN (SELECT value FROM json_each(?))",
+  "describe": {
+    "columns": [
+      {
+        "name": "key_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_key_targets",
+            "name": "key_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3ad6d543d6ccf0f92b9576a20dc68c38045fcc4a7849081527d838ef6511f3da"
+}

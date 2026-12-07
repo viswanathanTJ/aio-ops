@@ -9,7 +9,7 @@
 //! constant time.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use aio_ops_audit::{Actor, Audit, AuditEntry, AuditResult};
@@ -211,6 +211,7 @@ pub fn plan(
         duplicates: parsed.duplicates.clone(),
         ..ImportPlan::default()
     };
+    let mut named: HashSet<String> = out.duplicates.iter().cloned().collect();
     let mut at: HashMap<(String, Option<String>), usize> = HashMap::new();
     let mut slots: Vec<Option<PlanItem>> = Vec::new();
     for (i, e) in parsed.entries.iter().enumerate() {
@@ -228,7 +229,7 @@ pub fn plan(
         let slot = (key.to_owned(), env.map(str::to_owned));
         if let Some(old) = at.insert(slot, slots.len()) {
             slots[old] = None;
-            if !out.duplicates.iter().any(|d| d == key) {
+            if named.insert(key.to_owned()) {
                 out.duplicates.push(key.to_owned());
             }
         }
@@ -304,7 +305,16 @@ impl Pending {
         m.insert(user_id.to_owned(), p);
     }
 
-    /// Takes `user_id`'s preview `id` out (an apply consumes it).
+    /// Drops (and wipes) every expired preview; how many went.
+    pub fn sweep(&self, now: i64) -> usize {
+        let mut m = self.map();
+        let before = m.len();
+        m.retain(|_, v| now - v.created_at < PENDING_TTL_S);
+        before - m.len()
+    }
+
+    /// Takes `user_id`'s preview `id` out (an apply consumes it), and drops
+    /// every expired preview on the way.
     ///
     /// # Errors
     /// [`TakeError::NotFound`] when the user has no preview with that id (a
@@ -312,10 +322,14 @@ impl Pending {
     /// [`PENDING_TTL_S`] (it is dropped).
     pub fn take(&self, user_id: &str, id: &str, now: i64) -> Result<PendingImport, TakeError> {
         let mut m = self.map();
-        if !m.get(user_id).is_some_and(|p| p.id == id) {
-            return Err(TakeError::NotFound);
-        }
-        let p = m.remove(user_id).ok_or(TakeError::NotFound)?;
+        let mine = if m.get(user_id).is_some_and(|p| p.id == id) {
+            m.remove(user_id)
+        } else {
+            None
+        };
+        m.retain(|_, v| now - v.created_at < PENDING_TTL_S);
+        drop(m);
+        let p = mine.ok_or(TakeError::NotFound)?;
         if now - p.created_at >= PENDING_TTL_S {
             return Err(TakeError::Expired);
         }
@@ -560,10 +574,20 @@ mod tests {
             Some(TakeError::Expired)
         );
         assert!(p.is_empty());
-        // Expired previews are dropped on the next put.
+        // Expired previews are dropped on the next put, take or sweep.
         p.put("u1", pending("d", 300), 300);
         p.put("u2", pending("e", 300 + PENDING_TTL_S), 300 + PENDING_TTL_S);
         assert_eq!(p.len(), 1);
+        p.put("u1", pending("f", 1000), 1000);
+        assert_eq!(
+            p.take("u3", "x", 1000 + PENDING_TTL_S).err(),
+            Some(TakeError::NotFound)
+        );
+        assert!(p.is_empty(), "take swept the others");
+        p.put("u1", pending("g", 2000), 2000);
+        assert_eq!(p.sweep(2000 + PENDING_TTL_S - 1), 0);
+        assert_eq!(p.sweep(2000 + PENDING_TTL_S), 1);
+        assert!(p.is_empty());
     }
 
     #[test]

@@ -7,11 +7,13 @@
 //! other backslash stays as written), `#` comments, blank lines and CRLF line
 //! ends. An unquoted value ends at ` #` (an inline comment) and is trimmed.
 //! A quoted value may span lines (a PEM key): the lines inside it are part
-//! of the value, never read as lines of their own.
+//! of the value, never read as lines of their own. An unquoted PEM block
+//! (`-----BEGIN ` through `-----END `) is refused whole, and so is a value
+//! that is only `=` padding. A leading UTF-8 BOM is ignored.
 //!
 //! A line holding a NUL, or one this codec cannot read, is refused by line
 //! number only (a quote that never closes refuses every line from its
-//! opening line to the end): a value is never repeated in an error, and [`Entry`]'s
+//! opening line to the end; a NUL inside a quote refuses all its lines): a value is never repeated in an error, and [`Entry`]'s
 //! `Debug` hides it. A key given twice keeps its last value and is named in
 //! [`Parsed::duplicates`].
 
@@ -53,6 +55,7 @@ pub struct Parsed {
 /// Parses `.env` text. Never panics, whatever the input.
 #[must_use]
 pub fn parse(input: &str) -> Parsed {
+    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
     let lines: Vec<&str> = input
         .split('\n')
         .map(|l| l.strip_suffix('\r').unwrap_or(l))
@@ -63,47 +66,16 @@ pub fn parse(input: &str) -> Parsed {
     let mut out = Parsed::default();
     let mut i = 0;
     while i < lines.len() {
-        let raw = lines[i];
         let first = i;
-        i += 1;
-        if raw.contains('\0') {
-            out.refused.push(line_no(first));
+        let (read, next) = read_entry(&lines, first);
+        i = next;
+        let Some(read) = read else {
+            out.refused.extend((first..next).map(line_no));
             continue;
-        }
-        let text = raw.trim_start();
-        if text.is_empty() || text.starts_with('#') {
+        };
+        let Some((key, value)) = read else {
+            // A blank or comment line.
             continue;
-        }
-        let (key, value) = match parse_line(input, text) {
-            Line::Entry(key, value) => (key, value),
-            Line::Bad => {
-                out.refused.push(line_no(first));
-                continue;
-            }
-            Line::Open(key, mut value, mut quote) => {
-                // The quote spans lines: no line inside it is read on its
-                // own (that would turn part of a value into a key).
-                let mut closed = None;
-                while i < lines.len() {
-                    let seg = lines[i];
-                    i += 1;
-                    if seg.contains('\0') {
-                        break;
-                    }
-                    quote.line_break(&mut value);
-                    if let Some(end) = quote.scan(seg, &mut value) {
-                        closed = Some(&seg[end..]);
-                        break;
-                    }
-                }
-                match closed {
-                    Some(tail) if tail_ok(tail) => (key, value),
-                    _ => {
-                        out.refused.extend((first..i).map(line_no));
-                        continue;
-                    }
-                }
-            }
         };
         if let Some(old) = index.insert(key.to_owned(), slots.len()) {
             // Last wins: the earlier value is dropped (and wiped) here.
@@ -122,6 +94,91 @@ pub fn parse(input: &str) -> Parsed {
     out
 }
 
+/// What [`read_entry`] read: `None` refuses the lines it consumed;
+/// `Some(None)` is a blank or comment line.
+type Read<'a> = Option<Option<(&'a str, Zeroizing<String>)>>;
+
+/// Reads the entry starting at `lines[first]` and returns it with the index
+/// of the line after it. A quoted value may span lines, and so may a PEM
+/// block written without quotes (refused whole): no line inside a value is
+/// ever read as a line of its own, which would turn part of a value into a
+/// key. A NUL anywhere refuses everything the entry spans.
+fn read_entry<'a>(lines: &[&'a str], first: usize) -> (Read<'a>, usize) {
+    let raw = lines[first];
+    let nul = raw.contains('\0');
+    let text = raw.trim_start();
+    if !nul && (text.is_empty() || text.starts_with('#')) {
+        return (Some(None), first + 1);
+    }
+    let Some((key, raw_value)) = head(text) else {
+        return (None, first + 1);
+    };
+    let trimmed = raw_value.trim_start();
+    let mark = match trimmed.chars().next() {
+        Some(c @ ('"' | '\'')) => c,
+        _ => {
+            if trimmed.starts_with(PEM_BEGIN) && !trimmed.contains(PEM_END) {
+                // An unquoted PEM block: refuse it through its END line.
+                let mut j = first + 1;
+                while j < lines.len() {
+                    j += 1;
+                    if lines[j - 1].trim_start().starts_with(PEM_END) {
+                        break;
+                    }
+                }
+                return (None, j);
+            }
+            let value = unquoted(raw_value);
+            // A lone `=` run is base64 padding from a broken multi-line value.
+            if nul || (!value.is_empty() && value.chars().all(|c| c == '=')) {
+                return (None, first + 1);
+            }
+            return (Some(Some((key, value))), first + 1);
+        }
+    };
+    let body = &trimmed[1..];
+    // Pass 1: where the quote closes and how long the value is, so the
+    // buffer is allocated once at its exact size (never grown, never wiping
+    // spare capacity).
+    let mut len = 0usize;
+    let mut q = Quote::new(mark);
+    let mut last = first;
+    let mut nul = nul;
+    let mut end = q.scan(body, &mut len);
+    while end.is_none() && last + 1 < lines.len() {
+        last += 1;
+        nul |= lines[last].contains('\0');
+        q.line_break(&mut len);
+        end = q.scan(lines[last], &mut len);
+    }
+    let next = last + 1;
+    let Some(end) = end else {
+        // Never closes: refuse to the end.
+        return (None, next);
+    };
+    let tail = if last == first {
+        &body[end..]
+    } else {
+        &lines[last][end..]
+    };
+    if nul || !tail_ok(tail) {
+        return (None, next);
+    }
+    // Pass 2: the value itself.
+    let mut value = Zeroizing::new(String::with_capacity(len));
+    let mut q = Quote::new(mark);
+    let _ = q.scan(body, &mut *value);
+    for seg in &lines[first + 1..next] {
+        q.line_break(&mut *value);
+        let _ = q.scan(seg, &mut *value);
+    }
+    (Some(Some((key, value))), next)
+}
+
+/// An unquoted PEM block's first and last lines.
+const PEM_BEGIN: &str = "-----BEGIN ";
+const PEM_END: &str = "-----END ";
+
 /// The 1-based line number of the line at `index`, saturated.
 fn line_no(index: usize) -> u32 {
     u32::try_from(index.saturating_add(1)).unwrap_or(u32::MAX)
@@ -136,51 +193,16 @@ fn valid_key(k: &str) -> bool {
     })
 }
 
-/// What one line holds.
-enum Line<'a> {
-    Entry(&'a str, Zeroizing<String>),
-    /// A quoted value that does not close on its line.
-    Open(&'a str, Zeroizing<String>, Quote),
-    Bad,
-}
-
-/// One non-blank, non-comment line of `input` (leading whitespace gone).
-fn parse_line<'a>(input: &str, text: &'a str) -> Line<'a> {
+/// The key and the raw value of `[export] KEY=VALUE` (leading whitespace
+/// gone), or `None`.
+fn head(text: &str) -> Option<(&str, &str)> {
     let rest = match text.strip_prefix("export") {
         Some(r) if r.starts_with([' ', '\t']) => r.trim_start(),
         _ => text,
     };
-    let Some((key, raw)) = rest.split_once('=') else {
-        return Line::Bad;
-    };
+    let (key, raw) = rest.split_once('=')?;
     let key = key.trim_end();
-    if !valid_key(key) {
-        return Line::Bad;
-    }
-    let trimmed = raw.trim_start();
-    let quote = match trimmed.chars().next() {
-        Some('"') => Some(Quote::double()),
-        Some('\'') => Some(Quote::single()),
-        _ => None,
-    };
-    let Some(mut quote) = quote else {
-        return Line::Entry(key, unquoted(raw));
-    };
-    let body = &trimmed[1..];
-    // Reserve the rest of the input up front: a value never outgrows it, so
-    // the buffer never reallocates (and never leaves an unwiped copy).
-    let rest_len = input.len().saturating_sub(offset(input, body));
-    let mut value = Zeroizing::new(String::with_capacity(rest_len));
-    match quote.scan(body, &mut value) {
-        Some(end) if tail_ok(&body[end..]) => Line::Entry(key, value),
-        Some(_) => Line::Bad,
-        None => Line::Open(key, value, quote),
-    }
-}
-
-/// Where `part` (a slice of `input`) starts in `input`.
-fn offset(input: &str, part: &str) -> usize {
-    (part.as_ptr() as usize).saturating_sub(input.as_ptr() as usize)
+    valid_key(key).then_some((key, raw))
 }
 
 /// What may follow a closing quote: whitespace, then nothing or a comment.
@@ -204,6 +226,23 @@ fn unquoted(raw: &str) -> Zeroizing<String> {
     Zeroizing::new(raw[..cut].trim().to_owned())
 }
 
+/// Where a quoted value's characters go: counted (pass 1) or kept (pass 2).
+trait Sink {
+    fn put(&mut self, c: char);
+}
+
+impl Sink for usize {
+    fn put(&mut self, c: char) {
+        *self += c.len_utf8();
+    }
+}
+
+impl Sink for String {
+    fn put(&mut self, c: char) {
+        self.push(c);
+    }
+}
+
 /// A quoted value being read, possibly over several lines.
 struct Quote {
     /// `"` (escapes apply) or `'` (literal).
@@ -213,42 +252,35 @@ struct Quote {
 }
 
 impl Quote {
-    fn double() -> Self {
+    fn new(mark: char) -> Self {
         Self {
-            mark: '"',
+            mark,
             escape: false,
         }
     }
 
-    fn single() -> Self {
-        Self {
-            mark: '\'',
-            escape: false,
-        }
-    }
-
-    /// Appends the value characters of `seg` to `out`; the byte index just
+    /// Puts the value characters of `seg` into `out`; the byte index just
     /// past the closing quote when it closes in `seg`.
-    fn scan(&mut self, seg: &str, out: &mut String) -> Option<usize> {
+    fn scan(&mut self, seg: &str, out: &mut impl Sink) -> Option<usize> {
         for (i, c) in seg.char_indices() {
             if self.mark == '\'' {
                 if c == '\'' {
                     return Some(i + 1);
                 }
-                out.push(c);
+                out.put(c);
                 continue;
             }
             if self.escape {
                 self.escape = false;
                 match c {
-                    'n' => out.push('\n'),
-                    'r' => out.push('\r'),
-                    't' => out.push('\t'),
-                    '"' => out.push('"'),
-                    '\\' => out.push('\\'),
+                    'n' => out.put('\n'),
+                    'r' => out.put('\r'),
+                    't' => out.put('\t'),
+                    '"' => out.put('"'),
+                    '\\' => out.put('\\'),
                     other => {
-                        out.push('\\');
-                        out.push(other);
+                        out.put('\\');
+                        out.put(other);
                     }
                 }
                 continue;
@@ -256,20 +288,20 @@ impl Quote {
             match c {
                 '\\' => self.escape = true,
                 '"' => return Some(i + 1),
-                c => out.push(c),
+                c => out.put(c),
             }
         }
         None
     }
 
     /// The line break between two lines of a quoted value.
-    fn line_break(&mut self, out: &mut String) {
+    fn line_break(&mut self, out: &mut impl Sink) {
         if self.escape {
             // A backslash before the break stays as written.
             self.escape = false;
-            out.push('\\');
+            out.put('\\');
         }
-        out.push('\n');
+        out.put('\n');
     }
 }
 
@@ -403,8 +435,16 @@ mod tests {
             assert_eq!(p.refused, vec![2, 3, 4, 5], "{q}");
             assert_eq!(triples(&p), vec![t("GOOD", &a, 1)], "{q}");
         }
-        // A NUL inside an open quote refuses the block up to that line.
-        let p = parse(&format!("OPEN=\"{a}\nNUL\0\nAFTER={a}"));
+        // A NUL inside a quote refuses the whole quoted block, still read
+        // to its closing quote (or the end) so no inner line becomes a key.
+        let p = parse(&format!("OPEN=\"{a}\nNUL\0\nINSIDE={a}\"\nAFTER={a}"));
+        assert_eq!(p.refused, vec![1, 2, 3]);
+        assert_eq!(triples(&p), vec![t("AFTER", &a, 4)]);
+        let p = parse(&format!("OPEN=\"{a}\nNUL\0\nINSIDE={a}"));
+        assert_eq!(p.refused, vec![1, 2, 3]);
+        assert!(p.entries.is_empty());
+        // A NUL on the opening line too.
+        let p = parse(&format!("OPEN=\"\0{a}\nINSIDE={a}\"\nAFTER={a}"));
         assert_eq!(p.refused, vec![1, 2]);
         assert_eq!(triples(&p), vec![t("AFTER", &a, 3)]);
         // Junk after a quote closing on a later line refuses the block.
@@ -453,6 +493,50 @@ mod tests {
         let mut want = pairs;
         want.sort();
         assert_eq!(got, want);
+    }
+
+    /// An unquoted PEM block is refused through its END line (or the end),
+    /// and a value of only `=` padding is refused.
+    #[test]
+    fn dotenv_unquoted_pem_and_padding() {
+        let a = val("a");
+        let begin = ["-----BEGIN ", "TEST", " BLOCK-----"].concat();
+        let end = ["-----END ", "TEST", " BLOCK-----"].concat();
+        let text = format!("PEM={begin}\nabcd{a}\nk{a}==\n{end}\nAFTER={a}\nabcd==\nX====");
+        let p = parse(&text);
+        assert_eq!(p.refused, vec![1, 2, 3, 4, 6, 7]);
+        assert_eq!(triples(&p), vec![t("AFTER", &a, 5)]);
+        let p = parse(&format!("PEM={begin}\nINSIDE={a}"));
+        assert_eq!(p.refused, vec![1, 2]);
+        assert!(p.entries.is_empty());
+        // Both markers on one line: only that line.
+        let p = parse(&format!("PEM={begin} x {end}\nAFTER={a}"));
+        assert_eq!(p.refused, Vec::<u32>::new());
+        assert_eq!(p.entries.len(), 2);
+    }
+
+    #[test]
+    fn dotenv_bom_is_ignored() {
+        let a = val("a");
+        let p = parse(&format!("{}FIRST={a}\nSECOND={a}", '\u{feff}'));
+        assert!(p.refused.is_empty());
+        assert_eq!(triples(&p), vec![t("FIRST", &a, 1), t("SECOND", &a, 2)]);
+    }
+
+    /// Values are allocated at their exact size: 256 KiB of `K<n>=""` lines
+    /// hold O(input) capacity in total, not O(input²).
+    #[test]
+    fn dotenv_value_capacity_is_linear() {
+        let mut text = String::new();
+        let mut n = 0;
+        while text.len() < 256 * 1024 {
+            text.push_str(&format!("K{n}=\"\"\nV{n}=\"{n}\"\n"));
+            n += 1;
+        }
+        let p = parse(&text);
+        assert_eq!(p.entries.len(), 2 * n);
+        let total: usize = p.entries.iter().map(|e| e.value.capacity()).sum();
+        assert!(total <= text.len(), "{total} > {}", text.len());
     }
 
     #[test]

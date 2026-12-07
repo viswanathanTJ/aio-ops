@@ -113,3 +113,25 @@ pub async fn current_fps(
     .await?;
     Ok(rows.into_iter().map(|r| (r.name, r.env, r.fp)).collect())
 }
+
+/// Which of `key_ids` are assigned to an Android or web target, in one
+/// query (the ids go in as a JSON array).
+pub async fn client_assigned(
+    db: &mut SqliteConnection,
+    key_ids: &[String],
+) -> Result<std::collections::HashSet<String>, sqlx::Error> {
+    if key_ids.is_empty() {
+        return Ok(std::collections::HashSet::new());
+    }
+    let ids = serde_json::to_string(key_ids).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+    let rows = sqlx::query_scalar!(
+        "SELECT DISTINCT kt.key_id AS \"key_id!\" FROM vault_key_targets kt \
+         JOIN vault_targets t ON t.id = kt.target_id \
+         WHERE t.kind IN ('android', 'web') \
+           AND kt.key_id IN (SELECT value FROM json_each(?))",
+        ids
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().collect())
+}

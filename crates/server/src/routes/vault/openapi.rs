@@ -56,6 +56,8 @@ use utoipa::OpenApi;
         super::dto::RevealedValue,
         super::dto::VaultImportSource,
         super::dto::VaultImportPreviewRequest,
+        super::dto::VaultImportUpload,
+        super::dto::VaultImportRefusedKey,
         super::dto::VaultImportOp,
         super::dto::VaultImportItem,
         super::dto::VaultImportPreview,
