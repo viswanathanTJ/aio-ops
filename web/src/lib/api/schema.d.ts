@@ -309,6 +309,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stored events, newest first, in pages. Any signed-in role. */
+        get: operations["list_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -1092,6 +1109,28 @@ export interface components {
             error: string;
             /** @description Human-readable explanation. */
             message: string;
+        };
+        EventItem: {
+            data: Record<string, never>;
+            /** Format: int64 */
+            id: number;
+            kind: string;
+            /** @description `info`, `warning` or `critical`. */
+            severity: string;
+            subject: string;
+            /**
+             * Format: int64
+             * @description Unix seconds.
+             */
+            ts: number;
+        };
+        EventsPage: {
+            items: components["schemas"]["EventItem"][];
+            /**
+             * Format: int64
+             * @description Pass as `cursor` for the next page; null on the last page.
+             */
+            next_cursor?: number | null;
         };
         /** @enum {string} */
         ExportFormat: "json" | "csv";
@@ -2210,6 +2249,51 @@ export interface operations {
             };
             /** @description The link is wrong, used or expired */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_events: {
+        parameters: {
+            query?: {
+                /** @description Only events of this kind (`a.b` form). */
+                kind?: string;
+                /** @description The `next_cursor` of the previous page (last seen id, exclusive). */
+                cursor?: number;
+                /** @description Rows per page: 1 to 200, default 50. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of events */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventsPage"];
+                };
+            };
+            /** @description A bad kind or limit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

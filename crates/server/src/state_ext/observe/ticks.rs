@@ -67,11 +67,19 @@ pub async fn disk_tick(state: &AppState) {
             return;
         }
         Err(e) => {
-            tracing::debug!(error = %e, "Observe.DiskUsage failed");
+            let failing = &state.observe.metrics.disk_failing;
+            if state.agent.status() != AgentStatus::Up {
+                tracing::debug!(error = %e, "Observe.DiskUsage failed; agent unreachable");
+            } else if !failing.swap(true, Ordering::Relaxed) {
+                tracing::warn!(error = %e, "Observe.DiskUsage failed on a reachable agent");
+            } else {
+                tracing::debug!(error = %e, "Observe.DiskUsage still failing");
+            }
             return;
         }
     };
     let m = &state.observe.metrics;
+    m.disk_failing.store(false, Ordering::Relaxed);
     m.record(now(state), disk_samples(&mounts)).await;
     m.set_disks(mounts);
 }
@@ -179,9 +187,18 @@ pub async fn retention_tick(state: &AppState) {
     }
 }
 
-/// Prunes old `events` rows. The events table arrives with the event store
-/// (Task 7); until then there is nothing to prune.
-pub async fn events_retention_tick(_state: &AppState) {}
+/// Deletes `events` rows older than [`RETENTION_DAYS`](super::events::RETENTION_DAYS).
+pub async fn events_retention_tick(state: &AppState) {
+    let cutoff = now(state) - super::events::RETENTION_DAYS * 86_400;
+    match aio_ops_db::sqlx::query("DELETE FROM events WHERE ts < ?")
+        .bind(cutoff)
+        .execute(&state.db)
+        .await
+    {
+        Ok(r) => tracing::info!(deleted = r.rows_affected(), "events retention applied"),
+        Err(e) => tracing::warn!(error = %e, "events retention failed"),
+    }
+}
 
 /// Pings the agent on the fast lane, then raises `agent.down` once the
 /// agent has been unreachable for [`AGENT_DOWN_AFTER_S`] by `state.clock`.

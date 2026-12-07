@@ -361,6 +361,7 @@ dependencies = [
  "aio-ops-metrics",
  "aio-ops-observe-api",
  "aio-ops-proto",
+ "aio-ops-redact",
  "aio-ops-secrets",
  "aio-ops-test-support",
  "aio-ops-web-embed",

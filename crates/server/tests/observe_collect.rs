@@ -44,6 +44,27 @@ async fn startup_creates_metrics_db_and_loads_retention() {
 }
 
 #[tokio::test]
+async fn startup_soft_fails_when_metrics_db_cannot_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = env_unstarted(dir.path()).await;
+    std::fs::create_dir(dir.path().join("metrics.db")).unwrap();
+
+    aio_ops_server::tasks::startup(&e.state)
+        .await
+        .expect("the panel still boots");
+
+    let m = &e.state.observe.metrics;
+    assert!(m.store().is_err(), "left in the not-started state");
+    // Ticks no-op instead of panicking.
+    ticks::host_tick(&e.state).await;
+    ticks::disk_tick(&e.state).await;
+    ticks::flush_tick(&e.state).await;
+    ticks::rollup_tick(&e.state).await;
+    ticks::retention_tick(&e.state).await;
+    assert_eq!(m.latest("host.mem.used_pct").await, None);
+}
+
+#[tokio::test]
 async fn startup_retention_defaults_when_missing_and_clamps() {
     let dir = tempfile::tempdir().unwrap();
     let e = env(dir.path()).await;
@@ -119,7 +140,7 @@ async fn agent_down_raises_one_event_after_60s() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = env(dir.path()).await;
     ticks::agent_watch_tick(&e.state).await;
-    assert!(e.events.of_kind("agent.down").is_empty(), "agent is up");
+    assert!(e.events_of("agent.down").await.is_empty(), "agent is up");
 
     e.stop_agent();
     for _ in 0..6 {
@@ -127,10 +148,10 @@ async fn agent_down_raises_one_event_after_60s() {
         ticks::agent_watch_tick(&e.state).await;
     }
     // Down first seen at +10; +60 is only 50 s later.
-    assert!(e.events.of_kind("agent.down").is_empty(), "not yet 60 s");
+    assert!(e.events_of("agent.down").await.is_empty(), "not yet 60 s");
     e.clock.advance(10);
     ticks::agent_watch_tick(&e.state).await;
-    let down = e.events.of_kind("agent.down");
+    let down = e.events_of("agent.down").await;
     assert_eq!(down.len(), 1, "{down:?}");
     assert_eq!(down[0].1, "agent");
     assert_eq!(down[0].2, "critical");
@@ -139,7 +160,11 @@ async fn agent_down_raises_one_event_after_60s() {
         e.clock.advance(10);
         ticks::agent_watch_tick(&e.state).await;
     }
-    assert_eq!(e.events.of_kind("agent.down").len(), 1, "still one at +120");
+    assert_eq!(
+        e.events_of("agent.down").await.len(),
+        1,
+        "still one at +120"
+    );
 
     // Back up for one check re-arms the watch.
     e.start_agent();
@@ -150,7 +175,7 @@ async fn agent_down_raises_one_event_after_60s() {
         e.clock.advance(10);
         ticks::agent_watch_tick(&e.state).await;
     }
-    assert_eq!(e.events.of_kind("agent.down").len(), 2, "re-armed");
+    assert_eq!(e.events_of("agent.down").await.len(), 2, "re-armed");
 }
 
 #[tokio::test]
@@ -167,14 +192,14 @@ async fn guard_switches_interval_and_emits_once() {
     }
     assert!(m.guard_active());
     assert_eq!(m.host_interval_s(), GUARDED_INTERVAL_S);
-    let ev = e.events.of_kind("self.resource_guard");
+    let ev = e.events_of("self.resource_guard").await;
     assert_eq!(ev.len(), 1, "{ev:?}");
     assert_eq!(ev[0].2, "warning");
 
     for dt in (330..=1200).step_by(30) {
         m.observe_guard(&e.state, t0 + dt, high).await;
     }
-    assert_eq!(e.events.of_kind("self.resource_guard").len(), 1, "once");
+    assert_eq!(e.events_of("self.resource_guard").await.len(), 1, "once");
 
     // Released after 30 min low, then a fresh activation emits again.
     let low = 50 * MIB;
@@ -188,7 +213,7 @@ async fn guard_switches_interval_and_emits_once() {
     for dt in (0..=300).step_by(30) {
         m.observe_guard(&e.state, t2 + dt, high).await;
     }
-    assert_eq!(e.events.of_kind("self.resource_guard").len(), 2);
+    assert_eq!(e.events_of("self.resource_guard").await.len(), 2);
 }
 
 #[tokio::test]
@@ -242,7 +267,7 @@ async fn series_limit_emits_one_event() {
         .collect();
     m.record(now, samples).await;
     ticks::flush_tick(&e.state).await;
-    let ev = e.events.of_kind("metrics.series_limit");
+    let ev = e.events_of("metrics.series_limit").await;
     assert_eq!(ev.len(), 1, "{ev:?}");
     assert_eq!((ev[0].1.as_str(), ev[0].2.as_str()), ("metrics", "warning"));
 
@@ -254,7 +279,7 @@ async fn series_limit_emits_one_event() {
     )
     .await;
     ticks::flush_tick(&e.state).await;
-    assert_eq!(e.events.of_kind("metrics.series_limit").len(), 1);
+    assert_eq!(e.events_of("metrics.series_limit").await.len(), 1);
 }
 
 fn sample(key: &str, v: f32) -> Sample {

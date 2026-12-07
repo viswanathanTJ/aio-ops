@@ -8,7 +8,6 @@ use std::time::Duration;
 use aio_ops_metrics::MetricsStore;
 use aio_ops_metrics::retention::Retention;
 use aio_ops_metrics::schedule::{next_flush, next_retention, next_rollup};
-use anyhow::Context;
 
 use crate::AppState;
 use crate::state_ext::observe::ticks::{self, now};
@@ -24,9 +23,15 @@ const RETENTION_KEY: &str = "metrics.retention";
 /// retention pass here, so cold start stays cheap.
 pub async fn startup(state: &AppState) -> anyhow::Result<()> {
     let path = state.config.data_dir.join("metrics.db");
-    let store = MetricsStore::open(&path)
-        .await
-        .with_context(|| format!("cannot open {}", path.display()))?;
+    // A broken metrics.db must not keep the panel from booting: the handle
+    // stays "not started", so `store()` errors and the ticks do nothing.
+    let store = match MetricsStore::open(&path).await {
+        Ok(store) => store,
+        Err(e) => {
+            tracing::error!(path = %path.display(), error = %e, "cannot open or migrate metrics.db; metrics are disabled");
+            return Ok(());
+        }
+    };
     let retention = load_retention(state).await;
     state.observe.metrics.init(store, retention).await;
     Ok(())

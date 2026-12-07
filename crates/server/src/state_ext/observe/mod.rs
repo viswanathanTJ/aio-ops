@@ -2,6 +2,7 @@
 //! The observe lane's state extension (contracts §d.3): the metrics handle
 //! and the collector ticks that `tasks::observe` schedules.
 
+pub mod events;
 pub mod metrics;
 pub mod ticks;
 
@@ -18,10 +19,15 @@ pub struct Installed {
     metrics: Arc<MetricsHandle>,
 }
 
-/// Builds the lane's implementations and registers them in the hub. Sets no
-/// slot yet: the events sink arrives with the event store. Opening
-/// `metrics.db` is async, so it happens in `tasks::observe::startup`.
-pub fn install(_hub: &Arc<Hub>, _core: &CoreDeps) -> anyhow::Result<Installed> {
+/// Builds the lane's implementations and registers them in the hub: the
+/// events sink. Opening `metrics.db` is async, so it happens in
+/// `tasks::observe::startup`.
+pub fn install(hub: &Arc<Hub>, core: &CoreDeps) -> anyhow::Result<Installed> {
+    hub.set_events(Arc::new(events::DbEventSink::new(
+        core.db.clone(),
+        core.clock.clone(),
+    )))
+    .map_err(|_| anyhow::anyhow!("events slot already set"))?;
     Ok(Installed {
         metrics: Arc::new(MetricsHandle::new()),
     })

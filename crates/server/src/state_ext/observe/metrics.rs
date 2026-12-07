@@ -30,6 +30,9 @@ pub struct MetricsHandle {
     /// The last successful `DiskUsage` answer.
     disks: RwLock<Vec<DiskMount>>,
     guard_active: AtomicBool,
+    /// The last `DiskUsage` failed on a reachable agent (warn only on the
+    /// success to failure transition).
+    pub(super) disk_failing: AtomicBool,
     pub(super) root: ProcRoot,
     pub(super) collector: Mutex<HostCollector>,
     guard: Mutex<ResourceGuard>,
@@ -56,6 +59,7 @@ impl MetricsHandle {
             facts: RwLock::new(None),
             disks: RwLock::new(Vec::new()),
             guard_active: AtomicBool::new(false),
+            disk_failing: AtomicBool::new(false),
             collector: Mutex::new(HostCollector::new(root.clone())),
             root,
             guard: Mutex::new(ResourceGuard::new()),

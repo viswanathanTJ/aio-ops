@@ -4,5 +4,8 @@
 use utoipa::OpenApi;
 
 #[derive(OpenApi)]
-#[openapi()]
+#[openapi(
+    paths(super::events::list_events),
+    components(schemas(super::events::EventItem, super::events::EventsPage))
+)]
 pub(crate) struct ObserveApi;
