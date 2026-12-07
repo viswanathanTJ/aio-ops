@@ -221,25 +221,46 @@ pub async fn next_version(
     ver(max.unwrap_or(0) + 1)
 }
 
-/// The top version of every layer of every live `secret`-kind key, skipping
-/// layers whose top version is a tombstone. Newest `created_at` first.
-pub async fn current_secrets(db: &mut SqliteConnection) -> Result<Vec<ValueRow>, sqlx::Error> {
+/// A current secret-kind value for the redaction feed, and whether its key
+/// has been deleted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecretRow {
+    pub value: ValueRow,
+    /// The key was soft-deleted. Its value stays in the feed (deleting a key
+    /// revokes nothing) but ranks below live keys' values.
+    pub key_deleted: bool,
+}
+
+/// The top version of every layer of every `secret`-kind key, deleted keys
+/// included, skipping layers whose top version is a tombstone. Live keys
+/// first, then deleted ones; each newest `created_at` first.
+pub async fn current_secrets(db: &mut SqliteConnection) -> Result<Vec<SecretRow>, sqlx::Error> {
     let rows = sqlx::query!(
         "SELECT v.id AS \"id!\", v.key_id, v.env_id, v.version, v.ciphertext, v.wrapped_dek, \
                 v.mk_id, v.fp, v.is_empty AS \"is_empty!: bool\", \
                 v.is_placeholder AS \"is_placeholder!: bool\", \
                 v.tombstone AS \"tombstone!: bool\", v.source, v.restored_from_version, \
-                v.created_at, v.created_by \
+                v.created_at, v.created_by, \
+                (k.deleted_at IS NOT NULL) AS \"key_deleted!: bool\" \
          FROM vault_values v JOIN vault_keys k ON k.id = v.key_id \
-         WHERE k.kind = 'secret' AND k.deleted_at IS NULL AND v.tombstone = 0 \
+         WHERE k.kind = 'secret' AND v.tombstone = 0 \
            AND v.version = ( \
                SELECT MAX(w.version) FROM vault_values w \
                WHERE w.key_id = v.key_id AND w.env_id IS v.env_id) \
-         ORDER BY v.created_at DESC, v.id DESC"
+         ORDER BY k.deleted_at IS NOT NULL, v.created_at DESC, v.id DESC"
     )
     .fetch_all(db)
     .await?;
-    rows.into_iter().map(|r| value_row!(r)).collect()
+    rows.into_iter()
+        .map(|r| {
+            let key_deleted = r.key_deleted;
+            let value: Result<ValueRow, sqlx::Error> = value_row!(r);
+            Ok(SecretRow {
+                value: value?,
+                key_deleted,
+            })
+        })
+        .collect()
 }
 
 /// The top version of one layer of a key, for the key list. The ciphertext
@@ -267,12 +288,14 @@ pub struct LayerRow {
 
 /// The current (highest) version of every layer of every live key of the
 /// project, in one query: the shared layer and the layers of live (not
-/// removed) environments, only `env_id`'s when it is given. With
-/// `with_plain`, `plain` keys' rows carry their ciphertext.
+/// removed) environments, only `env_id`'s when it is given, only `key_id`'s
+/// layers when it is given. With `with_plain`, `plain` keys' rows carry
+/// their ciphertext.
 pub async fn current_layers(
     db: &mut SqliteConnection,
     project_id: &str,
     env_id: Option<&str>,
+    key_id: Option<&str>,
     with_plain: bool,
 ) -> Result<Vec<LayerRow>, sqlx::Error> {
     let rows = sqlx::query!(
@@ -291,6 +314,7 @@ pub async fn current_layers(
          LEFT JOIN users u ON substr(v.created_by, 1, 5) = 'user:' \
                           AND u.id = substr(v.created_by, 6) \
          WHERE k.project_id = ?2 AND k.deleted_at IS NULL \
+           AND (?4 IS NULL OR v.key_id = ?4) \
            AND (v.env_id IS NULL \
                 OR (e.removed_at IS NULL AND (?3 IS NULL OR v.env_id = ?3))) \
            AND v.version = ( \
@@ -300,7 +324,8 @@ pub async fn current_layers(
          ORDER BY v.key_id, e.position, e.slug",
         with_plain,
         project_id,
-        env_id
+        env_id,
+        key_id
     )
     .fetch_all(db)
     .await?;

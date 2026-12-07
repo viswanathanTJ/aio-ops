@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT v.id AS \"id!\", v.key_id, v.env_id, e.slug AS \"env_slug?\", v.version, v.mk_id, v.is_empty AS \"is_empty!: bool\", v.is_placeholder AS \"is_placeholder!: bool\", v.tombstone AS \"tombstone!: bool\", v.created_at, v.created_by, u.username AS \"created_by_name?\", CASE WHEN ?1 AND k.kind = 'plain' THEN v.ciphertext END AS \"ciphertext?: Vec<u8>\", CASE WHEN ?1 AND k.kind = 'plain' THEN v.wrapped_dek END AS \"wrapped_dek?: Vec<u8>\" FROM vault_values v JOIN vault_keys k ON k.id = v.key_id LEFT JOIN vault_environments e ON e.id = v.env_id LEFT JOIN users u ON substr(v.created_by, 1, 5) = 'user:' AND u.id = substr(v.created_by, 6) WHERE k.project_id = ?2 AND k.deleted_at IS NULL AND (v.env_id IS NULL OR (e.removed_at IS NULL AND (?3 IS NULL OR v.env_id = ?3))) AND v.version = ( SELECT MAX(w.version) FROM vault_values w WHERE w.key_id = v.key_id AND COALESCE(w.env_id, '') = COALESCE(v.env_id, '')) ORDER BY v.key_id, e.position, e.slug",
+  "query": "SELECT v.id AS \"id!\", v.key_id, v.env_id, e.slug AS \"env_slug?\", v.version, v.mk_id, v.is_empty AS \"is_empty!: bool\", v.is_placeholder AS \"is_placeholder!: bool\", v.tombstone AS \"tombstone!: bool\", v.created_at, v.created_by, u.username AS \"created_by_name?\", CASE WHEN ?1 AND k.kind = 'plain' THEN v.ciphertext END AS \"ciphertext?: Vec<u8>\", CASE WHEN ?1 AND k.kind = 'plain' THEN v.wrapped_dek END AS \"wrapped_dek?: Vec<u8>\" FROM vault_values v JOIN vault_keys k ON k.id = v.key_id LEFT JOIN vault_environments e ON e.id = v.env_id LEFT JOIN users u ON substr(v.created_by, 1, 5) = 'user:' AND u.id = substr(v.created_by, 6) WHERE k.project_id = ?2 AND k.deleted_at IS NULL AND (?4 IS NULL OR v.key_id = ?4) AND (v.env_id IS NULL OR (e.removed_at IS NULL AND (?3 IS NULL OR v.env_id = ?3))) AND v.version = ( SELECT MAX(w.version) FROM vault_values w WHERE w.key_id = v.key_id AND COALESCE(w.env_id, '') = COALESCE(v.env_id, '')) ORDER BY v.key_id, e.position, e.slug",
   "describe": {
     "columns": [
       {
@@ -149,7 +149,7 @@
       }
     ],
     "parameters": {
-      "Right": 3
+      "Right": 4
     },
     "nullable": [
       true,
@@ -168,5 +168,5 @@
       null
     ]
   },
-  "hash": "ec673e2727a175194fd6c9309e3e01c37cf0aca02cbc0cab6ce11672dcc30c10"
+  "hash": "1e99ce73875344cf123ba4f9393f2a1fd260a43591bd026ec92e14ee11aa2556"
 }

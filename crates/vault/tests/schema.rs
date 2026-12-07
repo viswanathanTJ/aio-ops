@@ -628,7 +628,7 @@ async fn current_layers_tops_live_envs_and_plain_only_ciphertext() {
             .unwrap();
     }
 
-    let all = values::current_layers(&mut c, &p.id, None, true)
+    let all = values::current_layers(&mut c, &p.id, None, None, true)
         .await
         .unwrap();
     let got: Vec<(String, Option<String>, u32, bool)> = all
@@ -657,7 +657,7 @@ async fn current_layers_tops_live_envs_and_plain_only_ciphertext() {
     assert_eq!(first_plain.env_id, None);
 
     // Without plain: no ciphertext at all.
-    let bare = values::current_layers(&mut c, &p.id, None, false)
+    let bare = values::current_layers(&mut c, &p.id, None, None, false)
         .await
         .unwrap();
     assert_eq!(bare.len(), 4);
@@ -667,19 +667,37 @@ async fn current_layers_tops_live_envs_and_plain_only_ciphertext() {
     );
 
     // One environment: shared plus that one.
-    let only = values::current_layers(&mut c, &p.id, Some(&prod.id), false)
+    let only = values::current_layers(&mut c, &p.id, Some(&prod.id), None, false)
         .await
         .unwrap();
     let envs: Vec<Option<String>> = only.iter().map(|r| r.env_slug.clone()).collect();
     assert_eq!(only.len(), 3, "{envs:?}");
     assert!(!envs.contains(&Some("development".to_owned())));
 
+    // One key: only its layers.
+    let one = values::current_layers(&mut c, &p.id, None, Some(&plain.id), true)
+        .await
+        .unwrap();
+    assert_eq!(one.len(), 2);
+    assert!(
+        one.iter()
+            .all(|r| r.key_id == plain.id && r.ciphertext.is_some())
+    );
+    let both = values::current_layers(&mut c, &p.id, Some(&prod.id), Some(&secret.id), false)
+        .await
+        .unwrap();
+    assert_eq!(both.len(), 1);
+    assert_eq!(
+        (both[0].key_id.as_str(), both[0].env_id.as_deref()),
+        (secret.id.as_str(), None)
+    );
+
     // A removed environment's layers leave the list; a deleted key's too.
     projects::environments::soft_remove(&mut c, &prod.id, 300)
         .await
         .unwrap();
     keys::soft_delete(&mut c, &secret.id, 300).await.unwrap();
-    let left = values::current_layers(&mut c, &p.id, None, true)
+    let left = values::current_layers(&mut c, &p.id, None, None, true)
         .await
         .unwrap();
     assert_eq!(left.len(), 1);

@@ -1,7 +1,9 @@
 //! The redaction feed (spec §5.5): the decrypted values of every current
 //! `secret`-kind value and every latest system secret, for the known-value
-//! matcher. Plain settings are never fed. Values stay in `Zeroizing` buffers
-//! and are never logged.
+//! matcher. Deleted keys' values stay in it (deleting a key from the Vault
+//! revokes nothing, and masking too much is harmless) but rank below live
+//! ones when the caps bite. Plain settings are never fed. Values stay in
+//! `Zeroizing` buffers and are never logged.
 
 use aio_ops_db::sqlx::SqliteConnection;
 use aio_ops_redact::{MIN_VALUE_LEN, Zeroizing};
@@ -51,9 +53,17 @@ impl Collector {
     }
 }
 
-/// Sorts `(created_at, item)` pairs newest first; ties keep their order.
-fn newest_first<T>(items: &mut [(i64, T)]) {
-    items.sort_by_key(|c| std::cmp::Reverse(c.0));
+/// Feed order: live before deleted, then newest `created_at` first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Tier {
+    Live,
+    Deleted,
+}
+
+/// Sorts `((tier, created_at), item)` pairs: live first, each newest first;
+/// ties keep their order.
+fn feed_order<T>(items: &mut [((Tier, i64), T)]) {
+    items.sort_by_key(|c| (c.0.0, std::cmp::Reverse(c.0.1)));
 }
 
 enum Candidate {
@@ -76,20 +86,25 @@ pub(crate) async fn collect(
     keys: &Keys,
     stub: &LocalSealedStore,
 ) -> Result<Vec<Zeroizing<String>>, SecretError> {
-    let mut candidates: Vec<(i64, Candidate)> = Vec::new();
-    for row in values::current_secrets(db).await.map_err(db_err)? {
-        candidates.push((row.created_at, Candidate::Value(row)));
+    let mut candidates: Vec<((Tier, i64), Candidate)> = Vec::new();
+    for s in values::current_secrets(db).await.map_err(db_err)? {
+        let tier = if s.key_deleted {
+            Tier::Deleted
+        } else {
+            Tier::Live
+        };
+        candidates.push(((tier, s.value.created_at), Candidate::Value(s.value)));
     }
     for row in system::latest_all(db).await.map_err(db_err)? {
-        candidates.push((row.created_at, Candidate::System(row)));
+        candidates.push(((Tier::Live, row.created_at), Candidate::System(row)));
     }
     // Groups the rewrap had to leave in the stub are still credentials.
     for group in LocalSealedStore::stub_groups(db).await? {
         if let Some(r) = StubGroup::to_ref(&group) {
-            candidates.push((i64::MIN, Candidate::Stub(r)));
+            candidates.push(((Tier::Live, i64::MIN), Candidate::Stub(r)));
         }
     }
-    newest_first(&mut candidates);
+    feed_order(&mut candidates);
 
     let (kek, skek) = (keys.kek(), keys.skek());
     let mut out = Collector::default();
@@ -193,10 +208,31 @@ mod tests {
     }
 
     #[test]
-    fn newest_first_orders_by_created_at_stably() {
-        let mut items = vec![(5, 'a'), (i64::MIN, 's'), (9, 'b'), (5, 'c'), (7, 'd')];
-        newest_first(&mut items);
+    fn feed_order_is_newest_first_stably() {
+        let live = |t| (Tier::Live, t);
+        let mut items = vec![
+            (live(5), 'a'),
+            (live(i64::MIN), 's'),
+            (live(9), 'b'),
+            (live(5), 'c'),
+            (live(7), 'd'),
+        ];
+        feed_order(&mut items);
         let order: String = items.iter().map(|i| i.1).collect();
         assert_eq!(order, "bdacs");
+    }
+
+    #[test]
+    fn deleted_keys_rank_below_every_live_value() {
+        let mut items = vec![
+            ((Tier::Deleted, 100), 'x'),
+            ((Tier::Live, 5), 'a'),
+            ((Tier::Live, i64::MIN), 's'),
+            ((Tier::Deleted, 50), 'y'),
+            ((Tier::Live, 9), 'b'),
+        ];
+        feed_order(&mut items);
+        let order: String = items.iter().map(|i| i.1).collect();
+        assert_eq!(order, "basxy");
     }
 }

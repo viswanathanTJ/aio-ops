@@ -713,7 +713,7 @@ async fn damaged_keyring_is_sealed_not_reinitialised() {
 }
 
 #[tokio::test]
-async fn current_secrets_skips_tombstones_plain_and_deleted_keys() {
+async fn current_secrets_skips_tombstones_and_plain_keeps_deleted_last() {
     let env = Env::new().await;
     let store = env.store();
     store.start(Some(Key32::random())).await.unwrap();
@@ -741,13 +741,55 @@ async fn current_secrets_skips_tombstones_plain_and_deleted_keys() {
         .await
         .unwrap();
 
+    let deleted_gone =
+        add_value(&env, &store, &project_id, "DROPPED_2", "secret", &value(20)).await;
+    add_version(&env, &store, &deleted_gone, 2, "", true).await;
+    sqlx::query("UPDATE vault_keys SET deleted_at = 6 WHERE id = ?")
+        .bind(&deleted_gone)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+
     let mut c = env.pool.acquire().await.unwrap();
     let rows = repo::values::current_secrets(&mut c).await.unwrap();
-    let mut got: Vec<(String, u32)> = rows.iter().map(|r| (r.key_id.clone(), r.version)).collect();
-    got.sort();
-    let mut want = vec![(live, 2), (revived, 3)];
-    want.sort();
-    assert_eq!(got, want);
+    // Live keys first (newest first), then the deleted key; a deleted key
+    // whose top version is a tombstone feeds nothing.
+    let got: Vec<(String, u32, bool)> = rows
+        .iter()
+        .map(|r| (r.value.key_id.clone(), r.value.version, r.key_deleted))
+        .collect();
+    assert_eq!(
+        got,
+        vec![(revived, 3, false), (live, 2, false), (deleted, 1, true)]
+    );
+}
+
+#[tokio::test]
+async fn deleted_key_stays_masked_but_ranks_below_live_values() {
+    let env = Env::new().await;
+    let store = env.store();
+    store.start(Some(Key32::random())).await.unwrap();
+    let project_id = add_project(&env).await;
+    let dropped = value(24);
+    let dropped_id = add_value(&env, &store, &project_id, "DROPPED", "secret", &value(24)).await;
+    add_version(&env, &store, &dropped_id, 2, &dropped, false).await;
+    sqlx::query("UPDATE vault_keys SET deleted_at = 5 WHERE id = ?")
+        .bind(&dropped_id)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    store.refresh_feed().await;
+    // Deleting a key revokes nothing: its value is still masked.
+    let line = format!("x={dropped}");
+    assert!(!env.known.redact_known(&line).contains(&dropped));
+
+    // An older live value that leaves less of the byte budget than the
+    // deleted value needs: the newer deleted value is the one left out.
+    let big = value(aio_ops_vault::feed::MAX_BYTES - 10);
+    add_value(&env, &store, &project_id, "BIG_KEY", "secret", &big).await;
+    store.refresh_feed().await;
+    assert_eq!(env.known.redact_known(&line), line);
+    assert!(!env.known.redact_known(&format!("y={big}")).contains(&big));
 }
 
 #[tokio::test]

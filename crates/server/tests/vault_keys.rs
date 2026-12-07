@@ -386,11 +386,26 @@ async fn revealable_on_needs_sudo_off_does_not() {
     );
     let rows = audits(&e, "vault.key_updated").await;
     assert_eq!(
-        rows.last().unwrap().1["changed"],
-        json!(["kind", "revealable"])
+        rows.last().unwrap().1,
+        json!({
+            "project": "shop",
+            "key": "DB_PASSWORD",
+            "changed": ["kind", "revealable"],
+            "kind": { "from": "secret", "to": "plain" },
+        })
     );
+    // And back: the direction is recorded either way.
+    let (status, _, body) = patch(&e, &sudo, "DB_PASSWORD", json!({ "kind": "secret" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rows = audits(&e, "vault.key_updated").await;
+    assert_eq!(
+        rows.last().unwrap().1["kind"],
+        json!({ "from": "plain", "to": "secret" })
+    );
+    // A change without a kind change carries no `kind` entry.
+    assert!(rows[0].1.get("kind").is_none());
     // A plain key cannot be made revealable.
-    let r = patch(&e, &sudo, "DB_PASSWORD", json!({ "revealable": true })).await;
+    let r = patch(&e, &sudo, "PAYMENT_KEY", json!({ "revealable": true })).await;
     assert_error(&r, StatusCode::BAD_REQUEST, "validation");
 }
 
@@ -721,9 +736,27 @@ async fn plain_value_that_does_not_open_fails_closed() {
         .execute(&e.st.db)
         .await
         .unwrap();
-    let r = list(&e, &who, None).await;
-    assert_error(&r, StatusCode::INTERNAL_SERVER_ERROR, "internal");
-    assert!(!r.2.to_string().contains(&url), "{}", r.2);
+    assert_eq!(
+        create(&e, &who, new_key("FLAG", "plain", "public")).await.0,
+        StatusCode::CREATED
+    );
+    put_value(&e, "FLAG", None, 1, Some("on")).await;
+    // The key that does not open lists as `null` with `value_error`; the
+    // rest of the list still answers, with no plaintext anywhere.
+    let (status, _, l) = list(&e, &who, None).await;
+    assert_eq!(status, StatusCode::OK, "{l}");
+    let site = entry(&l, "SITE_URL");
+    assert_eq!(site["value"], Value::Null);
+    assert_eq!(site["value_error"], true);
+    assert_eq!(site["layers"][0]["version"], 7);
+    let flag = entry(&l, "FLAG");
+    assert_eq!(flag["value"], "on");
+    assert!(flag.get("value_error").is_none(), "{flag}");
+    assert!(!l.to_string().contains(&url), "{l}");
+    let (status, _, l) = list(&e, &who, Some("prod")).await;
+    assert_eq!(status, StatusCode::OK, "{l}");
+    assert_eq!(entry(&l, "SITE_URL")["value_error"], true);
+    assert!(!l.to_string().contains(&url), "{l}");
     // Its metadata can still be changed (a write decrypts nothing).
     let r = patch(&e, &who, "SITE_URL", json!({ "note": "Being fixed." })).await;
     assert_eq!(r.0, StatusCode::OK, "{}", r.2);
@@ -733,4 +766,102 @@ async fn plain_value_that_does_not_open_fails_closed() {
     let (status, _, l) = list(&e, &vic, None).await;
     assert_eq!(status, StatusCode::OK, "{l}");
     assert_eq!(entry(&l, "SITE_URL")["layers"][0]["version"], 7);
+    assert!(entry(&l, "SITE_URL").get("value_error").is_none());
+}
+
+#[tokio::test]
+async fn note_with_control_characters_refused() {
+    let (e, _owner, who) = shop_env().await;
+    let marker = format!("hidden-{}", model::new_id());
+    for bad in [
+        format!("line one\n{marker}"),
+        format!("tab\t{marker}"),
+        format!("bell\u{7}{marker}"),
+        format!("{marker}\u{1b}[2J"),
+    ] {
+        let mut k = new_key("PAYMENT_KEY", "secret", "server_only");
+        k["note"] = json!(bad);
+        let r = create(&e, &who, k).await;
+        assert_error(&r, StatusCode::BAD_REQUEST, "validation");
+        assert!(!r.2.to_string().contains(&marker), "{}", r.2);
+    }
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM vault_keys")
+        .fetch_one(&e.st.db)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+
+    let mut ok = new_key("PAYMENT_KEY", "secret", "server_only");
+    ok["note"] = json!("Card processor key.");
+    assert_eq!(create(&e, &who, ok).await.0, StatusCode::CREATED);
+    let r = patch(
+        &e,
+        &who,
+        "PAYMENT_KEY",
+        json!({ "note": format!("two\r\n{marker}") }),
+    )
+    .await;
+    assert_error(&r, StatusCode::BAD_REQUEST, "validation");
+    assert!(!r.2.to_string().contains(&marker), "{}", r.2);
+    assert_eq!(
+        key_row(&e, "PAYMENT_KEY").await.3.as_deref(),
+        Some("Card processor key.")
+    );
+    assert!(audits(&e, "vault.key_updated").await.is_empty());
+}
+
+#[tokio::test]
+async fn kind_flip_changes_who_sees_the_value_on_the_next_list() {
+    let (e, _owner, who) = shop_env().await;
+    assert_eq!(
+        create(&e, &who, new_key("PAYMENT_KEY", "secret", "server_only"))
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        create(&e, &who, new_key("SITE_URL", "plain", "public"))
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    let secret = format!("sk-{}", model::new_id());
+    let url = site_url();
+    put_value(&e, "PAYMENT_KEY", None, 1, Some(&secret)).await;
+    put_value(&e, "SITE_URL", None, 1, Some(&url)).await;
+    let op = add_with_role(&e, "olga", Role::Operator, true, false, false, false).await;
+    let olga = login(&e, &op).await;
+    let viewer = add_with_role(&e, "vic", Role::Viewer, true, false, false, false).await;
+    let vic = login(&e, &viewer).await;
+
+    // Before: the secret is hidden from everyone, the plain value shown to
+    // Owner and Operator.
+    for w in [&who, &olga] {
+        let (_, _, l) = list(&e, w, None).await;
+        assert_eq!(entry(&l, "PAYMENT_KEY")["value"], Value::Null);
+        assert_eq!(entry(&l, "SITE_URL")["value"], url.as_str());
+        assert!(!l.to_string().contains(&secret));
+    }
+
+    // secret → plain and plain → secret.
+    let (status, _, body) = patch(&e, &who, "PAYMENT_KEY", json!({ "kind": "plain" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["value"], Value::Null);
+    let (status, _, body) = patch(&e, &who, "SITE_URL", json!({ "kind": "secret" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // After: the former secret is shown to Owner and Operator, the former
+    // plain value is hidden; a Viewer sees neither.
+    for w in [&who, &olga] {
+        let (status, _, l) = list(&e, w, None).await;
+        assert_eq!(status, StatusCode::OK, "{l}");
+        assert_eq!(entry(&l, "PAYMENT_KEY")["value"], secret.as_str());
+        assert_eq!(entry(&l, "SITE_URL")["value"], Value::Null);
+        assert!(!l.to_string().contains(&url), "{l}");
+    }
+    let (status, _, l) = list(&e, &vic, None).await;
+    assert_eq!(status, StatusCode::OK, "{l}");
+    assert_eq!(entry(&l, "PAYMENT_KEY")["value"], Value::Null);
+    assert_eq!(entry(&l, "SITE_URL")["value"], Value::Null);
+    assert!(!l.to_string().contains(&secret) && !l.to_string().contains(&url));
 }

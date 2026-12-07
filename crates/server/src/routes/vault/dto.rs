@@ -278,6 +278,10 @@ pub struct VaultKeyView {
     /// gets (its override, else the shared value; a tombstone hides it);
     /// without, the shared value. `null` while the Vault is sealed.
     pub value: Option<String>,
+    /// `true` when this key's plain value is stored but did not open (it is
+    /// then `null`); absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_error: Option<bool>,
 }
 
 impl Drop for VaultKeyView {

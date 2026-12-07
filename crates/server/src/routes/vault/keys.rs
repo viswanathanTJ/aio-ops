@@ -4,7 +4,9 @@
 //!
 //! - **List** (every role): one query for the keys and one for the current
 //!   version of each layer. Only `plain` keys' values are decrypted, and only
-//!   for Owners and Operators; a sealed Vault lists them as `null`.
+//!   for Owners and Operators; a sealed Vault lists them as `null`. A plain
+//!   value that does not open is `null` with `value_error: true` (logged by
+//!   key and row id); the rest of the list still answers.
 //! - **Writes** are the shared layer's rule (spec §7.4): an owner with a
 //!   secrets step-up and a ready Vault. A kind change, or turning
 //!   `revealable` on, also needs sudo; turning it off does not. Whether a
@@ -60,6 +62,11 @@ fn clean_note(raw: Option<&str>) -> Result<Option<String>, ApiError> {
     let Some(note) = raw.map(str::trim).filter(|n| !n.is_empty()) else {
         return Ok(None);
     };
+    if note.chars().any(char::is_control) {
+        return Err(ApiError::validation(
+            "Keep the note to one line, with no control characters.",
+        ));
+    }
     if note.chars().count() > model::NOTE_MAX {
         return Err(ApiError::validation(format!(
             "Keep the note to {} characters.",
@@ -121,14 +128,17 @@ fn layer_view(r: &LayerRow) -> Result<VaultKeyLayer, ApiError> {
     })
 }
 
+/// A plain value that does not open: no plaintext, only the row it came from.
+struct OpenFailed;
+
 /// The value a `plain` key shows: with `env`, what that environment gets
 /// (spec §7.1 layering); without, the shared layer's. A value that does not
-/// open fails the request closed (500, no plaintext).
+/// open is logged by key and row id and fails closed for that key only.
 fn plain_value(
     kek: &Key32,
     layers: &[LayerRow],
     env: Option<&EnvRow>,
-) -> Result<Option<String>, ApiError> {
+) -> Result<Option<String>, OpenFailed> {
     let shared = layers.iter().find(|r| r.env_id.is_none());
     let row = match env {
         Some(e) => {
@@ -142,19 +152,27 @@ fn plain_value(
     let Some(row) = row else {
         return Ok(None);
     };
-    let text = aio_ops_vault::values::decrypt_plain(kek, row)
-        .map_err(|e| internal(e, "vault key: plain value did not open"))?;
+    let text = aio_ops_vault::values::decrypt_plain(kek, row).map_err(|_| {
+        tracing::warn!(
+            key_id = %row.key_id,
+            value_id = %row.id,
+            "vault key: plain value did not open; listed without it"
+        );
+        OpenFailed
+    })?;
     Ok(text.map(|t| String::clone(&t)))
 }
 
 /// The views of `rows` (keys of `project`), with their current layers (only
-/// `env`'s and the shared one when `env` is given). With `show_plain`, and
-/// while the Vault's keys are loaded, `plain` keys carry their value.
+/// `env`'s and the shared one when `env` is given; only `only_key`'s when
+/// that is given). With `show_plain`, and while the Vault's keys are loaded,
+/// `plain` keys carry their value.
 async fn views(
     state: &AppState,
     db: &mut SqliteConnection,
     project: &ProjectRow,
     env: Option<&EnvRow>,
+    only_key: Option<&str>,
     show_plain: bool,
     rows: Vec<KeyRow>,
 ) -> Result<Vec<VaultKeyView>, ApiError> {
@@ -164,9 +182,15 @@ async fn views(
     } else {
         None
     };
-    let all = values::current_layers(db, &project.id, env.map(|e| e.id.as_str()), kek.is_some())
-        .await
-        .map_err(db_err("vault keys: layers"))?;
+    let all = values::current_layers(
+        db,
+        &project.id,
+        env.map(|e| e.id.as_str()),
+        only_key,
+        kek.is_some(),
+    )
+    .await
+    .map_err(db_err("vault keys: layers"))?;
     let mut by_key: HashMap<String, Vec<LayerRow>> = HashMap::new();
     for r in all {
         by_key.entry(r.key_id.clone()).or_default().push(r);
@@ -175,9 +199,12 @@ async fn views(
     for row in rows {
         let kind = kind_of(&row)?;
         let layers = by_key.remove(&row.id).unwrap_or_default();
-        let value = match (&kek, kind) {
-            (Some(kek), KeyKind::Plain) => plain_value(kek, &layers, env)?,
-            _ => None,
+        let (value, value_error) = match (&kek, kind) {
+            (Some(kek), KeyKind::Plain) => match plain_value(kek, &layers, env) {
+                Ok(v) => (v, None),
+                Err(OpenFailed) => (None, Some(true)),
+            },
+            _ => (None, None),
         };
         out.push(VaultKeyView {
             kind: kind.into(),
@@ -190,6 +217,7 @@ async fn views(
                 .map_err(|e| internal(e, "vault key: rotate_after_days"))?,
             layers: layers.iter().map(layer_view).collect::<Result<_, _>>()?,
             value,
+            value_error,
             name: row.name.clone(),
             note: row.note.clone(),
         });
@@ -206,7 +234,8 @@ async fn one_view(
     project: &ProjectRow,
     row: KeyRow,
 ) -> Result<VaultKeyView, ApiError> {
-    views(state, db, project, None, false, vec![row])
+    let id = row.id.clone();
+    views(state, db, project, None, Some(&id), false, vec![row])
         .await?
         .pop()
         .ok_or_else(|| internal("no view", "vault key: view"))
@@ -223,7 +252,7 @@ async fn one_view(
         (status = 400, description = "`validation`: a bad query", body = ErrorBody),
         (status = 401, description = "Not signed in", body = ErrorBody),
         (status = 404, description = "No such project or environment", body = ErrorBody),
-        (status = 500, description = "A stored plain value did not open", body = ErrorBody),
+        (status = 500, description = "`internal`: the database failed", body = ErrorBody),
     )
 )]
 pub(crate) async fn list(
@@ -251,7 +280,16 @@ pub(crate) async fn list(
     // Spec §7.3: Viewers never see values, plain ones included.
     let show_plain = matches!(auth.user.role, Role::Owner | Role::Operator);
     Ok(Json(
-        views(&state, &mut c, &project, env.as_ref(), show_plain, rows).await?,
+        views(
+            &state,
+            &mut c,
+            &project,
+            env.as_ref(),
+            None,
+            show_plain,
+            rows,
+        )
+        .await?,
     ))
 }
 
@@ -460,6 +498,13 @@ pub(crate) async fn update(
         // Nothing to write: the transaction rolls back when dropped.
         return Ok(Json(one_view(&state, &mut tx, &project, row).await?));
     }
+    let mut summary =
+        serde_json::json!({ "project": project.slug, "key": row.name, "changed": changed });
+    if kind != old_kind {
+        // Enum names only: which way the key went (secret → plain makes a
+        // stored value readable on the next list).
+        summary["kind"] = serde_json::json!({ "from": old_kind.as_str(), "to": kind.as_str() });
+    }
     keys::update(&mut tx, &row).await.map_err(|e| {
         if keys::is_exposure_refusal(&e) {
             errors::server_only_to_client(&row.name)
@@ -474,7 +519,7 @@ pub(crate) async fn update(
         &meta,
         "vault.key_updated",
         &row.id,
-        serde_json::json!({ "project": project.slug, "key": row.name, "changed": changed }),
+        summary,
     )
     .await?;
     let out = one_view(&state, &mut tx, &project, row).await?;
@@ -516,7 +561,6 @@ pub(crate) async fn delete(
     let mut tx = immediate(&state).await?;
     let project = live_project(&mut tx, &p).await?;
     let row = live_key(&mut tx, &project, &k).await?;
-    let was_secret = kind_of(&row)? == KeyKind::Secret;
     keys::soft_delete(&mut tx, &row.id, now)
         .await
         .map_err(db_err("vault key: delete"))?;
@@ -531,9 +575,7 @@ pub(crate) async fn delete(
     )
     .await?;
     commit(tx).await?;
-    if was_secret {
-        // A deleted key's values leave the redaction matcher (spec §5.5).
-        state.vault.store.refresh_feed().await;
-    }
+    // The redaction feed is unchanged: a deleted key's secret values stay
+    // masked (deleting a key revokes nothing).
     Ok(StatusCode::NO_CONTENT)
 }

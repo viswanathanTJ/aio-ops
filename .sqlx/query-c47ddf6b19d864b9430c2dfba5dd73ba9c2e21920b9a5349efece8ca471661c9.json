@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT v.id AS \"id!\", v.key_id, v.env_id, v.version, v.ciphertext, v.wrapped_dek, v.mk_id, v.fp, v.is_empty AS \"is_empty!: bool\", v.is_placeholder AS \"is_placeholder!: bool\", v.tombstone AS \"tombstone!: bool\", v.source, v.restored_from_version, v.created_at, v.created_by FROM vault_values v JOIN vault_keys k ON k.id = v.key_id WHERE k.kind = 'secret' AND k.deleted_at IS NULL AND v.tombstone = 0 AND v.version = ( SELECT MAX(w.version) FROM vault_values w WHERE w.key_id = v.key_id AND w.env_id IS v.env_id) ORDER BY v.created_at DESC, v.id DESC",
+  "query": "SELECT v.id AS \"id!\", v.key_id, v.env_id, v.version, v.ciphertext, v.wrapped_dek, v.mk_id, v.fp, v.is_empty AS \"is_empty!: bool\", v.is_placeholder AS \"is_placeholder!: bool\", v.tombstone AS \"tombstone!: bool\", v.source, v.restored_from_version, v.created_at, v.created_by, (k.deleted_at IS NOT NULL) AS \"key_deleted!: bool\" FROM vault_values v JOIN vault_keys k ON k.id = v.key_id WHERE k.kind = 'secret' AND v.tombstone = 0 AND v.version = ( SELECT MAX(w.version) FROM vault_values w WHERE w.key_id = v.key_id AND w.env_id IS v.env_id) ORDER BY k.deleted_at IS NOT NULL, v.created_at DESC, v.id DESC",
   "describe": {
     "columns": [
       {
@@ -167,6 +167,12 @@
             "name": "created_by"
           }
         }
+      },
+      {
+        "name": "key_deleted!: bool",
+        "ordinal": 15,
+        "type_info": "Integer",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -187,8 +193,9 @@
       false,
       true,
       false,
+      false,
       false
     ]
   },
-  "hash": "ca2bfd79aefb2ede2837c151878f96241ddf66c643acbddf02f8c8dad34e9f4f"
+  "hash": "c47ddf6b19d864b9430c2dfba5dd73ba9c2e21920b9a5349efece8ca471661c9"
 }
