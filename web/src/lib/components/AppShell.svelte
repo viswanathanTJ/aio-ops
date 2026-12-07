@@ -5,6 +5,7 @@
   import { t } from '#lib/i18n/en.ts';
   import type { Snippet } from 'svelte';
   import { onMount } from 'svelte';
+  import { autoStackTables } from '#lib/brand/actions.ts';
   import Banner from './Banner.svelte';
   import NavRail from './NavRail.svelte';
   import TopBar from './TopBar.svelte';
@@ -27,7 +28,7 @@
   <NavRail />
   <div class="main">
     <TopBar {title} {agentStatus} />
-    <main class="content">
+    <main class="content" use:autoStackTables>
       {#if isOwner && banners.allowlistEmpty}
         <Banner
           kind="warning"
@@ -65,6 +66,11 @@
     display: flex;
     flex-direction: column;
     gap: 16px;
+    max-width: 100%;
+  }
+  .content > :global(*) {
+    min-width: 0;
+    max-width: 100%;
   }
   @media (max-width: 760px) {
     .app {

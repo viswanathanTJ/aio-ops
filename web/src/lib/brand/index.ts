@@ -16,3 +16,4 @@ export { default as CodeGrid } from "./CodeGrid.svelte";
 export { default as CopyLine } from "./CopyLine.svelte";
 export { default as Toaster } from "./Toaster.svelte";
 export { toast, toasts, hideToast } from "./toast.svelte.ts";
+export { stackTable, autoStackTables, copyId } from "./actions.ts";

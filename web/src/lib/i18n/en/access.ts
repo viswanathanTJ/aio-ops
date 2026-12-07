@@ -2,4 +2,5 @@
 // Keys must start with `access.`.
 export const access = {
   'access.brand.copy': 'Copy',
+  'access.brand.copied': 'Copied',
 } as const;
