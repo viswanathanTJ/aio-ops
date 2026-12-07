@@ -23,7 +23,7 @@
   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
   {#if sparks}
     <div class="b-spark" aria-hidden="true">
-      {#each ids as n (n)}<i></i>{/each}
+      {#each ids as n (n)}<i data-brand-dynamic></i>{/each}
     </div>
   {/if}
 </div>

@@ -19,6 +19,7 @@
     aria-valuemin={0}
     aria-valuemax={p.max}
     aria-valuenow={p.value}
+    data-brand-dynamic
     bind:this={bar}
   >
     <i></i>

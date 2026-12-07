@@ -12,7 +12,7 @@
 </script>
 
 <div class="b-codes" bind:this={grid}>
-  {#each p.codes as c, i (i)}<span>{c}</span>{/each}
+  {#each p.codes as c, i (i)}<span data-brand-dynamic>{c}</span>{/each}
 </div>
 
 <style>
