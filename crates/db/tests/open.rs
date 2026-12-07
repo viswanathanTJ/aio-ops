@@ -47,7 +47,8 @@ async fn audit_update_is_blocked() {
 }
 
 /// The number of migration files, counted at run time so a lane's new
-/// migration never needs an edit here.
+/// migration never needs an edit here. A reversible migration's `.down.sql`
+/// is never applied, so it is not counted.
 fn migration_files() -> i64 {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
     let n = std::fs::read_dir(dir)
@@ -58,6 +59,12 @@ fn migration_files() -> i64 {
                 .path()
                 .extension()
                 .is_some_and(|x| x == "sql")
+                && !e
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".down.sql")
         })
         .count();
     i64::try_from(n).unwrap()

@@ -1,4 +1,6 @@
-//! Shared harness for the server integration tests.
+//! Shared harness for the server integration tests. It is also compiled into
+//! the server lib's unit tests (`signals/signin_tests.rs`), so it must build
+//! under the lib crate's lints too.
 #![allow(dead_code)]
 
 use std::net::SocketAddr;

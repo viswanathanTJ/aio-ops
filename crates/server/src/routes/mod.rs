@@ -230,8 +230,30 @@ mod tests {
     }
 
     async fn send(state: &AppState, peer: IpAddr, method: Method, uri: &str) -> StatusCode {
+        send_full(state, peer, method, uri).await.0
+    }
+
+    /// The status and whether the answer is the gate's own refusal (a 403
+    /// with code `ip_blocked`), so a handler's unrelated 403 never counts.
+    async fn send_full(
+        state: &AppState,
+        peer: IpAddr,
+        method: Method,
+        uri: &str,
+    ) -> (StatusCode, bool) {
         let app = api_router(state.clone()).layer(MockConnectInfo(SocketAddr::new(peer, 40000)));
-        app.oneshot(request(method, uri)).await.unwrap().status()
+        let res = app.oneshot(request(method, uri)).await.unwrap();
+        let status = res.status();
+        let body = axum::body::to_bytes(res.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let gate = status == StatusCode::FORBIDDEN
+            && serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
+                .as_deref()
+                == Some("ip_blocked");
+        (status, gate)
     }
 
     /// Every operation the access lane documents is served by its own router,
@@ -258,7 +280,8 @@ mod tests {
     }
 
     /// The gate guards the routes the access lane registers: every refusal
-    /// observed on the full router (a 403 from an unlisted address) reaches
+    /// observed on the full router (the gate's 403 `ip_blocked` to an unlisted
+    /// address) reaches
     /// `on_access_blocked` exactly once, and an answer that is not a refusal
     /// (a route the lane exempts) signals nothing. `/hooks/` stays exempt
     /// (contracts §l A4 scaffold guard).
@@ -271,8 +294,8 @@ mod tests {
 
         let mut refusals = 0;
         for (method, uri) in access_operations() {
-            let status = send(&state, blocked, method.clone(), &uri).await;
-            if status == StatusCode::FORBIDDEN {
+            let (status, gate) = send_full(&state, blocked, method.clone(), &uri).await;
+            if gate {
                 refusals += 1;
             }
             assert_eq!(

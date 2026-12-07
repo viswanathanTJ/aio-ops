@@ -127,8 +127,9 @@ mod tests {
 
     use super::ApiDoc;
 
-    /// No path appears in more than one of the core and lane documents, so a
-    /// merge can never silently replace another lane's operation.
+    /// No path appears in more than one of the core and lane documents, and a
+    /// schema name shared by two documents has the same definition, so a
+    /// merge can never silently replace another lane's operation or schema.
     #[test]
     fn lane_docs_never_collide() {
         let docs = [
@@ -148,6 +149,26 @@ mod tests {
                     seen.insert(path.clone()),
                     "{path} is declared again by {name}"
                 );
+            }
+        }
+        // A schema name declared by two documents must mean the same thing:
+        // the merge keeps the first and silently drops the other.
+        let mut schemas: std::collections::BTreeMap<String, (&str, String)> =
+            std::collections::BTreeMap::new();
+        for (name, doc) in &docs {
+            let Some(components) = &doc.components else {
+                continue;
+            };
+            for (schema, body) in &components.schemas {
+                let json = serde_json::to_string(body).unwrap();
+                if let Some((first, prev)) = schemas.get(schema) {
+                    assert_eq!(
+                        prev, &json,
+                        "schema {schema} differs between {first} and {name}"
+                    );
+                } else {
+                    schemas.insert(schema.clone(), (name, json));
+                }
             }
         }
         let merged = super::merged();
