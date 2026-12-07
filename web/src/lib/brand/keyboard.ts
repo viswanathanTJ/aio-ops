@@ -5,7 +5,7 @@
  * attribute with it when nothing else lives there, so the DOM returns to its untouched state.
  */
 const THRESHOLD = 120;
-const TEXT_FIELD = 'input, textarea, select, [contenteditable]';
+const TEXT_FIELD = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
 const NON_TEXT_INPUT = 'input[type=checkbox], input[type=radio], input[type=button], input[type=submit], input[type=reset]';
 
 function isTextField(el: Element | null): el is HTMLElement {

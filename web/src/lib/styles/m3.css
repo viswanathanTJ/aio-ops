@@ -430,7 +430,7 @@ dialog.modal .actions {
   :root table:not(.tbl-scroll) td:empty {
     display: none;
   }
-  :root table:not(.tbl-scroll) td:first-child {
+  :root table:not(.tbl-scroll) td:first-child:not(:empty) {
     display: block;
     padding-top: 2px;
     padding-bottom: 8px;
@@ -445,14 +445,14 @@ dialog.modal .actions {
   :root table:not(.tbl-scroll) td[data-label=''] {
     justify-content: flex-end;
   }
-  :root table:not(.tbl-scroll) td[data-label='']:last-child:not(:first-child) {
+  :root table:not(.tbl-scroll) td[data-label='']:last-child:not(:first-child):not([colspan]) {
     position: absolute;
     top: 4px;
     right: 8px;
     padding: 0;
     border: 0;
   }
-  :root table:not(.tbl-scroll) tr:has(> td[data-label='']:last-child:not(:first-child)) > td:first-child {
+  :root table:not(.tbl-scroll) tr:has(> td[data-label='']:last-child:not(:first-child):not([colspan])) > td:first-child {
     padding-right: 48px;
   }
   /* audit-style detail row: one wide cell, reads as plain wrapped text */
@@ -476,6 +476,7 @@ dialog.modal .actions {
     overflow: auto;
     overscroll-behavior: contain;
     border-radius: var(--r-xl) var(--r-xl) 0 0;
+    text-align: start;
   }
   :root dialog:modal[open] {
     transition: transform var(--dur-3) var(--ease-emph);
@@ -501,18 +502,7 @@ dialog.modal .actions {
   }
 }
 
-/* ---- Mobile: safe areas (M0d-1 Task 5; drawer insets belong to Task 4) --------------------------- */
-@media (max-width: 760px) {
-  :root .topbar {
-    padding-top: env(safe-area-inset-top);
-    padding-left: max(16px, env(safe-area-inset-left));
-    padding-right: max(16px, env(safe-area-inset-right));
-  }
-  :root .content {
-    padding-left: max(16px, env(safe-area-inset-left));
-    padding-right: max(16px, env(safe-area-inset-right));
-  }
-}
+/* Safe areas for the top bar and content gutters live in TopBar.svelte / AppShell.svelte (scoped, so they win). */
 
 /* ---- Touch sizing (M0d-1 Task 5) ----------------------------------------------------------------- */
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1100px) {
@@ -523,26 +513,26 @@ dialog.modal .actions {
   :root a.tag,
   :root button.tag,
   :root [role='tab'],
-  :root select,
-  :root .input,
-  :root input:not([type='checkbox']):not([type='radio']) {
+  :root:root:root select,
+  :root:root:root .input,
+  :root:root:root input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='color']) {
     min-height: 44px;
   }
   :root .icon-btn,
   :root .icon-btn.sm {
     min-width: 44px;
   }
-  :root select,
-  :root .input,
-  :root input:not([type='checkbox']):not([type='radio']),
-  :root textarea {
+  :root:root:root select,
+  :root:root:root .input,
+  :root:root:root input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='color']),
+  :root:root:root textarea {
     font-size: 16px;
   }
 }
 @media (max-width: 760px) {
-  :root select,
-  :root .input,
-  :root input:not([type='checkbox']):not([type='radio']) {
+  :root:root:root select,
+  :root:root:root .input,
+  :root:root:root input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='color']) {
     min-height: 48px;
   }
 }

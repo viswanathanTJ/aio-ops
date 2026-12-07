@@ -75,6 +75,8 @@
       grid-template-columns: 1fr;
     }
     .content {
+      padding-left: max(16px, env(safe-area-inset-left));
+      padding-right: max(16px, env(safe-area-inset-right));
       padding-bottom: 96px;
       max-width: 100%;
     }

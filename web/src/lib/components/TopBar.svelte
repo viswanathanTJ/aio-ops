@@ -167,4 +167,12 @@
   .menu button:hover {
     background: var(--surface-c-highest);
   }
+  @media (max-width: 760px) {
+    .topbar {
+      height: calc(64px + env(safe-area-inset-top));
+      padding-top: env(safe-area-inset-top);
+      padding-left: max(16px, env(safe-area-inset-left));
+      padding-right: max(16px, env(safe-area-inset-right));
+    }
+  }
 </style>
