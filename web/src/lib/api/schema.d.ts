@@ -1304,7 +1304,7 @@ export interface components {
          *     (`null` when the request came through a proxy that hid it).
          */
         SetupFinished: components["schemas"]["SignedIn"] & {
-            setup_ip?: string | null;
+            setup_ip: string | null;
         };
         SetupStateResponse: {
             can_finish: boolean;

@@ -261,7 +261,10 @@ async fn removed_setup_endpoints_are_404() {
         "/api/setup/totp/start",
         "/api/setup/totp/confirm",
     ] {
+        // With a valid token, exactly the answer of a route that never existed.
+        let unknown = post(&e, "/api/nope", json!({"decision": "skipped"})).await;
         let (status, headers, body) = post(&e, path, json!({"decision": "skipped"})).await;
+        assert_eq!((status, &body), (unknown.0, &unknown.2), "{path}");
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
         assert_eq!(headers[header::CONTENT_TYPE], "application/json", "{path}");
         assert_eq!(body["error"], "not_found", "{path}");
@@ -294,4 +297,25 @@ async fn resume_from_v002_progress() {
     drop(c);
     let (status, _, body) = finish(&e).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn failed_finish_saves_no_setup_ip() {
+    let mut e = env(Some(VISITOR)).await;
+    ready(&mut e).await;
+    // `setup.completed` and the setup IP are written before the sign-in row;
+    // failing that row must take the setup IP back with the rest.
+    common::block_signin_audit(&e.st.db).await;
+    let (status, headers, _) = finish(&e).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!headers.contains_key(header::SET_COOKIE));
+    common::unblock_audit(&e.st.db).await;
+    assert_eq!(setting(&e.st, "access.setup_ip").await, None);
+    assert_eq!(allowlist_rows(&e.st).await, 0);
+    let (status, _, body) = finish(&e).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        setting(&e.st, "access.setup_ip").await.unwrap()["ip"],
+        VISITOR
+    );
 }
