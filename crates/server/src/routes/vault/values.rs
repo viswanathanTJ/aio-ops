@@ -632,9 +632,14 @@ pub(crate) async fn reveal(
 
     let plain = open_row(&keys, &row)?;
     // `from_utf8` on the borrowed buffer: no unzeroized copy on the error path.
-    let value = std::str::from_utf8(plain.expose())
-        .map_err(|_| internal("a stored value is not UTF-8", "vault value: reveal"))?
-        .to_owned();
+    // The text goes straight into the answer, which wipes it on drop, so an
+    // audit or commit failure below never leaves it behind.
+    let revealed = RevealedValue {
+        value: std::str::from_utf8(plain.expose())
+            .map_err(|_| internal("a stored value is not UTF-8", "vault value: reveal"))?
+            .to_owned(),
+        expires_in_s: REVEAL_SECONDS,
+    };
     drop(plain);
     let alert = secret
         && key_repo::reveal_alert(&mut tx)
@@ -663,11 +668,5 @@ pub(crate) async fn reveal(
     }
     let mut headers = HeaderMap::new();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    Ok((
-        headers,
-        Json(RevealedValue {
-            value,
-            expires_in_s: REVEAL_SECONDS,
-        }),
-    ))
+    Ok((headers, Json(revealed)))
 }

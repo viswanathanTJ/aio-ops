@@ -842,3 +842,75 @@ async fn value_too_large_413() {
     .await;
     assert_error(&r, StatusCode::BAD_REQUEST, "validation");
 }
+
+#[tokio::test]
+async fn value_changes_are_announced() {
+    use aio_ops_secrets::{SecretStore, VaultEvent};
+    let (e, _owner, who) = shop_env().await;
+    let mut rx = e.st.vault.store.subscribe();
+    let changed = |env: Option<&str>| VaultEvent::ValueChanged {
+        project: "shop".to_owned(),
+        key: TOKEN.to_owned(),
+        env: env.map(str::to_owned),
+    };
+    assert_ok(
+        &put(&e, &who, TOKEN, "prod", &secret()).await,
+        StatusCode::OK,
+    );
+    assert_eq!(rx.try_recv().unwrap(), changed(Some("prod")));
+    assert_ok(
+        &put(&e, &who, TOKEN, "shared", &secret()).await,
+        StatusCode::OK,
+    );
+    assert_eq!(rx.try_recv().unwrap(), changed(None));
+    assert_ok(&restore(&e, &who, TOKEN, "prod", 1).await, StatusCode::OK);
+    assert_eq!(rx.try_recv().unwrap(), changed(Some("prod")));
+    assert_ok(&del(&e, &who, TOKEN, "prod").await, StatusCode::NO_CONTENT);
+    assert_eq!(rx.try_recv().unwrap(), changed(Some("prod")));
+    // A removal that writes nothing, a refused write and a reveal announce
+    // nothing.
+    assert_ok(&del(&e, &who, TOKEN, "prod").await, StatusCode::NO_CONTENT);
+    let big = "a".repeat(64 * 1024 + 1);
+    assert_error(
+        &put(&e, &who, SITE, "prod", &big).await,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "validation",
+    );
+    assert_ok(
+        &reveal(&e, &who, TOKEN, "shared", None).await,
+        StatusCode::OK,
+    );
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn reveal_secret_needs_a_live_secrets_window() {
+    let (e, owner, who) = shop_env().await;
+    assert_ok(
+        &put(&e, &who, TOKEN, "prod", &secret()).await,
+        StatusCode::OK,
+    );
+    let url = "https://ops.example.com/window";
+    assert_ok(&put(&e, &who, SITE, "prod", url).await, StatusCode::OK);
+    // Sudo alone is not the secrets step-up.
+    let sudo_only = acct::login_sudo(&e, &owner).await;
+    assert_error(
+        &reveal(&e, &sudo_only, TOKEN, "prod", None).await,
+        StatusCode::FORBIDDEN,
+        "secrets_required",
+    );
+    assert_eq!(
+        reveal(&e, &sudo_only, SITE, "prod", None).await.2["value"],
+        url
+    );
+    // A lapsed window (5 minutes) is refused too; plain values still show.
+    assert_ok(&reveal(&e, &who, TOKEN, "prod", None).await, StatusCode::OK);
+    e.clock.advance(301);
+    assert_error(
+        &reveal(&e, &who, TOKEN, "prod", None).await,
+        StatusCode::FORBIDDEN,
+        "secrets_required",
+    );
+    assert_eq!(reveal(&e, &who, SITE, "prod", None).await.2["value"], url);
+    assert_eq!(audits(&e, "vault.revealed").await.len(), 3);
+}
