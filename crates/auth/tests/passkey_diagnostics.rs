@@ -57,7 +57,8 @@ async fn register(
 }
 
 /// A minimal subscriber that keeps each event as one line:
-/// `target=<target> <field>=<value> ...`.
+/// `target=<target>\t<field>=<value>\t...`. Tabs separate fields so a value
+/// with spaces is read whole.
 #[derive(Clone, Default)]
 struct Capture(Arc<Mutex<Vec<String>>>);
 
@@ -71,11 +72,11 @@ struct Line(String);
 
 impl Visit for Line {
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        let _ = write!(self.0, " {}={value:?}", field.name());
+        let _ = write!(self.0, "\t{}={value:?}", field.name());
     }
 
     fn record_str(&mut self, field: &Field, value: &str) {
-        let _ = write!(self.0, " {}={value}", field.name());
+        let _ = write!(self.0, "\t{}={value}", field.name());
     }
 }
 
@@ -103,10 +104,10 @@ impl Subscriber for Capture {
     fn exit(&self, _: &Id) {}
 }
 
-/// The value of ` <name>=` in a captured line, up to the next space.
+/// The whole value of `<name>=` in a captured line.
 fn field<'a>(line: &'a str, name: &str) -> Option<&'a str> {
-    let start = line.find(&format!(" {name}="))? + name.len() + 2;
-    line[start..].split(' ').next()
+    line.split('\t')
+        .find_map(|f| f.strip_prefix(name)?.strip_prefix('='))
 }
 
 #[tokio::test]
@@ -139,7 +140,7 @@ async fn finish_auth_logs_variant_without_material() {
     let lines = capture.lines();
     let hits: Vec<&String> = lines
         .iter()
-        .filter(|l| l.starts_with("target=aio_ops::webauthn "))
+        .filter(|l| l.starts_with("target=aio_ops::webauthn\t"))
         .collect();
     assert_eq!(hits.len(), 1, "one webauthn warning, got {lines:?}");
     let line = hits[0];

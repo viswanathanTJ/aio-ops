@@ -596,3 +596,23 @@ pub async fn delete_all_for_user(
         .await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn variant_name_cuts_the_payload() {
+        // A tuple variant whose payload (a serde_json error) would echo input.
+        let json = serde_json::from_str::<u8>("\"secret\"").unwrap_err();
+        let e = WebauthnError::ParseJSONFailure(json);
+        assert!(format!("{e:?}").starts_with("ParseJSONFailure("));
+        assert_eq!(variant_name(&e), "ParseJSONFailure");
+        // A unit variant is returned as is.
+        assert_eq!(
+            variant_name(&WebauthnError::UserNotVerified),
+            "UserNotVerified"
+        );
+        // webauthn-rs-core 0.6 has no struct-like variant; the `{` cut is a guard.
+    }
+}
