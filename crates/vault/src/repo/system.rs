@@ -31,26 +31,7 @@ pub async fn insert(db: &mut SqliteConnection, r: &SysRow) -> Result<(), sqlx::E
     )
     .execute(&mut *db)
     .await?;
-    sqlx::query!(
-        "INSERT INTO vault_system_secrets \
-         (id, owner_kind, owner_id, field, version, ciphertext, wrapped_dek, sk_id, \
-          created_at, created_by, superseded_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        r.id,
-        r.owner_kind,
-        r.owner_id,
-        r.field,
-        r.version,
-        r.ciphertext,
-        r.wrapped_dek,
-        r.sk_id,
-        r.created_at,
-        r.created_by,
-        r.superseded_at
-    )
-    .execute(db)
-    .await?;
-    Ok(())
+    insert_as_is(db, r).await
 }
 
 pub async fn latest(

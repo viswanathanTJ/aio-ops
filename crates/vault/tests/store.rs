@@ -275,7 +275,7 @@ async fn rewrap_is_idempotent_and_resumes() {
 
     let store = env.store();
     let report = store.start(Some(Key32::random())).await.unwrap();
-    assert_eq!(report.migrated, 1);
+    assert_eq!((report.migrated, report.failed), (1, 1));
     assert_eq!(
         env.vault_versions(&alpha).await,
         vec![(1, false), (2, true)]
@@ -489,7 +489,7 @@ async fn pipe_in_stub_owner_id_stays_in_stub() {
 
     let store = env.store();
     let report = store.start(Some(Key32::random())).await.unwrap();
-    assert_eq!(report.migrated, 1);
+    assert_eq!((report.migrated, report.failed), (1, 1));
     assert_eq!(env.stub_rows().await, 1);
     assert_eq!(get(&store, &odd).await, odd_v);
     assert_eq!(get(&store, &fine).await, fine_v);
@@ -500,6 +500,7 @@ async fn pipe_in_stub_owner_id_stays_in_stub() {
     assert_eq!(store.rewrap_stub().await.unwrap(), 0);
 }
 
+/// Adds a key with value version 1 in the shared layer; returns the key id.
 async fn add_value(
     env: &Env,
     store: &VaultStore,
@@ -507,8 +508,7 @@ async fn add_value(
     name: &str,
     kind: &str,
     v: &str,
-) {
-    let keys = store.keys().unwrap();
+) -> String {
     let mut tx = env.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
     let key_id = ulid::Ulid::generate().to_string();
     repo::keys::insert(
@@ -529,32 +529,48 @@ async fn add_value(
     )
     .await
     .unwrap();
+    tx.commit().await.unwrap();
+    add_version(env, store, &key_id, 1, v, false).await;
+    key_id
+}
+
+/// Appends a version of the key's shared layer, sealed as Task 10 seals it.
+async fn add_version(
+    env: &Env,
+    store: &VaultStore,
+    key_id: &str,
+    version: u32,
+    v: &str,
+    tombstone: bool,
+) {
+    let keys = store.keys().unwrap();
+    let mut tx = env.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
     let id = ulid::Ulid::generate().to_string();
     let sealed = envelope_seal(
         &keys.kek(),
         &aad::dek(&id, keys.mk_id()).unwrap(),
-        &aad::value(&key_id, None, 1).unwrap(),
+        &aad::value(key_id, None, version).unwrap(),
         v.as_bytes(),
     );
     repo::values::insert(
         &mut tx,
         &NewValue {
             id,
-            key_id: key_id.clone(),
+            key_id: key_id.to_owned(),
             env_id: None,
-            version: 1,
+            version,
             ciphertext: sealed.ciphertext,
             wrapped_dek: sealed.wrapped_dek,
             mk_id: keys.mk_id().to_owned(),
-            fp: fingerprint(&keys.fpk(), &key_id, v.as_bytes())
+            fp: fingerprint(&keys.fpk(), key_id, v.as_bytes())
                 .unwrap()
                 .to_vec(),
             is_empty: false,
             is_placeholder: false,
-            tombstone: false,
+            tombstone,
             source: "ui".to_owned(),
             restored_from_version: None,
-            created_at: 1,
+            created_at: i64::from(version),
             created_by: "user:test".to_owned(),
         },
     )
@@ -563,15 +579,7 @@ async fn add_value(
     tx.commit().await.unwrap();
 }
 
-#[tokio::test]
-async fn feed_pushes_secrets_not_plain() {
-    let env = Env::new().await;
-    let uk = Key32::random();
-    let store = env.store();
-    store
-        .start(Some(Key32::from_slice(uk.expose()).unwrap()))
-        .await
-        .unwrap();
+async fn add_project(env: &Env) -> String {
     let project_id = ulid::Ulid::generate().to_string();
     let mut tx = env.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
     repo::projects::insert(
@@ -590,6 +598,19 @@ async fn feed_pushes_secrets_not_plain() {
     .await
     .unwrap();
     tx.commit().await.unwrap();
+    project_id
+}
+
+#[tokio::test]
+async fn feed_pushes_secrets_not_plain() {
+    let env = Env::new().await;
+    let uk = Key32::random();
+    let store = env.store();
+    store
+        .start(Some(Key32::from_slice(uk.expose()).unwrap()))
+        .await
+        .unwrap();
+    let project_id = add_project(&env).await;
 
     let long_secret = value(24);
     let short_secret = value(6);
@@ -689,4 +710,139 @@ async fn damaged_keyring_is_sealed_not_reinitialised() {
             .await
             .unwrap();
     assert_eq!(meta_before, meta_after);
+}
+
+#[tokio::test]
+async fn current_secrets_skips_tombstones_plain_and_deleted_keys() {
+    let env = Env::new().await;
+    let store = env.store();
+    store.start(Some(Key32::random())).await.unwrap();
+    let project_id = add_project(&env).await;
+    let live = add_value(
+        &env,
+        &store,
+        &project_id,
+        "PAYMENT_KEY",
+        "secret",
+        &value(20),
+    )
+    .await;
+    add_version(&env, &store, &live, 2, &value(20), false).await;
+    let gone = add_value(&env, &store, &project_id, "OLD_KEY", "secret", &value(20)).await;
+    add_version(&env, &store, &gone, 2, "", true).await;
+    let revived = add_value(&env, &store, &project_id, "BACK_KEY", "secret", &value(20)).await;
+    add_version(&env, &store, &revived, 2, "", true).await;
+    add_version(&env, &store, &revived, 3, &value(20), false).await;
+    add_value(&env, &store, &project_id, "SITE_NAME", "plain", &value(20)).await;
+    let deleted = add_value(&env, &store, &project_id, "DROPPED", "secret", &value(20)).await;
+    sqlx::query("UPDATE vault_keys SET deleted_at = 5 WHERE id = ?")
+        .bind(&deleted)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+
+    let mut c = env.pool.acquire().await.unwrap();
+    let rows = repo::values::current_secrets(&mut c).await.unwrap();
+    let mut got: Vec<(String, u32)> = rows.iter().map(|r| (r.key_id.clone(), r.version)).collect();
+    got.sort();
+    let mut want = vec![(live, 2), (revived, 3)];
+    want.sort();
+    assert_eq!(got, want);
+}
+
+#[tokio::test]
+async fn put_system_after_start_is_masked_at_once() {
+    let env = Env::new().await;
+    let store = env.store();
+    store.start(Some(Key32::random())).await.unwrap();
+    let project_id = add_project(&env).await;
+    let older = value(24);
+    add_value(&env, &store, &project_id, "PAYMENT_KEY", "secret", &older).await;
+    store.refresh_feed().await;
+
+    let fresh = value(24);
+    put(&env.pool, &store, &sref("chan-1", "secret_json"), &fresh)
+        .await
+        .unwrap();
+    // No refresh_feed: the new value and the earlier set are both masked.
+    let line = format!("x={fresh} y={older}");
+    let out = env.known.redact_known(&line).into_owned();
+    assert!(!out.contains(&fresh));
+    assert!(!out.contains(&older));
+}
+
+#[tokio::test]
+async fn effective_state_before_start() {
+    let env = Env::new().await;
+    let early = env.store();
+    assert_eq!(early.effective_state().await.unwrap(), VaultState::NotSetUp);
+    assert_eq!(early.effective_sealed_reason().await.unwrap(), None);
+
+    let uk = Key32::random();
+    let started = env.store();
+    started
+        .start(Some(Key32::from_slice(uk.expose()).unwrap()))
+        .await
+        .unwrap();
+    assert_eq!(
+        started.effective_state().await.unwrap(),
+        VaultState::NeedsRecoveryKit
+    );
+
+    // A keyring exists but this store has not started.
+    let pending = env.store();
+    assert_eq!(pending.state(), VaultState::NotSetUp);
+    assert_eq!(pending.effective_state().await.unwrap(), VaultState::Sealed);
+    assert_eq!(
+        pending.effective_sealed_reason().await.unwrap(),
+        Some("starting")
+    );
+    pending.start(Some(uk)).await.unwrap();
+    assert_eq!(pending.effective_state().await.unwrap(), pending.state());
+    assert_eq!(pending.effective_sealed_reason().await.unwrap(), None);
+
+    let no_key = env.store();
+    no_key.start(None).await.unwrap();
+    assert_eq!(no_key.effective_state().await.unwrap(), VaultState::Sealed);
+    assert_eq!(
+        no_key.effective_sealed_reason().await.unwrap(),
+        Some("no_unlock_key")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reads_during_rewrap_never_miss() {
+    let env = Env::new().await;
+    let stub = env.stub();
+    let refs: Vec<SystemSecretRef> = (0..40)
+        .map(|i| sref(&format!("chan-{i:03}"), "secret_json"))
+        .collect();
+    let mut vals = Vec::new();
+    for r in &refs {
+        let v = value(20);
+        put(&env.pool, &stub, r, &v).await.unwrap();
+        vals.push(v);
+    }
+    let store = Arc::new(env.store());
+    store.load_keyring(Some(Key32::random())).await.unwrap();
+
+    let rewrapper = {
+        let store = store.clone();
+        tokio::spawn(async move { store.rewrap_stub().await.unwrap() })
+    };
+    let mut reads = 0u32;
+    // Bounded: stop once the rewrap is done, or after 20,000 reads.
+    while !rewrapper.is_finished() && reads < 20_000 {
+        for (r, v) in refs.iter().zip(&vals) {
+            let got = store.get_system(r).await.unwrap();
+            assert_eq!(got.expose(), v.as_bytes());
+            assert!(store.has_system(r).await.unwrap());
+            reads += 1;
+        }
+    }
+    assert_eq!(rewrapper.await.unwrap(), 40);
+    assert_eq!(env.stub_rows().await, 0);
+    for (r, v) in refs.iter().zip(&vals) {
+        assert_eq!(get(store.as_ref(), r).await, *v);
+    }
 }

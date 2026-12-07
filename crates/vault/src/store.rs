@@ -11,12 +11,12 @@
 //!   secrets that live under the SK answer [`SecretError::Sealed`]; nothing is
 //!   written to the stub.
 
-use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use aio_ops_audit::{Actor, Audit, AuditEntry, AuditResult, LocalKey};
 use aio_ops_core::Clock;
 use aio_ops_db::sqlx::{SqliteConnection, SqlitePool};
-use aio_ops_redact::KnownValues;
+use aio_ops_redact::{KnownValues, Zeroizing};
 use aio_ops_secrets::{
     EnvTargetRef, EnvTargetState, LocalSealedStore, OwnerKind, RenderReceipt, SecretError,
     SecretStore, SecretValue, SystemSecretRef, VaultEvent, VaultState,
@@ -25,7 +25,7 @@ use serde_json::json;
 use tokio::sync::broadcast;
 
 use crate::aad;
-use crate::crypto::{Key32, envelope_seal};
+use crate::crypto::{Envelope, Key32, envelope_open, envelope_seal};
 use crate::feed;
 use crate::keyring::{self, KeyringError, Keys};
 use crate::repo::meta::{self, MetaState};
@@ -38,6 +38,9 @@ pub const REASON_WRONG_UNLOCK_KEY: &str = "wrong_unlock_key";
 pub const REASON_NO_UNLOCK_KEY: &str = "no_unlock_key";
 /// Sealed reason: a keyring row is missing or malformed.
 pub const REASON_KEYRING_DAMAGED: &str = "keyring_damaged";
+/// Sealed reason from [`VaultStore::effective_state`]: a keyring exists but
+/// [`VaultStore::start`] has not finished yet.
+pub const REASON_STARTING: &str = "starting";
 
 /// Versions kept per system secret field.
 const KEEP_VERSIONS: i64 = 5;
@@ -52,6 +55,9 @@ pub struct StartReport {
     pub initialized: bool,
     /// Stub groups moved under the SK by this start.
     pub migrated: u32,
+    /// Stub groups left in the stub by this start: a transaction failed (the
+    /// next start retries) or the owner cannot be bound under the SK.
+    pub failed: u32,
     /// Why the Vault is sealed (one of the `REASON_*` constants), else `None`.
     pub reason: Option<&'static str>,
 }
@@ -60,6 +66,8 @@ struct Inner {
     state: VaultState,
     keys: Option<Arc<Keys>>,
     reason: Option<&'static str>,
+    /// Set once the keyring step has decided the state.
+    started: bool,
 }
 
 type Hook = Arc<dyn Fn(VaultEvent) + Send + Sync>;
@@ -75,6 +83,9 @@ pub struct VaultStore {
     inner: RwLock<Inner>,
     events: broadcast::Sender<VaultEvent>,
     hook: RwLock<Option<Hook>>,
+    /// The last values fed to `known`, newest first, so a single new value
+    /// can be added without decrypting everything again.
+    fed: Mutex<Vec<Zeroizing<String>>>,
 }
 
 fn db_err(e: aio_ops_db::sqlx::Error) -> SecretError {
@@ -111,11 +122,25 @@ fn seal_system(
     r: &SystemSecretRef,
     version: u32,
     plain: &[u8],
-) -> Result<crate::crypto::Envelope, SecretError> {
+) -> Result<Envelope, SecretError> {
     let dek_aad = aad::dek(id, keys.sk_id()).map_err(|_| SecretError::Crypto)?;
     let value_aad = aad::sys(r.owner_kind.as_str(), &r.owner_id, &r.field, version)
         .map_err(|_| SecretError::Crypto)?;
     Ok(envelope_seal(&keys.skek(), &dek_aad, &value_aad, plain))
+}
+
+/// Opens a `vault_system_secrets` row under the SKEK (the inverse of
+/// [`seal_system`]).
+pub(crate) fn open_system(skek: &Key32, row: &SysRow) -> Result<Zeroizing<Vec<u8>>, SecretError> {
+    let version = u32::try_from(row.version).map_err(|_| SecretError::Crypto)?;
+    let dek_aad = aad::dek(&row.id, &row.sk_id).map_err(|_| SecretError::Crypto)?;
+    let value_aad = aad::sys(&row.owner_kind, &row.owner_id, &row.field, version)
+        .map_err(|_| SecretError::Crypto)?;
+    let env = Envelope {
+        ciphertext: row.ciphertext.clone(),
+        wrapped_dek: row.wrapped_dek.clone(),
+    };
+    envelope_open(skek, &dek_aad, &value_aad, &env).map_err(|_| SecretError::Crypto)
 }
 
 fn version_u32(v: i64) -> Result<u32, SecretError> {
@@ -143,9 +168,11 @@ impl VaultStore {
                 state: VaultState::NotSetUp,
                 keys: None,
                 reason: None,
+                started: false,
             }),
             events,
             hook: RwLock::new(None),
+            fed: Mutex::new(Vec::new()),
         }
     }
 
@@ -170,6 +197,7 @@ impl VaultStore {
             state,
             keys,
             reason,
+            started: true,
         };
     }
 
@@ -201,11 +229,45 @@ impl VaultStore {
         self.read().reason
     }
 
-    /// A sender on the store's event channel (what [`SecretStore::subscribe`]
-    /// listens to). Prefer [`VaultStore::emit`], which also runs the hook.
-    #[must_use]
-    pub fn sender(&self) -> broadcast::Sender<VaultEvent> {
-        self.events.clone()
+    /// The state other modules should act on. Before [`VaultStore::start`]
+    /// has decided the state, a keyring in the database means `Sealed` (reason
+    /// [`REASON_STARTING`]), else `NotSetUp`; afterwards it equals
+    /// [`SecretStore::state`].
+    ///
+    /// # Errors
+    /// [`SecretError::Db`] while not started.
+    pub async fn effective_state(&self) -> Result<VaultState, SecretError> {
+        Ok(self.effective().await?.0)
+    }
+
+    /// The sealed reason matching [`VaultStore::effective_state`].
+    ///
+    /// # Errors
+    /// [`SecretError::Db`] while not started.
+    pub async fn effective_sealed_reason(&self) -> Result<Option<&'static str>, SecretError> {
+        Ok(self.effective().await?.1)
+    }
+
+    async fn effective(&self) -> Result<(VaultState, Option<&'static str>), SecretError> {
+        {
+            let inner = self.read();
+            if inner.started {
+                return Ok((inner.state, inner.reason));
+            }
+        }
+        let mut c = self.pool.acquire().await.map_err(db_err)?;
+        let has_keyring = meta::get(&mut c).await.map_err(db_err)?.is_some();
+        drop(c);
+        // `start` may have finished meanwhile.
+        let inner = self.read();
+        if inner.started {
+            return Ok((inner.state, inner.reason));
+        }
+        Ok(if has_keyring {
+            (VaultState::Sealed, Some(REASON_STARTING))
+        } else {
+            (VaultState::NotSetUp, None)
+        })
     }
 
     /// Sets the function every emitted event is also passed to (the server
@@ -234,8 +296,11 @@ impl VaultStore {
     pub async fn start(&self, uk: Option<Key32>) -> Result<StartReport, SecretError> {
         let mut report = self.load_keyring(uk).await?;
         if self.loaded().is_some() {
-            match self.rewrap_stub().await {
-                Ok(n) => report.migrated = n,
+            match self.rewrap().await {
+                Ok((moved, failed)) => {
+                    report.migrated = moved;
+                    report.failed = failed;
+                }
                 Err(e) => tracing::warn!(
                     error = %e,
                     "stub secrets not migrated; the next start retries"
@@ -278,49 +343,28 @@ impl VaultStore {
                     state: VaultState::NotSetUp,
                     initialized: false,
                     migrated: 0,
+                    failed: 0,
                     reason: None,
                 }
             });
         };
-        let now = self.now();
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .map_err(db_err)?;
-        let (keys, initialized, ready) = match meta::get(&mut tx).await.map_err(db_err)? {
-            None => {
-                let keys = keyring::init(&mut tx, &uk, now, SYSTEM_BY)
-                    .await
-                    .map_err(|e| SecretError::Db(e.to_string()))?;
-                self.audit
-                    .append_in(
-                        &mut tx,
-                        system_entry(
-                            "vault.initialized",
-                            json!({ "mode": "auto", "slots": ["unlock"] }),
-                        ),
-                    )
-                    .await
-                    .map_err(|e| SecretError::Db(e.to_string()))?;
-                tx.commit().await.map_err(db_err)?;
-                (keys, true, false)
-            }
+        // Read only first (deferred transaction: one snapshot of meta and slots).
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let existing = meta::get(&mut tx).await.map_err(db_err)?;
+        let (keys, initialized, ready) = match existing {
             Some(row) => {
                 let loaded = keyring::load(&mut tx, &uk).await;
-                // Read only: nothing to keep.
                 let _ = tx.rollback().await;
-                match loaded {
-                    Ok(Some(keys)) => (keys, false, row.state == MetaState::Ready),
-                    Err(KeyringError::WrongUnlockKey) => {
-                        tracing::warn!("the unlock key does not open this vault; sealed");
-                        return Ok(self.sealed(REASON_WRONG_UNLOCK_KEY));
-                    }
-                    Err(KeyringError::Db(e)) => return Err(db_err(e)),
-                    Ok(None) | Err(_) => {
-                        tracing::warn!("the vault keyring is damaged; sealed");
-                        return Ok(self.sealed(REASON_KEYRING_DAMAGED));
-                    }
+                match self.loaded_outcome(loaded, row.state)? {
+                    Ok(k) => k,
+                    Err(report) => return Ok(report),
+                }
+            }
+            None => {
+                let _ = tx.rollback().await;
+                match self.init_keyring(&uk).await? {
+                    Ok(k) => k,
+                    Err(report) => return Ok(report),
                 }
             }
         };
@@ -334,8 +378,64 @@ impl VaultStore {
             state,
             initialized,
             migrated: 0,
+            failed: 0,
             reason: None,
         })
+    }
+
+    /// Creates the keyring and appends `vault.initialized` in one
+    /// `BEGIN IMMEDIATE` transaction. If another start created it meanwhile,
+    /// loads it instead.
+    async fn init_keyring(
+        &self,
+        uk: &Key32,
+    ) -> Result<Result<(Keys, bool, bool), StartReport>, SecretError> {
+        let now = self.now();
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(db_err)?;
+        if let Some(row) = meta::get(&mut tx).await.map_err(db_err)? {
+            let loaded = keyring::load(&mut tx, uk).await;
+            let _ = tx.rollback().await;
+            return self.loaded_outcome(loaded, row.state);
+        }
+        let keys = keyring::init(&mut tx, uk, now, SYSTEM_BY)
+            .await
+            .map_err(|e| SecretError::Db(e.to_string()))?;
+        self.audit
+            .append_in(
+                &mut tx,
+                system_entry(
+                    "vault.initialized",
+                    json!({ "mode": "auto", "slots": ["unlock"] }),
+                ),
+            )
+            .await
+            .map_err(|e| SecretError::Db(e.to_string()))?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(Ok((keys, true, false)))
+    }
+
+    /// Maps a keyring load to `(keys, initialized, ready)` or a sealed report.
+    fn loaded_outcome(
+        &self,
+        loaded: Result<Option<Keys>, KeyringError>,
+        meta_state: MetaState,
+    ) -> Result<Result<(Keys, bool, bool), StartReport>, SecretError> {
+        match loaded {
+            Ok(Some(keys)) => Ok(Ok((keys, false, meta_state == MetaState::Ready))),
+            Err(KeyringError::WrongUnlockKey) => {
+                tracing::warn!("the unlock key does not open this vault; sealed");
+                Ok(Err(self.sealed(REASON_WRONG_UNLOCK_KEY)))
+            }
+            Err(KeyringError::Db(e)) => Err(db_err(e)),
+            Ok(None) | Err(_) => {
+                tracing::warn!("the vault keyring is damaged; sealed");
+                Ok(Err(self.sealed(REASON_KEYRING_DAMAGED)))
+            }
+        }
     }
 
     fn sealed(&self, reason: &'static str) -> StartReport {
@@ -344,6 +444,7 @@ impl VaultStore {
             state: VaultState::Sealed,
             initialized: false,
             migrated: 0,
+            failed: 0,
             reason: Some(reason),
         }
     }
@@ -361,12 +462,17 @@ impl VaultStore {
     /// [`SecretError::Sealed`] / [`SecretError::NotSetUp`] without keys;
     /// [`SecretError::Db`] when the stub cannot be listed.
     pub async fn rewrap_stub(&self) -> Result<u32, SecretError> {
+        Ok(self.rewrap().await?.0)
+    }
+
+    /// [`VaultStore::rewrap_stub`] returning `(moved, left in the stub)`.
+    async fn rewrap(&self) -> Result<(u32, u32), SecretError> {
         let keys = self.keys()?;
         let groups = {
             let mut c = self.pool.acquire().await.map_err(db_err)?;
             LocalSealedStore::stub_groups(&mut c).await?
         };
-        let mut moved = 0;
+        let (mut moved, mut failed) = (0, 0);
         for g in groups {
             let bindable = g
                 .to_ref()
@@ -378,21 +484,25 @@ impl VaultStore {
                     field = %g.field,
                     "stub secret left in the stub: its owner cannot be bound under the system key"
                 );
+                failed += 1;
                 continue;
             };
             match self.rewrap_group(&keys, &r).await {
                 Ok(true) => moved += 1,
                 Ok(false) => {}
-                Err(e) => tracing::warn!(
-                    owner_kind = r.owner_kind.as_str(),
-                    owner_id = %r.owner_id,
-                    field = %r.field,
-                    error = %e,
-                    "stub secret not migrated; the next run retries"
-                ),
+                Err(e) => {
+                    failed += 1;
+                    tracing::warn!(
+                        owner_kind = r.owner_kind.as_str(),
+                        owner_id = %r.owner_id,
+                        field = %r.field,
+                        error = %e,
+                        "stub secret not migrated; the next run retries"
+                    );
+                }
             }
         }
-        Ok(moved)
+        Ok((moved, failed))
     }
 
     async fn rewrap_group(&self, keys: &Keys, r: &SystemSecretRef) -> Result<bool, SecretError> {
@@ -469,7 +579,7 @@ impl VaultStore {
     /// keeps the previous set and is logged.
     pub async fn refresh_feed(&self) {
         let Some(keys) = self.loaded() else {
-            self.known.replace_source(feed::SOURCE, Vec::new());
+            self.install_feed(Vec::new());
             return;
         };
         let collected = match self.pool.acquire().await {
@@ -477,9 +587,34 @@ impl VaultStore {
             Err(e) => Err(db_err(e)),
         };
         match collected {
-            Ok(values) => self.known.replace_source(feed::SOURCE, values),
+            Ok(values) => self.install_feed(values),
             Err(e) => tracing::warn!(error = %e, "vault redaction feed not refreshed"),
         }
+    }
+
+    fn fed(&self) -> std::sync::MutexGuard<'_, Vec<Zeroizing<String>>> {
+        // Replaced whole under the lock, so a poisoned lock is safe to recover.
+        self.fed.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Remembers `values` and hands a copy to the matcher.
+    fn install_feed(&self, values: Vec<Zeroizing<String>>) {
+        let mut fed = self.fed();
+        *fed = values;
+        self.known.replace_source(feed::SOURCE, fed.clone());
+    }
+
+    /// Adds one new value to the fed set (newest first, same bounds), so it is
+    /// masked at once without decrypting everything again.
+    fn feed_one(&self, plain: &[u8]) {
+        let mut fed = self.fed();
+        let mut c = feed::Collector::default();
+        c.push(plain);
+        for v in fed.iter() {
+            c.push(v.as_bytes());
+        }
+        *fed = c.into_values();
+        self.known.replace_source(feed::SOURCE, fed.clone());
     }
 
     async fn put_vault(
@@ -527,6 +662,12 @@ impl VaultStore {
         Ok(version_u)
     }
 
+    fn open_row(&self, row: &SysRow) -> Result<SecretValue, SecretError> {
+        let keys = self.loaded().ok_or(SecretError::Sealed)?;
+        let mut plain = open_system(&keys.skek(), row)?;
+        Ok(SecretValue::new(std::mem::take(&mut *plain)))
+    }
+
     async fn latest_row(&self, r: &SystemSecretRef) -> Result<Option<SysRow>, SecretError> {
         let mut c = self.pool.acquire().await.map_err(db_err)?;
         system::latest(&mut c, r.owner_kind.as_str(), &r.owner_id, &r.field)
@@ -559,7 +700,10 @@ impl SecretStore for VaultStore {
         created_by: &str,
     ) -> Result<u32, SecretError> {
         if let Some(keys) = self.loaded() {
-            return self.put_vault(db, &keys, r, &v, created_by).await;
+            let version = self.put_vault(db, &keys, r, &v, created_by).await?;
+            // Masked at once (spec §5.5), even before the caller commits.
+            self.feed_one(v.expose());
+            return Ok(version);
         }
         if self.state() == VaultState::Sealed || meta::get(db).await.map_err(db_err)?.is_some() {
             return Err(SecretError::Sealed);
@@ -570,14 +714,20 @@ impl SecretStore for VaultStore {
     /// The newest `vault_system_secrets` version, else the stub's (rows the
     /// rewrap has not moved). [`SecretError::Sealed`] when the field lives
     /// under the SK and the keys are not loaded.
+    ///
+    /// A rewrap may commit between the vault read and the stub read; the vault
+    /// is then read once more. That is enough: a group moves in one
+    /// transaction and the stub is never written again once keys are loaded.
     async fn get_system(&self, r: &SystemSecretRef) -> Result<SecretValue, SecretError> {
-        match self.latest_row(r).await? {
-            Some(row) => {
-                let keys = self.loaded().ok_or(SecretError::Sealed)?;
-                let mut plain = feed::open_system(&keys.skek(), &row)?;
-                Ok(SecretValue::new(std::mem::take(&mut *plain)))
-            }
-            None => self.stub.get_system(r).await,
+        if let Some(row) = self.latest_row(r).await? {
+            return self.open_row(&row);
+        }
+        match self.stub.get_system(r).await {
+            Err(SecretError::NotFound) => match self.latest_row(r).await? {
+                Some(row) => self.open_row(&row),
+                None => Err(SecretError::NotFound),
+            },
+            other => other,
         }
     }
 
@@ -593,15 +743,25 @@ impl SecretStore for VaultStore {
         self.stub.delete_system(db, owner_kind, owner_id).await
     }
 
+    /// Same tables and the same re-read as [`SecretStore::get_system`].
     async fn has_system(&self, r: &SystemSecretRef) -> Result<bool, SecretError> {
-        if self.latest_row(r).await?.is_some() {
-            return if self.loaded().is_some() {
-                Ok(true)
+        let in_vault = |found: bool| {
+            if self.loaded().is_some() {
+                Ok(found)
             } else {
                 Err(SecretError::Sealed)
-            };
+            }
+        };
+        if self.latest_row(r).await?.is_some() {
+            return in_vault(true);
         }
-        self.stub.has_system(r).await
+        if self.stub.has_system(r).await? {
+            return Ok(true);
+        }
+        if self.latest_row(r).await?.is_some() {
+            return in_vault(true);
+        }
+        Ok(false)
     }
 
     /// Delivery arrives in M3b; until then this is `NotSetUp`.

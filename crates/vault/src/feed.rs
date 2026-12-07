@@ -11,6 +11,7 @@ use crate::aad;
 use crate::crypto::{Envelope, Key32, envelope_open};
 use crate::keyring::Keys;
 use crate::repo::{system, values};
+use crate::store::open_system;
 
 /// The source name used with `KnownValues::replace_source`.
 pub const SOURCE: &str = "vault";
@@ -19,31 +20,41 @@ pub const MAX_VALUES: usize = 10_000;
 /// At most this many bytes are fed in total.
 pub const MAX_BYTES: usize = 1 << 20;
 
-/// Bounded collector: newest first, values under [`MIN_VALUE_LEN`] bytes or
-/// not UTF-8 skipped, stops at [`MAX_VALUES`] / [`MAX_BYTES`].
+/// Bounded collector, fed newest first: values under [`MIN_VALUE_LEN`] bytes or
+/// not UTF-8 are skipped, a value larger than the remaining byte budget is
+/// skipped, and collection stops at [`MAX_VALUES`] values or once the byte
+/// budget cannot hold another value.
 #[derive(Default)]
-struct Collector {
+pub(crate) struct Collector {
     values: Vec<Zeroizing<String>>,
     bytes: usize,
-    full: bool,
 }
 
 impl Collector {
-    fn push(&mut self, plain: &[u8]) {
-        if self.full || plain.len() < MIN_VALUE_LEN {
+    pub(crate) fn full(&self) -> bool {
+        self.values.len() >= MAX_VALUES || MAX_BYTES - self.bytes < MIN_VALUE_LEN
+    }
+
+    pub(crate) fn push(&mut self, plain: &[u8]) {
+        if self.full() || plain.len() < MIN_VALUE_LEN || plain.len() > MAX_BYTES - self.bytes {
             return;
         }
         // `from_utf8` on the borrowed buffer: no unzeroized copy on the error path.
         let Ok(s) = std::str::from_utf8(plain) else {
             return;
         };
-        if self.values.len() >= MAX_VALUES || self.bytes + s.len() > MAX_BYTES {
-            self.full = true;
-            return;
-        }
         self.bytes += s.len();
         self.values.push(Zeroizing::new(s.to_owned()));
     }
+
+    pub(crate) fn into_values(self) -> Vec<Zeroizing<String>> {
+        self.values
+    }
+}
+
+/// Sorts `(created_at, item)` pairs newest first; ties keep their order.
+fn newest_first<T>(items: &mut [(i64, T)]) {
+    items.sort_by_key(|c| std::cmp::Reverse(c.0));
 }
 
 enum Candidate {
@@ -60,22 +71,6 @@ fn open_value(kek: &Key32, row: &values::ValueRow) -> Option<Zeroizing<Vec<u8>>>
         wrapped_dek: row.wrapped_dek.clone(),
     };
     envelope_open(kek, &dek_aad, &value_aad, &env).ok()
-}
-
-/// Opens a `vault_system_secrets` row under the SKEK.
-pub(crate) fn open_system(
-    skek: &Key32,
-    row: &system::SysRow,
-) -> Result<Zeroizing<Vec<u8>>, SecretError> {
-    let version = u32::try_from(row.version).map_err(|_| SecretError::Crypto)?;
-    let dek_aad = aad::dek(&row.id, &row.sk_id).map_err(|_| SecretError::Crypto)?;
-    let value_aad = aad::sys(&row.owner_kind, &row.owner_id, &row.field, version)
-        .map_err(|_| SecretError::Crypto)?;
-    let env = Envelope {
-        ciphertext: row.ciphertext.clone(),
-        wrapped_dek: row.wrapped_dek.clone(),
-    };
-    envelope_open(skek, &dek_aad, &value_aad, &env).map_err(|_| SecretError::Crypto)
 }
 
 fn db_err(e: aio_ops_db::sqlx::Error) -> SecretError {
@@ -101,13 +96,12 @@ pub(crate) async fn collect(
             candidates.push((i64::MIN, Candidate::Stub(r)));
         }
     }
-    // Newest first; the stable sort keeps the queries' own order on ties.
-    candidates.sort_by_key(|c| std::cmp::Reverse(c.0));
+    newest_first(&mut candidates);
 
     let (kek, skek) = (keys.kek(), keys.skek());
     let mut out = Collector::default();
     for (_, c) in candidates {
-        if out.full {
+        if out.full() {
             break;
         }
         match c {
@@ -139,5 +133,77 @@ pub(crate) async fn collect(
             },
         }
     }
-    Ok(out.values)
+    Ok(out.into_values())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn val(n: usize, tag: usize) -> Vec<u8> {
+        let mut v = format!("{tag:08}").into_bytes();
+        v.resize(n.max(8), b'x');
+        v
+    }
+
+    #[test]
+    fn count_cap_keeps_the_first_pushed() {
+        let mut c = Collector::default();
+        for i in 0..=MAX_VALUES {
+            c.push(&val(8, i));
+        }
+        assert!(c.full());
+        let out = c.into_values();
+        assert_eq!(out.len(), MAX_VALUES);
+        assert_eq!(out[0].as_str(), "00000000");
+        assert_eq!(
+            out[MAX_VALUES - 1].as_str(),
+            format!("{:08}", MAX_VALUES - 1)
+        );
+    }
+
+    #[test]
+    fn byte_cap_skips_what_does_not_fit_and_continues() {
+        let mut c = Collector::default();
+        let big = 100 * 1024;
+        for i in 0..10 {
+            c.push(&val(big, i));
+        }
+        // 10 x 100 KiB fit in 1 MiB; an 11th does not, a small one still does.
+        c.push(&val(big, 10));
+        c.push(&val(8, 11));
+        assert!(!c.full());
+        let out = c.into_values();
+        assert_eq!(out.len(), 11);
+        assert_eq!(&out[10][..8], "00000011");
+        assert!(out.iter().map(|v| v.len()).sum::<usize>() <= MAX_BYTES);
+    }
+
+    #[test]
+    fn exhausted_budget_is_full() {
+        let mut c = Collector::default();
+        c.push(&val(MAX_BYTES - 4, 0));
+        assert!(c.full());
+        c.push(&val(8, 1));
+        assert_eq!(c.into_values().len(), 1);
+    }
+
+    #[test]
+    fn short_and_non_utf8_are_skipped() {
+        let mut c = Collector::default();
+        c.push(b"seven77");
+        c.push(&[0xff, 0xfe, 0xfd, 0xfc, 0xfb, 0xfa, 0xf9, 0xf8]);
+        c.push(b"eight888");
+        let out = c.into_values();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].as_str(), "eight888");
+    }
+
+    #[test]
+    fn newest_first_orders_by_created_at_stably() {
+        let mut items = vec![(5, 'a'), (i64::MIN, 's'), (9, 'b'), (5, 'c'), (7, 'd')];
+        newest_first(&mut items);
+        let order: String = items.iter().map(|i| i.1).collect();
+        assert_eq!(order, "bdacs");
+    }
 }
