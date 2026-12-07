@@ -3,4 +3,5 @@
 export const access = {
   'access.brand.copy': 'Copy',
   'access.brand.copied': 'Copied',
+  'access.shell.menu': 'Menu',
 } as const;

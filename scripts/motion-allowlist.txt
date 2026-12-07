@@ -10,3 +10,4 @@
 web/src/lib/styles/motion.css:b-ring  # box-shadow ripple, success badge only (spec 12.2)
 web/src/lib/styles/motion.css:b-draw  # stroke-dashoffset on the success-check SVG path only; the one allowed fill-mode forwards (spec 12.2)
 web/src/lib/brand/*:.collapse-rows  # checklist collapse animates grid-template-rows (spec 12.2)
+web/src/lib/components/NavRail.svelte:.panel  # nav drawer (<= 900px): visibility flips discretely after the close slide (0s, delayed by --dur-3), not animated (R8)

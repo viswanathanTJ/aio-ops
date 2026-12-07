@@ -70,14 +70,16 @@
   .content > :global(*) {
     min-width: 0;
   }
-  @media (max-width: 760px) {
+  /* <= 900px: NavRail is an off-canvas drawer (fixed, out of flow), so one column. */
+  @media (max-width: 900px) {
     .app {
       grid-template-columns: 1fr;
     }
+  }
+  @media (max-width: 760px) {
     .content {
       padding-left: max(16px, env(safe-area-inset-left));
       padding-right: max(16px, env(safe-area-inset-right));
-      padding-bottom: 96px;
       max-width: 100%;
     }
     .content > :global(*) {

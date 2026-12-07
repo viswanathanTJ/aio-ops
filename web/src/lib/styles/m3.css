@@ -502,6 +502,13 @@ dialog.modal .actions {
   }
 }
 
+/* Nav drawer (<= 900px, NavRail): lock page scroll while it is open. Class-driven, no style attribute. */
+@media (max-width: 900px) {
+  html:has(nav.rail.open) {
+    overflow: hidden;
+  }
+}
+
 /* Safe areas for the top bar and content gutters live in TopBar.svelte / AppShell.svelte (scoped, so they win). */
 
 /* ---- Touch sizing (M0d-1 Task 5) ----------------------------------------------------------------- */
