@@ -110,10 +110,14 @@ pub enum Destination {
 }
 
 /// Limits the calling thread, and every thread it starts afterwards, to at
-/// most `max` of the CPUs it may use now (sched_setaffinity). rustic_core
-/// sizes its pariter pools from `std::thread::available_parallelism()`, which
-/// reads this mask, so the worker calls this first, before any runtime or pool
-/// exists. Needs no cgroup delegation. Returns the CPUs kept (>= 1).
+/// most `max` of the CPUs it may use now (sched_setaffinity). Returns the
+/// CPUs kept (>= 1).
+///
+/// Measurement probe only: set from inside the test process this did NOT
+/// bound backup peak RSS (294-332 MB on the G1 fixture vs 150-174 MB with
+/// whole-process `taskset`), so it is not the shipped G4 cap. The shipped cap
+/// is whole-process affinity from exec time (`AllowedCPUs=`, or the
+/// supervisor's `sched_setaffinity` in `pre_exec`); see ADR 0010 Follow-up.
 ///
 /// # Errors
 /// If the affinity mask cannot be read or set.
