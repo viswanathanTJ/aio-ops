@@ -86,6 +86,11 @@ pub struct Sampler {
     store: MetricsStore,
     series: HashMap<String, Series>,
     rejected: HashSet<String>,
+    /// Chunks and hours before these starts were flushed and dropped. A late
+    /// sample for them is ignored: recreating the chunk would be a fresh NaN
+    /// buffer that the next flush writes over the stored row.
+    flushed_chunk_before: i64,
+    flushed_hour_before: i64,
 }
 
 impl Sampler {
@@ -94,6 +99,8 @@ impl Sampler {
             store,
             series: HashMap::new(),
             rejected: HashSet::new(),
+            flushed_chunk_before: i64::MIN,
+            flushed_hour_before: i64::MIN,
         }
     }
 
@@ -103,6 +110,9 @@ impl Sampler {
         let slot = (((ts - start) / RAW_STEP_S) as usize).min(RAW_SLOTS - 1);
         let hour = ts.div_euclid(HOUR_S) * HOUR_S;
         let minute = (((ts - hour) / MINUTE_S) as usize).min(MINUTES_PER_HOUR - 1);
+        if start < self.flushed_chunk_before || hour < self.flushed_hour_before {
+            return;
+        }
         for s in samples {
             if s.value.is_nan() || self.rejected.contains(s.key.as_str()) {
                 continue;
@@ -199,6 +209,8 @@ impl Sampler {
         }
 
         let (cur_chunk, cur_hour) = (chunk_start(now), now.div_euclid(HOUR_S) * HOUR_S);
+        self.flushed_chunk_before = self.flushed_chunk_before.max(cur_chunk);
+        self.flushed_hour_before = self.flushed_hour_before.max(cur_hour);
         for s in self.series.values_mut() {
             s.raw.retain(|start, _| *start >= cur_chunk);
             s.hours.retain(|start, _| *start >= cur_hour);
@@ -231,7 +243,14 @@ impl Sampler {
             .fetch_optional(&self.store.pool)
             .await?;
             if let Some((b,)) = blob {
-                let stored = unpack_raw(&b)?;
+                let Ok(stored) = unpack_raw(&b) else {
+                    tracing::warn!(
+                        series_id = id,
+                        chunk_start = start,
+                        "ignoring corrupt raw chunk"
+                    );
+                    continue;
+                };
                 if let Some(c) = self.series.get_mut(key).and_then(|s| s.raw.get_mut(&start)) {
                     for (slot, v) in c.values.iter_mut().zip(stored) {
                         if slot.is_nan() {
@@ -250,7 +269,14 @@ impl Sampler {
             .fetch_optional(&self.store.pool)
             .await?;
             if let Some((b,)) = blob {
-                let stored = unpack_aggs(&b, MINUTES_PER_HOUR)?;
+                let Ok(stored) = unpack_aggs(&b, MINUTES_PER_HOUR) else {
+                    tracing::warn!(
+                        series_id = id,
+                        hour_start = start,
+                        "ignoring corrupt 1m row"
+                    );
+                    continue;
+                };
                 if let Some(h) = self
                     .series
                     .get_mut(key)

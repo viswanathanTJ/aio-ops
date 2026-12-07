@@ -4,7 +4,10 @@ use std::{
 };
 
 use aio_ops_metrics::{
-    collect::{HostCollector, Sample, find_agent_pid},
+    collect::{
+        HostCollector, Sample, UNIT_BPS, UNIT_BYTES, UNIT_CELSIUS, UNIT_LOAD, UNIT_PCT,
+        find_agent_pid,
+    },
     proc::{ProcRoot, diskstats, facts, hwmon, loadavg, meminfo, netdev, stat, utmp},
 };
 
@@ -307,4 +310,31 @@ fn agent_rss_sampled_when_agent_found_and_rescanned_every_5_min() {
         get(&c.sample(1300), "self.agent_rss"),
         Some(7168.0 * 1024.0)
     );
+}
+
+#[test]
+fn units_use_the_ui_vocabulary() {
+    let live = Live::new();
+    let mut c = HostCollector::new(live.root());
+    c.sample(1000);
+    live.overlay("t1");
+    let s = c.sample(1010);
+    let unit = |k: &str| s.iter().find(|x| x.key.as_str() == k).unwrap().unit;
+    assert_eq!(unit("host.cpu.total"), UNIT_PCT);
+    assert_eq!(unit("host.mem.used_pct"), UNIT_PCT);
+    assert_eq!(unit("self.server_cpu_pct"), UNIT_PCT);
+    assert_eq!(unit("host.load.1"), UNIT_LOAD);
+    assert_eq!(unit("host.mem.used"), UNIT_BYTES);
+    assert_eq!(unit("self.server_rss"), UNIT_BYTES);
+    assert_eq!(unit("host.net.eth0.rx_bps"), UNIT_BPS);
+    assert_eq!(unit("host.diskio.sda.read_bps"), UNIT_BPS);
+    assert_eq!(UNIT_PCT, "pct");
+    assert_eq!(UNIT_BPS, "bps");
+    assert_eq!(UNIT_CELSIUS, "celsius");
+    let first = HostCollector::new(t0()).sample(1000);
+    let temp = first
+        .iter()
+        .find(|x| x.key.as_str().starts_with("host.temp."))
+        .unwrap();
+    assert_eq!(temp.unit, UNIT_CELSIUS);
 }

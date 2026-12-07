@@ -9,6 +9,14 @@ use crate::{
     proc::{ProcRoot, diskstats, hwmon, kv_first_token, loadavg, meminfo, netdev, selfstat, stat},
 };
 
+/// Unit of every percentage series (cpu, mem.used_pct, self cpu).
+pub const UNIT_PCT: &str = "pct";
+pub const UNIT_LOAD: &str = "load";
+pub const UNIT_BYTES: &str = "bytes";
+/// Bytes per second (network and disk rates).
+pub const UNIT_BPS: &str = "bps";
+pub const UNIT_CELSIUS: &str = "celsius";
+
 /// Seconds between host samples.
 pub const DEFAULT_INTERVAL_S: i64 = 10;
 /// A gap longer than this many intervals between two counter readings drops
@@ -81,37 +89,37 @@ impl HostCollector {
 
         self.cpu(ts, &mut out);
         if let Some([a, b, c]) = loadavg::read(&self.root) {
-            push(&mut out, "host.load.1", Kind::Gauge, "load", a);
-            push(&mut out, "host.load.5", Kind::Gauge, "load", b);
-            push(&mut out, "host.load.15", Kind::Gauge, "load", c);
+            push(&mut out, "host.load.1", Kind::Gauge, UNIT_LOAD, a);
+            push(&mut out, "host.load.5", Kind::Gauge, UNIT_LOAD, b);
+            push(&mut out, "host.load.15", Kind::Gauge, UNIT_LOAD, c);
         }
         if let Some(m) = meminfo::read(&self.root) {
             push(
                 &mut out,
                 "host.mem.used_pct",
                 Kind::Gauge,
-                "percent",
+                UNIT_PCT,
                 m.used_pct(),
             );
             push(
                 &mut out,
                 "host.mem.used",
                 Kind::Gauge,
-                "bytes",
+                UNIT_BYTES,
                 m.used as f32,
             );
             push(
                 &mut out,
                 "host.mem.cache",
                 Kind::Gauge,
-                "bytes",
+                UNIT_BYTES,
                 m.cache as f32,
             );
             push(
                 &mut out,
                 "host.mem.swap_used",
                 Kind::Gauge,
-                "bytes",
+                UNIT_BYTES,
                 m.swap_used as f32,
             );
         }
@@ -123,7 +131,7 @@ impl HostCollector {
                     &mut out,
                     &format!("host.net.{}.rx_bps", i.name),
                     Kind::Rate,
-                    "bytes_per_s",
+                    UNIT_BPS,
                     v as f32,
                 );
             }
@@ -132,7 +140,7 @@ impl HostCollector {
                     &mut out,
                     &format!("host.net.{}.tx_bps", i.name),
                     Kind::Rate,
-                    "bytes_per_s",
+                    UNIT_BPS,
                     v as f32,
                 );
             }
@@ -145,7 +153,7 @@ impl HostCollector {
                     &mut out,
                     &format!("host.diskio.{}.read_bps", d.name),
                     Kind::Rate,
-                    "bytes_per_s",
+                    UNIT_BPS,
                     v as f32,
                 );
             }
@@ -154,7 +162,7 @@ impl HostCollector {
                     &mut out,
                     &format!("host.diskio.{}.write_bps", d.name),
                     Kind::Rate,
-                    "bytes_per_s",
+                    UNIT_BPS,
                     v as f32,
                 );
             }
@@ -165,7 +173,7 @@ impl HostCollector {
                     &mut out,
                     &format!("host.temp.{}", t.sensor),
                     Kind::Gauge,
-                    "celsius",
+                    UNIT_CELSIUS,
                     t.celsius,
                 );
             }
@@ -185,9 +193,9 @@ impl HostCollector {
             return;
         }
         if let Some((pct, iowait, steal)) = cpu_pcts(&prev.total, &cur.total) {
-            push(out, "host.cpu.total", Kind::Gauge, "percent", pct);
-            push(out, "host.cpu.iowait", Kind::Gauge, "percent", iowait);
-            push(out, "host.cpu.steal", Kind::Gauge, "percent", steal);
+            push(out, "host.cpu.total", Kind::Gauge, UNIT_PCT, pct);
+            push(out, "host.cpu.iowait", Kind::Gauge, UNIT_PCT, iowait);
+            push(out, "host.cpu.steal", Kind::Gauge, UNIT_PCT, steal);
         }
         for (n, now) in &cur.cores {
             let before = prev.cores.iter().find(|(m, _)| m == n).map(|(_, t)| t);
@@ -196,7 +204,7 @@ impl HostCollector {
                     out,
                     &format!("host.cpu.core.{n}"),
                     Kind::Gauge,
-                    "percent",
+                    UNIT_PCT,
                     pct,
                 );
             }
@@ -205,7 +213,7 @@ impl HostCollector {
 
     fn own_process(&mut self, ts: i64, out: &mut Vec<Sample>) {
         if let Some(rss) = selfstat::self_rss(&self.root) {
-            push(out, "self.server_rss", Kind::Gauge, "bytes", rss as f32);
+            push(out, "self.server_rss", Kind::Gauge, UNIT_BYTES, rss as f32);
         }
         if let Some(ticks) = selfstat::cpu_ticks(&self.root)
             && let Some(per_s) = self.rate("self.cpu".into(), ts, ticks)
@@ -215,7 +223,7 @@ impl HostCollector {
                 out,
                 "self.server_cpu_pct",
                 Kind::Gauge,
-                "percent",
+                UNIT_PCT,
                 pct as f32,
             );
         }
@@ -228,7 +236,7 @@ impl HostCollector {
         }
         if let Some(pid) = self.agent_pid {
             match selfstat::pid_rss(&self.root, pid) {
-                Some(rss) => push(out, "self.agent_rss", Kind::Gauge, "bytes", rss as f32),
+                Some(rss) => push(out, "self.agent_rss", Kind::Gauge, UNIT_BYTES, rss as f32),
                 // The process went away: look again on the next call.
                 None => self.agent_scanned_at = None,
             }
@@ -237,21 +245,19 @@ impl HostCollector {
 }
 
 /// `(total busy %, iowait %, steal %)` between two snapshots; `None` on a
-/// counter decrease or no elapsed ticks.
+/// counter decrease, no elapsed ticks, or deltas that do not add up (idle,
+/// iowait or steal exceeding the total delta).
 fn cpu_pcts(a: &stat::CpuTimes, b: &stat::CpuTimes) -> Option<(f32, f32, f32)> {
-    if b.total < a.total || b.idle < a.idle || b.iowait < a.iowait || b.steal < a.steal {
+    let total = b.total.checked_sub(a.total).filter(|&t| t > 0)?;
+    let idle = b.idle.checked_sub(a.idle)?;
+    let iowait = b.iowait.checked_sub(a.iowait)?;
+    let steal = b.steal.checked_sub(a.steal)?;
+    let busy = total.checked_sub(idle)?;
+    if iowait > total || steal > total {
         return None;
     }
-    let dt = (b.total - a.total) as f64;
-    if dt == 0.0 {
-        return None;
-    }
-    let pct = |d: u64| (d as f64 / dt * 100.0) as f32;
-    Some((
-        pct(dt as u64 - (b.idle - a.idle)),
-        pct(b.iowait - a.iowait),
-        pct(b.steal - a.steal),
-    ))
+    let pct = |d: u64| (d as f64 / total as f64 * 100.0) as f32;
+    Some((pct(busy), pct(iowait), pct(steal)))
 }
 
 /// Keys that cannot be built (control characters, over 256 bytes) are dropped.
@@ -292,4 +298,29 @@ fn is_agent(root: &ProcRoot, pid: u32) -> bool {
     root.read(&format!("proc/{pid}/status"))
         .and_then(|s| kv_first_token(&s, "Uid")?.parse::<u32>().ok())
         == Some(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(total: u64, idle: u64, iowait: u64, steal: u64) -> stat::CpuTimes {
+        stat::CpuTimes {
+            total,
+            idle,
+            iowait,
+            steal,
+        }
+    }
+
+    #[test]
+    fn cpu_pcts_rejects_inconsistent_deltas() {
+        let a = t(1000, 800, 10, 0);
+        // Idle moved by 500 while the total moved by 100.
+        assert_eq!(cpu_pcts(&a, &t(1100, 1300, 10, 0)), None);
+        assert_eq!(cpu_pcts(&a, &t(1100, 850, 200, 0)), None);
+        assert_eq!(cpu_pcts(&a, &t(1100, 850, 10, 200)), None);
+        assert_eq!(cpu_pcts(&a, &t(1000, 800, 10, 0)), None);
+        assert_eq!(cpu_pcts(&a, &t(1100, 900, 20, 0)), Some((0.0, 10.0, 0.0)));
+    }
 }

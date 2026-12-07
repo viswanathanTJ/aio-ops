@@ -1,10 +1,11 @@
 use aio_ops_metrics::{
     Kind, MAX_SERIES, MetricsStore, SeriesKey,
-    collect::Sample,
+    collect::{Sample, UNIT_LOAD},
     query::Point,
     sampler::Sampler,
     schedule::{GuardChange, ResourceGuard, next_flush, next_retention, next_rollup},
 };
+use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
 
 /// A chunk start (multiple of 600) 20 minutes into its hour.
 const T: i64 = 1_700_000_400;
@@ -18,7 +19,7 @@ fn sample(k: &str, value: f32) -> Sample {
     Sample {
         key: key(k),
         kind: Kind::Gauge,
-        unit: "load",
+        unit: UNIT_LOAD,
         value,
     }
 }
@@ -235,4 +236,61 @@ fn guard_short_spike_does_not_activate() {
     assert_eq!(g.observe(1000, 150 * MIB), GuardChange::None);
     assert_eq!(g.observe(1400, 150 * MIB), GuardChange::None);
     assert!(!g.active());
+}
+
+#[tokio::test]
+async fn late_sample_after_flush_does_not_clobber_stored_rows() {
+    let (_d, _p, store) = open().await;
+    let mut s = Sampler::new(store.clone());
+    s.record(T, vec![sample("host.load.1", 1.0)]);
+    s.flush(T + 600).await.unwrap();
+    // The chunk at T was flushed and dropped; a straggler for it is ignored.
+    s.record(T + 599, vec![sample("host.load.1", 9.0)]);
+    s.flush(T + 660).await.unwrap();
+    assert_eq!(present(&raw(&store, "host.load.1").await), [(T, 1.0)]);
+    assert_eq!(present(&minutes(&store, "host.load.1").await), [(T, 1.0)]);
+
+    // Same for an hour that was dropped: T is 20 min into its hour, so the
+    // hour ends at T + 2400.
+    s.record(T + 3000, vec![sample("host.load.1", 5.0)]);
+    s.flush(T + 3060).await.unwrap();
+    s.record(T + 599, vec![sample("host.load.1", 9.0)]);
+    s.flush(T + 3120).await.unwrap();
+    assert_eq!(
+        present(&minutes(&store, "host.load.1").await),
+        [(T, 1.0), (T + 3000, 5.0)]
+    );
+}
+
+#[tokio::test]
+async fn corrupt_stored_blob_is_treated_as_empty() {
+    let (_d, path, store) = open().await;
+    let id = store
+        .ensure_series(&key("host.load.1"), Kind::Gauge, UNIT_LOAD, T)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut c = SqliteConnectOptions::new()
+        .filename(&path)
+        .connect()
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO metric_raw (series_id, chunk_start, samples) VALUES (?, ?, x'0102')")
+        .bind(id)
+        .bind(T)
+        .execute(&mut c)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO metric_1m (series_id, hour_start, samples) VALUES (?, ?, x'0102')")
+        .bind(id)
+        .bind(T - 1200)
+        .execute(&mut c)
+        .await
+        .unwrap();
+    // A fresh sampler (restart) seeds from the corrupt rows and still flushes.
+    let mut s = Sampler::new(store.clone());
+    s.record(T + 10, vec![sample("host.load.1", 3.0)]);
+    s.flush(T + 60).await.unwrap();
+    assert_eq!(present(&raw(&store, "host.load.1").await), [(T + 10, 3.0)]);
+    assert_eq!(present(&minutes(&store, "host.load.1").await), [(T, 3.0)]);
 }
