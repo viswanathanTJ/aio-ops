@@ -41,6 +41,10 @@ for (const device of ['Pixel 7', 'iPhone 14'] as PhoneName[]) {
         return hit !== null && el.contains(hit);
       });
       expect(topmost, 'hamburger is the topmost element at its centre while the drawer is open').toBe(true);
+      const b = await burger.boundingBox();
+      const l = await page.locator('nav.rail .panel .logo').boundingBox();
+      expect(b && l, 'hamburger and logo both measured').toBeTruthy();
+      expect(l!.x, 'drawer logo starts right of the close button').toBeGreaterThanOrEqual(b!.x + b!.width);
 
       // Esc closes and refocuses the hamburger.
       await page.keyboard.press('Escape');
