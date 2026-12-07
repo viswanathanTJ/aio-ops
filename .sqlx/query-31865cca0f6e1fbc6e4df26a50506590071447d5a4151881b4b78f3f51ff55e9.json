@@ -1,0 +1,146 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT s.id AS \"id!\", s.owner_kind, s.owner_id, s.field, s.version, s.ciphertext, s.wrapped_dek, s.sk_id, s.created_at, s.created_by, s.superseded_at FROM vault_system_secrets s WHERE s.version = ( SELECT MAX(t.version) FROM vault_system_secrets t WHERE t.owner_kind = s.owner_kind AND t.owner_id = s.owner_id AND t.field = s.field) ORDER BY s.created_at DESC, s.id DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_system_secrets",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "owner_kind",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_system_secrets",
+            "name": "owner_kind"
+          }
+        }
+      },
+      {
+        "name": "owner_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_system_secrets",
+            "name": "owner_id"
+          }
+        }
+      },
+      {
+        "name": "field",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_system_secrets",
+            "name": "field"
+          }
+        }
+      },
+      {
+        "name": "version",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "vault_system_secrets",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "name": "ciphertext",
+        "ordinal": 5,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "vault_system_secrets",
+            "name": "ciphertext"
+          }
+        }
+      },
+      {
+        "name": "wrapped_dek",
+        "ordinal": 6,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "vault_system_secrets",
+            "name": "wrapped_dek"
+          }
+        }
+      },
+      {
+        "name": "sk_id",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_system_secrets",
+            "name": "sk_id"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "vault_system_secrets",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "created_by",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_system_secrets",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "name": "superseded_at",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "vault_system_secrets",
+            "name": "superseded_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "31865cca0f6e1fbc6e4df26a50506590071447d5a4151881b4b78f3f51ff55e9"
+}

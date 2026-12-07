@@ -1,0 +1,692 @@
+// Owned by M3 vault (contracts §h). Other lanes: do not edit.
+//! `VaultStore`: startup, the stub-to-system-key rewrap, system secrets under
+//! the SK and the redaction feed. Every key and value is generated at run time.
+
+use std::sync::{Arc, Mutex};
+
+use aio_ops_audit::{Audit, LocalKey};
+use aio_ops_core::Clock;
+use aio_ops_db::sqlx::{self, SqlitePool};
+use aio_ops_redact::KnownValues;
+use aio_ops_secrets::{
+    EnvTargetRef, LocalSealedStore, OwnerKind, SecretError, SecretStore, SecretValue,
+    SystemSecretRef, VaultEvent, VaultState,
+};
+use aio_ops_vault::crypto::{Key32, envelope_seal, fingerprint};
+use aio_ops_vault::repo::{keys::KeyRow, projects::ProjectRow, values::NewValue};
+use aio_ops_vault::store::{StartReport, VaultStore};
+use aio_ops_vault::{aad, repo};
+use time::OffsetDateTime;
+
+/// A clock that only moves when told to.
+struct FakeClock(Mutex<OffsetDateTime>);
+
+impl FakeClock {
+    fn new() -> Self {
+        Self(Mutex::new(
+            OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap(),
+        ))
+    }
+}
+
+impl Clock for FakeClock {
+    fn now(&self) -> OffsetDateTime {
+        *self.0.lock().unwrap()
+    }
+}
+
+struct Env {
+    _dir: tempfile::TempDir,
+    pool: SqlitePool,
+    key: Arc<LocalKey>,
+    audit: Arc<Audit>,
+    clock: Arc<FakeClock>,
+    known: &'static KnownValues,
+}
+
+impl Env {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = aio_ops_db::open(&dir.path().join("t.db")).await.unwrap();
+        let key = Arc::new(LocalKey::load_or_create(&dir.path().join("local.key")).unwrap());
+        let clock = Arc::new(FakeClock::new());
+        let audit = Arc::new(Audit::new(pool.clone(), key.clone(), clock.clone()));
+        let known: &'static KnownValues = Box::leak(Box::new(KnownValues::new()));
+        Self {
+            _dir: dir,
+            pool,
+            key,
+            audit,
+            clock,
+            known,
+        }
+    }
+
+    fn store(&self) -> VaultStore {
+        VaultStore::new(
+            self.key.clone(),
+            self.pool.clone(),
+            self.audit.clone(),
+            self.clock.clone(),
+        )
+        .with_known(self.known)
+    }
+
+    fn stub(&self) -> LocalSealedStore {
+        LocalSealedStore::new(self.key.clone(), self.pool.clone())
+    }
+
+    async fn count(&self, sql: &'static str) -> i64 {
+        sqlx::query_scalar(sql).fetch_one(&self.pool).await.unwrap()
+    }
+
+    async fn stub_rows(&self) -> i64 {
+        self.count("SELECT COUNT(*) FROM sealed_secrets").await
+    }
+
+    async fn vault_rows(&self) -> i64 {
+        self.count("SELECT COUNT(*) FROM vault_system_secrets")
+            .await
+    }
+
+    async fn audits(&self, action: &str) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE action = ?")
+            .bind(action)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    /// `(version, live)` of every vault row of the field, oldest first.
+    async fn vault_versions(&self, r: &SystemSecretRef) -> Vec<(i64, bool)> {
+        sqlx::query_as(
+            "SELECT version, superseded_at IS NULL FROM vault_system_secrets \
+             WHERE owner_kind = ? AND owner_id = ? AND field = ? ORDER BY version",
+        )
+        .bind(r.owner_kind.as_str())
+        .bind(&r.owner_id)
+        .bind(&r.field)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap()
+    }
+}
+
+fn sref(owner_id: &str, field: &str) -> SystemSecretRef {
+    SystemSecretRef {
+        owner_kind: OwnerKind::AlertChannel,
+        owner_id: owner_id.to_owned(),
+        field: field.to_owned(),
+    }
+}
+
+/// A fresh value of exactly `len` characters, built at run time.
+fn value(len: usize) -> String {
+    let mut s = String::new();
+    while s.len() < len {
+        // The random part only: ULIDs made in the same millisecond share a prefix.
+        s.push_str(&format!("{:020x}", ulid::Ulid::generate().random()));
+    }
+    s.truncate(len);
+    s
+}
+
+async fn put(
+    pool: &SqlitePool,
+    store: &dyn SecretStore,
+    r: &SystemSecretRef,
+    v: &str,
+) -> Result<u32, SecretError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let out = store
+        .put_system(&mut tx, r, SecretValue::from_str(v), "system:test")
+        .await;
+    if out.is_ok() {
+        tx.commit().await.unwrap();
+    }
+    out
+}
+
+async fn get(store: &dyn SecretStore, r: &SystemSecretRef) -> String {
+    let v = store.get_system(r).await.unwrap();
+    String::from_utf8(v.expose().to_vec()).unwrap()
+}
+
+#[tokio::test]
+async fn no_key_is_not_set_up_and_uses_stub() {
+    let env = Env::new().await;
+    let store = env.store();
+    let report: StartReport = store.start(None).await.unwrap();
+    assert_eq!(report.state, VaultState::NotSetUp);
+    assert!(!report.initialized);
+    assert_eq!(report.reason, None);
+    assert_eq!(store.state(), VaultState::NotSetUp);
+    assert!(store.system_available());
+    assert!(matches!(store.keys(), Err(SecretError::NotSetUp)));
+
+    let r = sref("chan-1", "secret_json");
+    let v = value(20);
+    assert_eq!(put(&env.pool, &store, &r, &v).await.unwrap(), 1);
+    assert_eq!(env.stub_rows().await, 1);
+    assert_eq!(env.vault_rows().await, 0);
+    assert_eq!(get(&store, &r).await, v);
+    assert!(store.has_system(&r).await.unwrap());
+}
+
+#[tokio::test]
+async fn first_start_initialises_and_audits() {
+    let env = Env::new().await;
+    let uk = Key32::random();
+    let store = env.store();
+    let mut events = store.subscribe();
+    let report = store
+        .start(Some(Key32::from_slice(uk.expose()).unwrap()))
+        .await
+        .unwrap();
+    assert_eq!(report.state, VaultState::NeedsRecoveryKit);
+    assert!(report.initialized);
+    assert_eq!(report.migrated, 0);
+    assert_eq!(store.state(), VaultState::NeedsRecoveryKit);
+    assert!(store.system_available());
+    assert!(store.keys().is_ok());
+    assert_eq!(events.try_recv().unwrap(), VaultEvent::Unlocked);
+
+    assert_eq!(env.audits("vault.initialized").await, 1);
+    let (kind, id): (String, Option<String>) = sqlx::query_as(
+        "SELECT actor_kind, actor_id FROM audit_log WHERE action = 'vault.initialized'",
+    )
+    .fetch_one(&env.pool)
+    .await
+    .unwrap();
+    assert_eq!((kind.as_str(), id.as_deref()), ("system", Some("vault")));
+
+    // A second start loads the keyring; nothing is re-initialised or re-audited.
+    let again = env.store();
+    let report = again.start(Some(uk)).await.unwrap();
+    assert_eq!(report.state, VaultState::NeedsRecoveryKit);
+    assert!(!report.initialized);
+    assert_eq!(env.audits("vault.initialized").await, 1);
+    assert_eq!(again.keys().unwrap().sk_id(), store.keys().unwrap().sk_id());
+}
+
+#[tokio::test]
+async fn stub_rows_readable_in_every_phase() {
+    let env = Env::new().await;
+    let r = sref("chan-1", "secret_json");
+    let (old, newest) = (value(24), value(24));
+    // Written by another lane before M3a, straight through the stub.
+    let stub = env.stub();
+    put(&env.pool, &stub, &r, &old).await.unwrap();
+    put(&env.pool, &stub, &r, &newest).await.unwrap();
+
+    // (a) Upgraded server with no unlock key.
+    let a = env.store();
+    a.start(None).await.unwrap();
+    assert_eq!(get(&a, &r).await, newest);
+
+    // (b) The key appeared but the rewrap has not run yet.
+    let uk = Key32::random();
+    let b = env.store();
+    let report = b
+        .load_keyring(Some(Key32::from_slice(uk.expose()).unwrap()))
+        .await
+        .unwrap();
+    assert_eq!(report.state, VaultState::NeedsRecoveryKit);
+    assert_eq!(env.stub_rows().await, 2);
+    assert_eq!(get(&b, &r).await, newest);
+    assert!(b.has_system(&r).await.unwrap());
+
+    // (c) After the rewrap.
+    assert_eq!(b.rewrap_stub().await.unwrap(), 1);
+    assert_eq!(env.stub_rows().await, 0);
+    assert_eq!(env.vault_versions(&r).await, vec![(1, false), (2, true)]);
+    assert_eq!(get(&b, &r).await, newest);
+
+    // A later start re-runs nothing and keeps the newest version.
+    let c = env.store();
+    let report = c.start(Some(uk)).await.unwrap();
+    assert_eq!(report.migrated, 0);
+    assert_eq!(get(&c, &r).await, newest);
+    assert_eq!(env.audits("vault.legacy_migrated").await, 1);
+}
+
+#[tokio::test]
+async fn rewrap_is_idempotent_and_resumes() {
+    let env = Env::new().await;
+    let stub = env.stub();
+    let alpha = sref("owner-alpha", "secret_json");
+    let bravo = sref("owner-bravo", "secret_json");
+    let alpha_vals = [value(20), value(20)];
+    let bravo_vals = [value(20), value(20), value(20)];
+    for v in &alpha_vals {
+        put(&env.pool, &stub, &alpha, v).await.unwrap();
+    }
+    for v in &bravo_vals {
+        put(&env.pool, &stub, &bravo, v).await.unwrap();
+    }
+    // The second group's transaction fails at its audit row.
+    sqlx::query(
+        "CREATE TRIGGER block_audit BEFORE INSERT ON audit_log \
+         WHEN NEW.summary LIKE '%owner-bravo%' BEGIN SELECT RAISE(ABORT, 'x'); END",
+    )
+    .execute(&env.pool)
+    .await
+    .unwrap();
+
+    let store = env.store();
+    let report = store.start(Some(Key32::random())).await.unwrap();
+    assert_eq!(report.migrated, 1);
+    assert_eq!(
+        env.vault_versions(&alpha).await,
+        vec![(1, false), (2, true)]
+    );
+    assert!(env.vault_versions(&bravo).await.is_empty());
+    assert_eq!(env.stub_rows().await, 3);
+    assert_eq!(get(&store, &alpha).await, alpha_vals[1]);
+    // Crash window: still readable from the stub.
+    assert_eq!(get(&store, &bravo).await, bravo_vals[2]);
+
+    // A write between the failed and the next rewrap continues the version.
+    let fourth = value(20);
+    assert_eq!(put(&env.pool, &store, &bravo, &fourth).await.unwrap(), 4);
+    assert_eq!(env.stub_rows().await, 3);
+
+    sqlx::query("DROP TRIGGER block_audit")
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    assert_eq!(store.rewrap_stub().await.unwrap(), 1);
+    assert_eq!(store.rewrap_stub().await.unwrap(), 0);
+    assert_eq!(env.stub_rows().await, 0);
+    assert_eq!(
+        env.vault_versions(&bravo).await,
+        vec![(1, false), (2, false), (3, false), (4, true)]
+    );
+    assert_eq!(get(&store, &bravo).await, fourth);
+    assert_eq!(get(&store, &alpha).await, alpha_vals[1]);
+    assert_eq!(env.audits("vault.legacy_migrated").await, 2);
+    // Summaries name the group only.
+    let summaries: Vec<String> =
+        sqlx::query_scalar("SELECT summary FROM audit_log WHERE action = 'vault.legacy_migrated'")
+            .fetch_all(&env.pool)
+            .await
+            .unwrap();
+    for s in &summaries {
+        for v in alpha_vals.iter().chain(&bravo_vals) {
+            assert!(!s.contains(v.as_str()));
+        }
+        assert!(s.contains("alert_channel") && s.contains("secret_json"));
+    }
+}
+
+#[tokio::test]
+async fn put_after_setup_goes_under_sk_and_version_continues() {
+    let env = Env::new().await;
+    let stub = env.stub();
+    let r = sref("chan-1", "secret_json");
+    put(&env.pool, &stub, &r, &value(20)).await.unwrap();
+    put(&env.pool, &stub, &r, &value(20)).await.unwrap();
+
+    let store = env.store();
+    store.load_keyring(Some(Key32::random())).await.unwrap();
+    let third = value(20);
+    assert_eq!(put(&env.pool, &store, &r, &third).await.unwrap(), 3);
+    assert_eq!(env.vault_versions(&r).await, vec![(3, true)]);
+    // The stub is never written once the keys are loaded.
+    assert_eq!(env.stub_rows().await, 2);
+    assert_eq!(get(&store, &r).await, third);
+
+    assert_eq!(store.rewrap_stub().await.unwrap(), 1);
+    assert_eq!(
+        env.vault_versions(&r).await,
+        vec![(1, false), (2, false), (3, true)]
+    );
+    assert_eq!(get(&store, &r).await, third);
+
+    // Keep 5.
+    let mut last = String::new();
+    for want in 4..=8 {
+        last = value(20);
+        assert_eq!(put(&env.pool, &store, &r, &last).await.unwrap(), want);
+    }
+    let versions: Vec<i64> = env.vault_versions(&r).await.iter().map(|v| v.0).collect();
+    assert_eq!(versions, vec![4, 5, 6, 7, 8]);
+    assert_eq!(get(&store, &r).await, last);
+    assert_eq!(env.stub_rows().await, 0);
+
+    // delete_system covers both tables.
+    put(&env.pool, &stub, &sref("chan-1", "other"), &value(20))
+        .await
+        .unwrap();
+    let mut tx = env.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    store
+        .delete_system(&mut tx, OwnerKind::AlertChannel, "chan-1")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!((env.stub_rows().await, env.vault_rows().await), (0, 0));
+    assert!(!store.has_system(&r).await.unwrap());
+    assert!(matches!(
+        store.get_system(&r).await,
+        Err(SecretError::NotFound)
+    ));
+}
+
+#[tokio::test]
+async fn foreign_unlock_key_is_sealed_not_reinitialised() {
+    let env = Env::new().await;
+    let first = env.store();
+    first.start(Some(Key32::random())).await.unwrap();
+    let r = sref("chan-1", "secret_json");
+    put(&env.pool, &first, &r, &value(20)).await.unwrap();
+    let meta_before: (String, String, Vec<u8>, String) =
+        sqlx::query_as("SELECT mk_id, sk_id, mk_verifier, state FROM vault_meta")
+            .fetch_one(&env.pool)
+            .await
+            .unwrap();
+    let slots_before = env.count("SELECT COUNT(*) FROM vault_keyring").await;
+
+    let store = env.store();
+    let seen: Arc<Mutex<Vec<VaultEvent>>> = Arc::default();
+    let sink = seen.clone();
+    store.emit_hook(Arc::new(move |e| sink.lock().unwrap().push(e)));
+    let report = store.start(Some(Key32::random())).await.unwrap();
+    assert_eq!(report.state, VaultState::Sealed);
+    assert_eq!(report.reason, Some("wrong_unlock_key"));
+    assert!(!report.initialized);
+    assert_eq!(store.state(), VaultState::Sealed);
+    assert_eq!(store.sealed_reason(), Some("wrong_unlock_key"));
+    assert!(!store.system_available());
+    assert!(matches!(store.keys(), Err(SecretError::Sealed)));
+    assert_eq!(*seen.lock().unwrap(), vec![VaultEvent::Sealed]);
+
+    let meta_after: (String, String, Vec<u8>, String) =
+        sqlx::query_as("SELECT mk_id, sk_id, mk_verifier, state FROM vault_meta")
+            .fetch_one(&env.pool)
+            .await
+            .unwrap();
+    assert_eq!(meta_before, meta_after);
+    assert_eq!(
+        env.count("SELECT COUNT(*) FROM vault_keyring").await,
+        slots_before
+    );
+    assert_eq!(env.audits("vault.initialized").await, 1);
+
+    assert!(matches!(
+        store.get_system(&r).await,
+        Err(SecretError::Sealed)
+    ));
+    assert!(matches!(
+        put(&env.pool, &store, &r, &value(20)).await,
+        Err(SecretError::Sealed)
+    ));
+    assert_eq!(env.stub_rows().await, 0);
+}
+
+#[tokio::test]
+async fn meta_without_key_is_sealed_no_stub_writes() {
+    let env = Env::new().await;
+    env.store().start(Some(Key32::random())).await.unwrap();
+    let r = sref("chan-1", "secret_json");
+
+    // Restart without the unlock key.
+    let store = env.store();
+    let report = store.start(None).await.unwrap();
+    assert_eq!(report.state, VaultState::Sealed);
+    assert_eq!(report.reason, Some("no_unlock_key"));
+    assert_eq!(store.sealed_reason(), Some("no_unlock_key"));
+    assert!(!store.system_available());
+    assert!(matches!(
+        put(&env.pool, &store, &r, &value(20)).await,
+        Err(SecretError::Sealed)
+    ));
+
+    // Before start (the hub serves the store before the vault task runs).
+    let early = env.store();
+    assert!(matches!(
+        put(&env.pool, &early, &r, &value(20)).await,
+        Err(SecretError::Sealed)
+    ));
+    assert_eq!(env.stub_rows().await, 0);
+    assert_eq!(env.vault_rows().await, 0);
+}
+
+#[tokio::test]
+async fn get_system_before_start_never_notfound_for_vault_rows() {
+    let env = Env::new().await;
+    let started = env.store();
+    started.start(Some(Key32::random())).await.unwrap();
+    let r = sref("chan-1", "secret_json");
+    put(&env.pool, &started, &r, &value(20)).await.unwrap();
+
+    let early = env.store();
+    assert!(matches!(
+        early.get_system(&r).await,
+        Err(SecretError::Sealed)
+    ));
+    assert!(matches!(
+        early.has_system(&r).await,
+        Err(SecretError::Sealed)
+    ));
+    // A field with no vault row falls back to the stub.
+    let other = sref("chan-2", "secret_json");
+    assert!(matches!(
+        early.get_system(&other).await,
+        Err(SecretError::NotFound)
+    ));
+    assert!(!early.has_system(&other).await.unwrap());
+}
+
+#[tokio::test]
+async fn pipe_in_stub_owner_id_stays_in_stub() {
+    let env = Env::new().await;
+    let stub = env.stub();
+    let odd = sref("a|b", "secret_json");
+    let fine = sref("chan-1", "secret_json");
+    let (odd_v, fine_v) = (value(20), value(20));
+    put(&env.pool, &stub, &odd, &odd_v).await.unwrap();
+    put(&env.pool, &stub, &fine, &fine_v).await.unwrap();
+
+    let store = env.store();
+    let report = store.start(Some(Key32::random())).await.unwrap();
+    assert_eq!(report.migrated, 1);
+    assert_eq!(env.stub_rows().await, 1);
+    assert_eq!(get(&store, &odd).await, odd_v);
+    assert_eq!(get(&store, &fine).await, fine_v);
+    assert!(store.has_system(&odd).await.unwrap());
+    // Such a field cannot be written under the SK, and never goes to the stub.
+    assert!(put(&env.pool, &store, &odd, &value(20)).await.is_err());
+    assert_eq!(env.stub_rows().await, 1);
+    assert_eq!(store.rewrap_stub().await.unwrap(), 0);
+}
+
+async fn add_value(
+    env: &Env,
+    store: &VaultStore,
+    project_id: &str,
+    name: &str,
+    kind: &str,
+    v: &str,
+) {
+    let keys = store.keys().unwrap();
+    let mut tx = env.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let key_id = ulid::Ulid::generate().to_string();
+    repo::keys::insert(
+        &mut tx,
+        &KeyRow {
+            id: key_id.clone(),
+            project_id: project_id.to_owned(),
+            name: name.to_owned(),
+            kind: kind.to_owned(),
+            exposure: "server_only".to_owned(),
+            revealable: false,
+            rotate_after_days: None,
+            note: None,
+            created_at: 1,
+            created_by: "user:test".to_owned(),
+            deleted_at: None,
+        },
+    )
+    .await
+    .unwrap();
+    let id = ulid::Ulid::generate().to_string();
+    let sealed = envelope_seal(
+        &keys.kek(),
+        &aad::dek(&id, keys.mk_id()).unwrap(),
+        &aad::value(&key_id, None, 1).unwrap(),
+        v.as_bytes(),
+    );
+    repo::values::insert(
+        &mut tx,
+        &NewValue {
+            id,
+            key_id: key_id.clone(),
+            env_id: None,
+            version: 1,
+            ciphertext: sealed.ciphertext,
+            wrapped_dek: sealed.wrapped_dek,
+            mk_id: keys.mk_id().to_owned(),
+            fp: fingerprint(&keys.fpk(), &key_id, v.as_bytes())
+                .unwrap()
+                .to_vec(),
+            is_empty: false,
+            is_placeholder: false,
+            tombstone: false,
+            source: "ui".to_owned(),
+            restored_from_version: None,
+            created_at: 1,
+            created_by: "user:test".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn feed_pushes_secrets_not_plain() {
+    let env = Env::new().await;
+    let uk = Key32::random();
+    let store = env.store();
+    store
+        .start(Some(Key32::from_slice(uk.expose()).unwrap()))
+        .await
+        .unwrap();
+    let project_id = ulid::Ulid::generate().to_string();
+    let mut tx = env.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    repo::projects::insert(
+        &mut tx,
+        &ProjectRow {
+            id: project_id.clone(),
+            slug: "shop".to_owned(),
+            name: "Shop".to_owned(),
+            kind: "external".to_owned(),
+            app_ref: None,
+            policy: "{}".to_owned(),
+            created_at: 1,
+            archived_at: None,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let long_secret = value(24);
+    let short_secret = value(6);
+    let plain = value(24);
+    let system = value(24);
+    add_value(
+        &env,
+        &store,
+        &project_id,
+        "PAYMENT_KEY",
+        "secret",
+        &long_secret,
+    )
+    .await;
+    add_value(&env, &store, &project_id, "PIN", "secret", &short_secret).await;
+    add_value(&env, &store, &project_id, "SITE_NAME", "plain", &plain).await;
+    put(&env.pool, &store, &sref("chan-1", "secret_json"), &system)
+        .await
+        .unwrap();
+    store.refresh_feed().await;
+
+    let line = format!("a={long_secret} b={short_secret} c={plain} d={system}");
+    let out = env.known.redact_known(&line).into_owned();
+    assert!(!out.contains(&long_secret));
+    assert!(!out.contains(&system));
+    assert!(out.contains(&short_secret));
+    assert!(out.contains(&plain));
+    // The process-wide set is untouched by an injected target.
+    assert!(
+        KnownValues::global()
+            .redact_known(&line)
+            .contains(&long_secret)
+    );
+
+    // A sealed store clears the source.
+    let sealed = env.store();
+    sealed.start(Some(Key32::random())).await.unwrap();
+    assert_eq!(sealed.state(), VaultState::Sealed);
+    assert_eq!(env.known.redact_known(&line), line);
+
+    // A new start with the right key feeds again.
+    env.store().start(Some(uk)).await.unwrap();
+    assert!(!env.known.redact_known(&line).contains(&long_secret));
+}
+
+#[tokio::test]
+async fn render_env_not_set_up() {
+    let env = Env::new().await;
+    let store = env.store();
+    store.start(Some(Key32::random())).await.unwrap();
+    let t = EnvTargetRef {
+        app: "shop".to_owned(),
+        env: "prod".to_owned(),
+    };
+    assert!(matches!(
+        store.render_env(&t).await,
+        Err(SecretError::NotSetUp)
+    ));
+    assert!(matches!(
+        store.mark_applied(&t, 1, "user:test").await,
+        Err(SecretError::NotSetUp)
+    ));
+    assert!(matches!(
+        store.env_state(&t).await,
+        Err(SecretError::NotSetUp)
+    ));
+}
+
+#[tokio::test]
+async fn damaged_keyring_is_sealed_not_reinitialised() {
+    let env = Env::new().await;
+    let uk = Key32::random();
+    env.store()
+        .start(Some(Key32::from_slice(uk.expose()).unwrap()))
+        .await
+        .unwrap();
+    let meta_before: (String, String, Vec<u8>) =
+        sqlx::query_as("SELECT mk_id, sk_id, mk_verifier FROM vault_meta")
+            .fetch_one(&env.pool)
+            .await
+            .unwrap();
+    sqlx::query("DELETE FROM vault_keyring")
+        .execute(&env.pool)
+        .await
+        .unwrap();
+
+    let store = env.store();
+    let report = store.start(Some(uk)).await.unwrap();
+    assert_eq!(report.state, VaultState::Sealed);
+    assert_eq!(report.reason, Some("keyring_damaged"));
+    assert!(!store.system_available());
+    assert_eq!(env.audits("vault.initialized").await, 1);
+    assert_eq!(env.count("SELECT COUNT(*) FROM vault_keyring").await, 0);
+    let meta_after: (String, String, Vec<u8>) =
+        sqlx::query_as("SELECT mk_id, sk_id, mk_verifier FROM vault_meta")
+            .fetch_one(&env.pool)
+            .await
+            .unwrap();
+    assert_eq!(meta_before, meta_after);
+}

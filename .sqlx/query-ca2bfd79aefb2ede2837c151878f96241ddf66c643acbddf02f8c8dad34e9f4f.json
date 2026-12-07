@@ -1,0 +1,194 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT v.id AS \"id!\", v.key_id, v.env_id, v.version, v.ciphertext, v.wrapped_dek, v.mk_id, v.fp, v.is_empty AS \"is_empty!: bool\", v.is_placeholder AS \"is_placeholder!: bool\", v.tombstone AS \"tombstone!: bool\", v.source, v.restored_from_version, v.created_at, v.created_by FROM vault_values v JOIN vault_keys k ON k.id = v.key_id WHERE k.kind = 'secret' AND k.deleted_at IS NULL AND v.tombstone = 0 AND v.version = ( SELECT MAX(w.version) FROM vault_values w WHERE w.key_id = v.key_id AND w.env_id IS v.env_id) ORDER BY v.created_at DESC, v.id DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "key_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "key_id"
+          }
+        }
+      },
+      {
+        "name": "env_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "env_id"
+          }
+        }
+      },
+      {
+        "name": "version",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "name": "ciphertext",
+        "ordinal": 4,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "ciphertext"
+          }
+        }
+      },
+      {
+        "name": "wrapped_dek",
+        "ordinal": 5,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "wrapped_dek"
+          }
+        }
+      },
+      {
+        "name": "mk_id",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "mk_id"
+          }
+        }
+      },
+      {
+        "name": "fp",
+        "ordinal": 7,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "fp"
+          }
+        }
+      },
+      {
+        "name": "is_empty!: bool",
+        "ordinal": 8,
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "is_empty"
+          }
+        }
+      },
+      {
+        "name": "is_placeholder!: bool",
+        "ordinal": 9,
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "is_placeholder"
+          }
+        }
+      },
+      {
+        "name": "tombstone!: bool",
+        "ordinal": 10,
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "tombstone"
+          }
+        }
+      },
+      {
+        "name": "source",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "source"
+          }
+        }
+      },
+      {
+        "name": "restored_from_version",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "restored_from_version"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 13,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "created_by",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "created_by"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "ca2bfd79aefb2ede2837c151878f96241ddf66c643acbddf02f8c8dad34e9f4f"
+}

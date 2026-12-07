@@ -1,11 +1,13 @@
 // Owned by M3 vault (contracts §h). Other lanes: do not edit.
-//! Encrypted Vault core. T1 provides the SQLite repositories; later tasks add
-//! crypto, the keyring and `VaultStore` on top.
+//! Encrypted Vault core: the SQLite repositories, crypto, the keyring and
+//! [`store::VaultStore`], the real `aio_ops_secrets::SecretStore`.
 
 pub mod aad;
 pub mod crypto;
+pub mod feed;
 pub mod flags;
 pub mod keyring;
 pub mod kit;
 pub mod repo;
+pub mod store;
 pub mod unlock;

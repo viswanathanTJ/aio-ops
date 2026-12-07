@@ -37,6 +37,152 @@ impl LocalSealedStore {
     }
 }
 
+/// One `(owner_kind, owner_id, field)` group of stub rows, as stored. A NULL
+/// column reads as an empty string, which [`StubGroup::to_ref`] refuses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StubGroup {
+    pub owner_kind: String,
+    pub owner_id: String,
+    pub field: String,
+}
+
+impl StubGroup {
+    /// The group as a reference, or `None` when its owner kind is unknown or a
+    /// column was NULL.
+    #[must_use]
+    pub fn to_ref(&self) -> Option<SystemSecretRef> {
+        if self.owner_id.is_empty() || self.field.is_empty() {
+            return None;
+        }
+        Some(SystemSecretRef {
+            owner_kind: self.owner_kind.parse::<OwnerKind>().ok()?,
+            owner_id: self.owner_id.clone(),
+            field: self.field.clone(),
+        })
+    }
+}
+
+/// One opened stub version. The value stays inside [`SecretValue`].
+#[derive(Debug)]
+pub struct StubVersion {
+    pub version: u32,
+    pub value: SecretValue,
+    pub created_at: i64,
+    pub created_by: String,
+}
+
+fn version_u32(v: i64) -> Result<u32, SecretError> {
+    u32::try_from(v).map_err(|_| SecretError::Db("version out of range".to_owned()))
+}
+
+/// Stub-migration API: the Vault uses it to move stub rows under its system
+/// key. Every function works on the caller's connection, so the move, the
+/// delete and the audit row share one `BEGIN IMMEDIATE` transaction.
+impl LocalSealedStore {
+    /// Every group that has at least one stub row, ordered by owner kind, owner
+    /// id and field.
+    ///
+    /// # Errors
+    /// [`SecretError::Db`].
+    pub async fn stub_groups(db: &mut SqliteConnection) -> Result<Vec<StubGroup>, SecretError> {
+        let rows = sqlx::query!(
+            "SELECT DISTINCT owner_kind, owner_id, field FROM sealed_secrets
+             ORDER BY owner_kind, owner_id, field"
+        )
+        .fetch_all(&mut *db)
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| StubGroup {
+                owner_kind: r.owner_kind.unwrap_or_default(),
+                owner_id: r.owner_id.unwrap_or_default(),
+                field: r.field.unwrap_or_default(),
+            })
+            .collect())
+    }
+
+    /// Opens every stored version of `r`, oldest first, with the stub's own
+    /// label and associated data.
+    ///
+    /// # Errors
+    /// [`SecretError::Crypto`] when a row does not open; [`SecretError::Db`].
+    pub async fn stub_versions(
+        &self,
+        db: &mut SqliteConnection,
+        r: &SystemSecretRef,
+    ) -> Result<Vec<StubVersion>, SecretError> {
+        let kind = r.owner_kind.as_str();
+        let rows = sqlx::query!(
+            r#"SELECT version AS "version!: i64", sealed, created_at, created_by
+               FROM sealed_secrets
+               WHERE owner_kind = ? AND owner_id = ? AND field = ?
+               ORDER BY version ASC"#,
+            kind,
+            r.owner_id,
+            r.field,
+        )
+        .fetch_all(&mut *db)
+        .await
+        .map_err(db_err)?;
+        rows.into_iter()
+            .map(|row| {
+                let plain = open_with(&self.key, LABEL, &aad(r, row.version), &row.sealed)
+                    .map_err(|_| SecretError::Crypto)?;
+                Ok(StubVersion {
+                    version: version_u32(row.version)?,
+                    value: SecretValue::new(plain.to_vec()),
+                    created_at: row.created_at,
+                    created_by: row.created_by,
+                })
+            })
+            .collect()
+    }
+
+    /// The highest stub version of `r`, if any.
+    ///
+    /// # Errors
+    /// [`SecretError::Db`].
+    pub async fn stub_max_version(
+        db: &mut SqliteConnection,
+        r: &SystemSecretRef,
+    ) -> Result<Option<u32>, SecretError> {
+        let kind = r.owner_kind.as_str();
+        let max = sqlx::query_scalar!(
+            r#"SELECT MAX(version) AS "v: i64" FROM sealed_secrets
+               WHERE owner_kind = ? AND owner_id = ? AND field = ?"#,
+            kind,
+            r.owner_id,
+            r.field,
+        )
+        .fetch_one(&mut *db)
+        .await
+        .map_err(db_err)?;
+        max.map(version_u32).transpose()
+    }
+
+    /// Deletes every stub version of `r` and returns the number of rows.
+    ///
+    /// # Errors
+    /// [`SecretError::Db`].
+    pub async fn delete_stub_group(
+        db: &mut SqliteConnection,
+        r: &SystemSecretRef,
+    ) -> Result<u64, SecretError> {
+        let kind = r.owner_kind.as_str();
+        let done = sqlx::query!(
+            "DELETE FROM sealed_secrets WHERE owner_kind = ? AND owner_id = ? AND field = ?",
+            kind,
+            r.owner_id,
+            r.field,
+        )
+        .execute(&mut *db)
+        .await
+        .map_err(db_err)?;
+        Ok(done.rows_affected())
+    }
+}
+
 fn aad(r: &SystemSecretRef, version: i64) -> Vec<u8> {
     format!(
         "sys|{}|{}|{}|{version}",

@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT DISTINCT owner_kind, owner_id, field FROM sealed_secrets\n             ORDER BY owner_kind, owner_id, field",
+  "describe": {
+    "columns": [
+      {
+        "name": "owner_kind",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sealed_secrets",
+            "name": "owner_kind"
+          }
+        }
+      },
+      {
+        "name": "owner_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sealed_secrets",
+            "name": "owner_id"
+          }
+        }
+      },
+      {
+        "name": "field",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sealed_secrets",
+            "name": "field"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "5324b929838cd107872f6d87c97b19a60d57eccb5c91af95b6cc0a3bbedba894"
+}

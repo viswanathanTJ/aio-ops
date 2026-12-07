@@ -2,6 +2,13 @@
 //! Secret-store interface (contracts §a.1): the [`SecretStore`] trait, its
 //! types, and the [`LocalSealedStore`] stub every lane uses until the vault
 //! installs its real store.
+//!
+//! The real store (`aio_ops_vault::store::VaultStore`) keeps the stub inside it:
+//! while the Vault is `NotSetUp` (no unlock key and no keyring) system secrets
+//! still go to the stub table. Once the Vault's system key exists the stub
+//! rows are rewrapped under it through the stub-migration API
+//! ([`LocalSealedStore::stub_groups`], [`LocalSealedStore::stub_versions`],
+//! [`LocalSealedStore::delete_stub_group`]) and the stub is never written again.
 
 mod stub;
 
@@ -9,7 +16,7 @@ use aio_ops_db::sqlx::SqliteConnection;
 use secrecy::{ExposeSecret, SecretBox};
 use serde::{Deserialize, Serialize};
 
-pub use stub::LocalSealedStore;
+pub use stub::{LocalSealedStore, StubGroup, StubVersion};
 
 /// A secret in memory. Redacted Debug, no Serialize, no Clone, zeroized on drop.
 pub struct SecretValue(SecretBox<Vec<u8>>);
@@ -68,7 +75,26 @@ pub enum OwnerKind {
     DnsProvider,
 }
 
+/// A stored owner kind string that names no [`OwnerKind`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown owner kind")]
+pub struct UnknownOwnerKind;
+
 impl OwnerKind {
+    /// Every kind, in declaration order.
+    pub const ALL: [Self; 10] = [
+        Self::AlertChannel,
+        Self::BackupDestination,
+        Self::BackupDbCredential,
+        Self::BackupRepoKey,
+        Self::BackupOAuthApp,
+        Self::Connector,
+        Self::Registry,
+        Self::DeployHook,
+        Self::AcmeAccount,
+        Self::DnsProvider,
+    ];
+
     /// The stored form; equals the serde form.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -84,6 +110,18 @@ impl OwnerKind {
             Self::AcmeAccount => "acme_account",
             Self::DnsProvider => "dns_provider",
         }
+    }
+}
+
+impl std::str::FromStr for OwnerKind {
+    type Err = UnknownOwnerKind;
+
+    /// Parses the stored form ([`OwnerKind::as_str`]); exact match only.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|k| k.as_str() == s)
+            .ok_or(UnknownOwnerKind)
     }
 }
 

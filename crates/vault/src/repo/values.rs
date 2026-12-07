@@ -220,3 +220,24 @@ pub async fn next_version(
     .await?;
     ver(max.unwrap_or(0) + 1)
 }
+
+/// The top version of every layer of every live `secret`-kind key, skipping
+/// layers whose top version is a tombstone. Newest `created_at` first.
+pub async fn current_secrets(db: &mut SqliteConnection) -> Result<Vec<ValueRow>, sqlx::Error> {
+    let rows = sqlx::query!(
+        "SELECT v.id AS \"id!\", v.key_id, v.env_id, v.version, v.ciphertext, v.wrapped_dek, \
+                v.mk_id, v.fp, v.is_empty AS \"is_empty!: bool\", \
+                v.is_placeholder AS \"is_placeholder!: bool\", \
+                v.tombstone AS \"tombstone!: bool\", v.source, v.restored_from_version, \
+                v.created_at, v.created_by \
+         FROM vault_values v JOIN vault_keys k ON k.id = v.key_id \
+         WHERE k.kind = 'secret' AND k.deleted_at IS NULL AND v.tombstone = 0 \
+           AND v.version = ( \
+               SELECT MAX(w.version) FROM vault_values w \
+               WHERE w.key_id = v.key_id AND w.env_id IS v.env_id) \
+         ORDER BY v.created_at DESC, v.id DESC"
+    )
+    .fetch_all(db)
+    .await?;
+    rows.into_iter().map(|r| value_row!(r)).collect()
+}
