@@ -25,8 +25,16 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use aio_ops_backup_engine::spike::{self, Destination, Engine, S3Settings};
-use rustic_core::{KeepOptions, jiff};
+use std::sync::{
+    Arc,
+    atomic::{AtomicI64, AtomicUsize, Ordering},
+};
+
+use aio_ops_backup_engine::spike::{self, Destination, Engine, OpendalBackend, S3Settings};
+use rustic_core::{
+    BytesList, ErrorKind, FileType, Id, KeepOptions, ReadBackend, RusticError, RusticResult,
+    WriteBackend, jiff,
+};
 
 fn scratch() -> PathBuf {
     std::env::var_os("M4_SPIKE_SCRATCH").map_or_else(std::env::temp_dir, PathBuf::from)
@@ -171,6 +179,10 @@ fn reset_peak_rss() {
 fn roundtrip(dest: &Destination, tmp: &Path) {
     let src = source_tree(tmp);
     let pass = password();
+    if let Ok(n) = std::env::var("M4_SPIKE_CAP_CPUS") {
+        let kept = spike::cap_cpus(n.parse().expect("M4_SPIKE_CAP_CPUS")).expect("cap cpus");
+        eprintln!("cap_cpus: {kept} CPUs");
+    }
     let engine = Engine::new(dest, tmp.join("cache")).expect("backend");
 
     // M4_SPIKE_ONLY=backup|check|restore runs one worker operation per
@@ -251,6 +263,40 @@ fn roundtrip_s3() {
     };
     let tmp = tempdir();
     roundtrip(&Destination::S3(s3), tmp.path());
+}
+
+#[test]
+fn roundtrip_sftp() {
+    let Ok(endpoint) = std::env::var("M4_SPIKE_SFTP") else {
+        eprintln!("roundtrip_sftp: skipped (M4_SPIKE_SFTP not set)");
+        return;
+    };
+    let sftp = spike::SftpSettings {
+        endpoint,
+        user: "spike".into(),
+        key_path: std::env::var("M4_SPIKE_SFTP_KEY").expect("key path"),
+        root: format!("/upload/repo-{}", std::process::id()),
+    };
+    let tmp = tempdir();
+    roundtrip(&Destination::Sftp(sftp), tmp.path());
+}
+
+#[test]
+fn roundtrip_webdav() {
+    let Ok(endpoint) = std::env::var("M4_SPIKE_WEBDAV") else {
+        eprintln!("roundtrip_webdav: skipped (M4_SPIKE_WEBDAV not set)");
+        return;
+    };
+    let pass =
+        fs::read_to_string(std::env::var("M4_SPIKE_WEBDAV_PASS_FILE").expect("pass file")).unwrap();
+    let dav = spike::WebdavSettings {
+        endpoint,
+        username: "spike".into(),
+        password: pass.trim_end().into(),
+        root: format!("/repo-{}", std::process::id()),
+    };
+    let tmp = tempdir();
+    roundtrip(&Destination::Webdav(dav), tmp.path());
 }
 
 #[test]
@@ -463,4 +509,219 @@ fn read_restic_repo() {
         .trim_start_matches('/')
         .to_string();
     assert_same_tree(&src, &out.join(rel));
+}
+
+/// A backend that starts failing after a budget of operations, to check that
+/// rustic_core returns an error instead of panicking (release is panic=abort).
+struct Flaky {
+    inner: Arc<dyn WriteBackend>,
+    budget: Arc<AtomicI64>,
+    reads: bool,
+}
+
+impl Flaky {
+    fn tick(&self) -> RusticResult<()> {
+        if self.budget.fetch_sub(1, Ordering::SeqCst) <= 0 {
+            return Err(RusticError::new(
+                ErrorKind::Backend,
+                "injected backend failure",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl ReadBackend for Flaky {
+    fn location(&self) -> String {
+        self.inner.location()
+    }
+    fn list_with_size(&self, tpe: FileType) -> RusticResult<Vec<(Id, u32)>> {
+        self.inner.list_with_size(tpe)
+    }
+    fn read_full(&self, tpe: FileType, id: &Id) -> RusticResult<bytes::Bytes> {
+        self.inner.read_full(tpe, id)
+    }
+    fn read_partial(
+        &self,
+        tpe: FileType,
+        id: &Id,
+        cacheable: bool,
+        offset: u32,
+        length: u32,
+    ) -> RusticResult<bytes::Bytes> {
+        if self.reads {
+            self.tick()?;
+        }
+        self.inner.read_partial(tpe, id, cacheable, offset, length)
+    }
+    fn warmup_path(&self, tpe: FileType, id: &Id) -> String {
+        self.inner.warmup_path(tpe, id)
+    }
+}
+
+impl WriteBackend for Flaky {
+    fn create(&self) -> RusticResult<()> {
+        self.inner.create()
+    }
+    fn write_bytes(
+        &self,
+        tpe: FileType,
+        id: &Id,
+        cacheable: bool,
+        buf: BytesList,
+    ) -> RusticResult<()> {
+        if !self.reads {
+            self.tick()?;
+        }
+        self.inner.write_bytes(tpe, id, cacheable, buf)
+    }
+    fn remove(&self, tpe: FileType, id: &Id, cacheable: bool) -> RusticResult<()> {
+        if !self.reads {
+            self.tick()?;
+        }
+        self.inner.remove(tpe, id, cacheable)
+    }
+}
+
+static PANICS: AtomicUsize = AtomicUsize::new(0);
+
+/// Counts panics on any thread (rustic_core's worker threads included).
+fn count_panics() {
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            PANICS.fetch_add(1, Ordering::SeqCst);
+            prev(info);
+        }));
+    });
+}
+
+/// A repo with the small fixture and an engine whose backend fails after
+/// `budget` counted operations (writes and removes, or pack reads).
+fn flaky_setup(tmp: &Path, reads: bool) -> (Engine, Engine, Arc<AtomicI64>, String, PathBuf) {
+    let src = tmp.join("src");
+    small_fixture(&src);
+    let pass = password();
+    let dest = Destination::Fs {
+        root: tmp.join("repo"),
+    };
+    let good = Engine::new(&dest, tmp.join("cache")).unwrap();
+    let budget = Arc::new(AtomicI64::new(i64::MAX));
+    let flaky = Engine::from_backend(
+        Arc::new(Flaky {
+            inner: Arc::new(OpendalBackend::new(&dest).unwrap()),
+            budget: budget.clone(),
+            reads,
+        }),
+        tmp.join("cache-flaky"),
+    );
+    (good, flaky, budget, pass, src)
+}
+
+#[test]
+fn backend_failure_mid_backup_is_err() {
+    count_panics();
+    let tmp = tempdir();
+    let (good, flaky, budget, pass, src) = flaky_setup(tmp.path(), false);
+    good.init(&pass).unwrap();
+    let before = PANICS.load(Ordering::SeqCst);
+    budget.store(3, Ordering::SeqCst);
+    let res = flaky.backup_path(flaky.open(&pass).unwrap(), &src, "plan:x", false);
+    assert!(res.is_err(), "backup must fail");
+    assert_eq!(
+        PANICS.load(Ordering::SeqCst),
+        before,
+        "no panic on the backup path"
+    );
+    // The repo stays usable: no snapshot was saved, and a later backup works.
+    budget.store(i64::MAX, Ordering::SeqCst);
+    let repo = good.open(&pass).unwrap();
+    assert!(good.snapshots(&repo).unwrap().is_empty());
+    assert!(good.is_saved(&good.backup_path(repo, &src, "plan:x", false).unwrap()));
+}
+
+#[test]
+fn backend_failure_mid_forget_is_err() {
+    count_panics();
+    let tmp = tempdir();
+    let (good, flaky, budget, pass, src) = flaky_setup(tmp.path(), false);
+    let base = good
+        .backup_path(good.init(&pass).unwrap(), &src, "plan:x", false)
+        .unwrap();
+    let repo = good.open(&pass).unwrap();
+    let extra: Vec<_> = (1..=6)
+        .map(|d| {
+            let mut s = base.clone();
+            s.time = base.time.saturating_sub(jiff::Span::new().days(d));
+            s
+        })
+        .collect();
+    good.save_snapshots(&repo, extra).unwrap();
+    let before = PANICS.load(Ordering::SeqCst);
+    budget.store(2, Ordering::SeqCst);
+    let repo = flaky.open(&pass).unwrap();
+    let res = flaky.forget(&repo, &KeepOptions::default().keep_last(1), &base.time);
+    eprintln!("forget with failing removes: {res:?}");
+    assert!(res.is_err(), "forget must fail");
+    assert_eq!(
+        PANICS.load(Ordering::SeqCst),
+        before,
+        "no panic on the forget path"
+    );
+    let left = good.snapshots(&good.open(&pass).unwrap()).unwrap().len();
+    eprintln!("snapshots left after the failed forget: {left} of 7");
+    assert!((2..7).contains(&left), "partial forget leaves {left}");
+}
+
+#[test]
+fn backend_failure_mid_restore() {
+    count_panics();
+    let tmp = tempdir();
+    let (good, flaky, budget, pass, src) = flaky_setup(tmp.path(), true);
+    let snap = good
+        .backup_path(good.init(&pass).unwrap(), &src, "plan:x", false)
+        .unwrap();
+
+    // Our streaming restore: an error, no panic.
+    let before = PANICS.load(Ordering::SeqCst);
+    let repo = flaky.open(&pass).unwrap();
+    budget.store(20, Ordering::SeqCst);
+    let res = flaky.restore_streaming(repo, &snap, &tmp.path().join("out1"), 4);
+    assert!(res.is_err(), "streaming restore must fail");
+    assert_eq!(
+        PANICS.load(Ordering::SeqCst),
+        before,
+        "streaming restore must not panic"
+    );
+
+    // rustic_core's own restore: record what it does with failures at
+    // several points (it unwraps in its reader threads,
+    // rc/commands/restore.rs:657).
+    let mut outcomes = Vec::new();
+    for b in [0, 1] {
+        budget.store(i64::MAX, Ordering::SeqCst);
+        let repo = flaky.open(&pass).unwrap();
+        budget.store(b, Ordering::SeqCst);
+        let p0 = PANICS.load(Ordering::SeqCst);
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            flaky.restore_snapshot(repo, &snap, &tmp.path().join(format!("out-{b}")))
+        }));
+        let kind = match (&out, PANICS.load(Ordering::SeqCst) - p0) {
+            (Err(_), _) | (_, 1..) => "panic",
+            (Ok(Err(_)), 0) => "err",
+            (Ok(Ok(())), 0) => "ok",
+        };
+        let after = budget.load(Ordering::SeqCst);
+        let files = fs::read_dir(tmp.path().join(format!("out-{b}")))
+            .map(|d| d.count())
+            .unwrap_or(0);
+        eprintln!("budget {b}: left {after}, top-level entries restored {files}, {out:?}");
+        outcomes.push((b, kind));
+    }
+    eprintln!("rustic restore, read budget -> outcome: {outcomes:?}");
+    assert!(
+        outcomes.iter().any(|(_, k)| *k == "panic"),
+        "expected rustic_core's restore to panic on a mid-restore read failure"
+    );
 }

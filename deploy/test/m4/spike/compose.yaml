@@ -36,6 +36,26 @@ services:
       - ${M4_SPIKE_DIR:?}:/work:z
       - ${M4_SPIKE_FIXTURE:?}:/src:ro,z
 
+  sftp:
+    image: docker.io/atmoz/sftp:alpine@sha256:c5fb9e4beb8b7054a4c0b65c5e11df47cc20da95ad6002e88aecff62bab06372
+    container_name: aio-m4a-spike-sftp
+    profiles: ["remote"]
+    command: ["spike::1001:1001:upload"]
+    ports:
+      - "127.0.0.1:${M4_SPIKE_SFTP_PORT:-39322}:22"
+    volumes:
+      - ${M4_SPIKE_DIR:?}/sftp-key.pub:/home/spike/.ssh/keys/id.pub:ro,z
+
+  webdav:
+    image: docker.io/rclone/rclone:1.71.2@sha256:27ab8e572a2e048b68783ce1f27fec4a54a0c2175a3e7e54c33079c67d90fc88
+    container_name: aio-m4a-spike-webdav
+    profiles: ["remote"]
+    command: ["serve", "webdav", "/data", "--addr", ":8080", "--htpasswd", "/config/htpasswd"]
+    ports:
+      - "127.0.0.1:${M4_SPIKE_DAV_PORT:-39380}:8080"
+    volumes:
+      - ${M4_SPIKE_DIR:?}/dav-config:/config:ro,z
+
 volumes:
   s3data:
     name: aio-m4a-spike-s3data
