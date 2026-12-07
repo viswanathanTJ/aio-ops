@@ -471,7 +471,9 @@ async fn meta_keyring_projects_imports_roundtrip() {
             .len(),
         1
     );
-    projects::environments::remove(&mut c, &e.id).await.unwrap();
+    projects::environments::soft_remove(&mut c, &e.id, 200)
+        .await
+        .unwrap();
     assert!(
         projects::environments::list_for(&mut c, &p.id)
             .await

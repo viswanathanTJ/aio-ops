@@ -27,12 +27,12 @@ use utoipa::OpenApi;
         super::dto::SecretsGranted,
         super::dto::RecoveryKit,
         super::dto::VaultProjectKind,
-        super::dto::ProjectPolicy,
-        super::dto::ProjectSummary,
-        super::dto::ProjectDetail,
-        super::dto::NewProject,
-        super::dto::ProjectChange,
-        super::dto::NewEnvironment
+        super::dto::VaultProjectPolicy,
+        super::dto::VaultProjectSummary,
+        super::dto::VaultProjectDetail,
+        super::dto::VaultNewProject,
+        super::dto::VaultProjectChange,
+        super::dto::VaultNewEnvironment
     ))
 )]
 pub(crate) struct VaultApi;

@@ -75,8 +75,7 @@ impl Policy {
     /// The stored JSON.
     #[must_use]
     pub fn to_json(&self) -> String {
-        // A struct of a Vec<String> and a bool always serialises.
-        serde_json::to_string(self).unwrap_or_else(|_| "{}".to_owned())
+        serde_json::to_string(self).expect("a Vec<String> and a bool always serialise")
     }
 
     /// The names of the fields that differ between `self` and `other`, in

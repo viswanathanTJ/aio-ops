@@ -337,7 +337,7 @@ async fn cannot_remove_development() {
     assert_eq!(dup.2["message"], "`pre` already exists.");
     assert_eq!(
         audits(&e, "vault.environment_added").await[0].1,
-        json!({ "project": "shop", "env": "pre" })
+        json!({ "project": "shop", "env": "pre", "revived": false })
     );
     // An environment in the policy leaves it when removed, so adding it
     // again never restores an Operator's write access.
@@ -364,6 +364,20 @@ async fn cannot_remove_development() {
         StatusCode::NOT_FOUND,
         "not_found",
     );
+    // A removed environment is unknown to the policy too.
+    let bad =
+        json!({ "policy": { "operator_write_envs": ["pre"], "cli_prod_requires_sudo": true } });
+    let r = patch(&e, &who, "shop", bad).await;
+    assert_error(&r, StatusCode::BAD_REQUEST, "validation");
+    assert_eq!(
+        r.2["message"],
+        "`pre` isn't an environment of this project."
+    );
+    // A bad slug in the policy is never echoed back.
+    let bad = json!({ "policy": { "operator_write_envs": ["<b>X</b>"], "cli_prod_requires_sudo": true } });
+    let r = patch(&e, &who, "shop", bad).await;
+    assert_error(&r, StatusCode::BAD_REQUEST, "validation");
+    assert!(!r.2["message"].as_str().unwrap().contains("<b>"), "{}", r.2);
 }
 
 #[tokio::test]
@@ -505,8 +519,56 @@ async fn archived_project_hidden_and_slug_reserved() {
     );
 }
 
+/// Inserts a value row for `key` in `env` (`tombstone` or not).
+async fn put_value(e: &Env, id: &str, key: &str, env: &str, version: i64, tombstone: bool) {
+    sqlx::query(
+        "INSERT INTO vault_values (id, key_id, env_id, version, ciphertext, wrapped_dek, mk_id, \
+         fp, tombstone, source, created_at, created_by) \
+         VALUES (?, ?, ?, ?, x'00', x'00', 'mk', x'00', ?, 'ui', 0, 'user:x')",
+    )
+    .bind(id)
+    .bind(key)
+    .bind(env)
+    .bind(version)
+    .bind(tombstone)
+    .execute(&e.st.db)
+    .await
+    .unwrap();
+}
+
+async fn put_key(e: &Env, id: &str, project_id: &str, name: &str, deleted: bool) {
+    sqlx::query(
+        "INSERT INTO vault_keys (id, project_id, name, kind, exposure, created_at, created_by, \
+         deleted_at) VALUES (?, ?, ?, 'secret', 'server_only', 0, 'user:x', ?)",
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(name)
+    .bind(deleted.then_some(1_i64))
+    .execute(&e.st.db)
+    .await
+    .unwrap();
+}
+
+/// Live keys whose current value in `env_id` is not a tombstone.
+async fn live_current(e: &Env, env_id: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM vault_values v JOIN vault_keys k ON k.id = v.key_id \
+         WHERE v.env_id = ? AND k.deleted_at IS NULL AND v.tombstone = 0 \
+         AND v.version = (SELECT MAX(w.version) FROM vault_values w \
+                          WHERE w.key_id = v.key_id AND w.env_id = v.env_id)",
+    )
+    .bind(env_id)
+    .fetch_one(&e.st.db)
+    .await
+    .unwrap()
+}
+
+/// Removal is soft and allowed once no live key has a current value there;
+/// history stays, and adding the slug again revives the same row with
+/// nothing current in it.
 #[tokio::test]
-async fn remove_environment_with_dependents_refused() {
+async fn remove_environment_keeps_history_and_revives() {
     let (e, _, who) = ready_env().await;
     assert_eq!(create(&e, &who, shop()).await.0, StatusCode::CREATED);
     assert_eq!(
@@ -524,29 +586,50 @@ async fn remove_environment_with_dependents_refused() {
     let pre = env_id(&e, "shop", "pre").await;
     let prod = env_id(&e, "shop", "prod").await;
 
-    // A value (even a tombstone) in `pre`.
-    sqlx::query(
-        "INSERT INTO vault_keys (id, project_id, name, kind, exposure, created_at, created_by) \
-         VALUES ('k1', ?, 'PAYMENT_KEY', 'secret', 'server_only', 0, 'user:x')",
-    )
-    .bind(&pid)
-    .execute(&e.st.db)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO vault_values (id, key_id, env_id, version, ciphertext, wrapped_dek, mk_id, \
-         fp, tombstone, source, created_at, created_by) \
-         VALUES ('v1', 'k1', ?, 1, x'00', x'00', 'mk', x'00', 1, 'ui', 0, 'user:x')",
-    )
-    .bind(&pre)
-    .execute(&e.st.db)
-    .await
-    .unwrap();
+    // A live key with a current value in `pre` blocks the removal.
+    put_key(&e, "k1", &pid, "PAYMENT_KEY", false).await;
+    put_value(&e, "v1", "k1", &pre, 1, false).await;
+    // A deleted key's value never blocks.
+    put_key(&e, "k2", &pid, "OLD_KEY", true).await;
+    put_value(&e, "v2", "k2", &pre, 1, false).await;
     let r = remove_env(&e, &who, "shop", "pre").await;
     assert_error(&r, StatusCode::CONFLICT, "conflict");
     assert_eq!(r.2["message"], "Remove its values first.");
 
-    // A target in `prod`.
+    // Once the override is removed (a tombstone), the environment can go.
+    put_value(&e, "v3", "k1", &pre, 2, true).await;
+    let (status, _, body) = remove_env(&e, &who, "shop", "pre").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(count(&e, "SELECT COUNT(*) FROM vault_values").await, 3);
+    let removed_at: Option<i64> =
+        sqlx::query_scalar("SELECT removed_at FROM vault_environments WHERE id = ?")
+            .bind(&pre)
+            .fetch_one(&e.st.db)
+            .await
+            .unwrap();
+    assert_eq!(removed_at, Some(e.now()));
+    let (_, _, detail) = acct::get_as(&e.app, &project("shop"), &who).await;
+    assert_eq!(detail["environments"], json!(["development", "prod"]));
+    let (_, _, list) = acct::get_as(&e.app, PROJECTS, &who).await;
+    assert_eq!(list[0]["environments"], json!(["development", "prod"]));
+
+    // Adding it again revives the same row, last in order, with nothing current.
+    let (status, _, body) = add_env(&e, &who, "shop", "pre").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["environments"], json!(["development", "prod", "pre"]));
+    assert_eq!(env_id(&e, "shop", "pre").await, pre);
+    assert_eq!(
+        count(&e, "SELECT COUNT(*) FROM vault_environments").await,
+        3
+    );
+    assert_eq!(live_current(&e, &pre).await, 0);
+    let added = audits(&e, "vault.environment_added").await;
+    assert_eq!(
+        added.last().unwrap().1,
+        json!({ "project": "shop", "env": "pre", "revived": true })
+    );
+
+    // A target in `prod` blocks its removal.
     sqlx::query(
         "INSERT INTO vault_targets (id, project_id, env_id, kind, name, delivery, created_at) \
          VALUES ('t1', ?, ?, 'machine', 'laptop', '{}', 0)",
@@ -559,40 +642,149 @@ async fn remove_environment_with_dependents_refused() {
     let r = remove_env(&e, &who, "shop", "prod").await;
     assert_error(&r, StatusCode::CONFLICT, "conflict");
     assert_eq!(r.2["message"], "Remove its targets first.");
-
-    assert_eq!(
-        count(&e, "SELECT COUNT(*) FROM vault_environments").await,
-        3
-    );
-    assert_eq!(count(&e, "SELECT COUNT(*) FROM vault_values").await, 1);
-    assert_eq!(audits(&e, "vault.environment_removed").await.len(), 0);
+    assert_eq!(audits(&e, "vault.environment_removed").await.len(), 1);
 }
 
-/// A reference the dependents check does not know about (a later milestone's
-/// table) still answers 409, never 500, and removes nothing.
+/// The extractor saw an owner; the role changes once the transaction starts
+/// writing. The in-transaction re-check refuses and nothing is kept.
 #[tokio::test]
-async fn remove_environment_unknown_reference_is_conflict() {
+async fn demoted_mid_request_is_refused() {
+    let (e, _, who) = ready_env().await;
+    let _b = add(&e, "bob", true, false, false, false).await;
+    assert_eq!(create(&e, &who, shop()).await.0, StatusCode::CREATED);
+    async fn run(e: &Env, sql: &'static str) {
+        sqlx::query(sql).execute(&e.st.db).await.unwrap();
+    }
+    const UNDO: &str = "UPDATE users SET role = 'owner' WHERE username = 'alice'";
+
+    run(
+        &e,
+        "CREATE TRIGGER demote_p BEFORE INSERT ON vault_projects \
+         BEGIN UPDATE users SET role = 'operator' WHERE username = 'alice'; END",
+    )
+    .await;
+    let r = create(
+        &e,
+        &who,
+        json!({ "slug": "blog", "name": "Blog", "kind": "external" }),
+    )
+    .await;
+    assert_error(&r, StatusCode::FORBIDDEN, "forbidden");
+    run(&e, "DROP TRIGGER demote_p").await;
+    run(&e, UNDO).await;
+
+    run(
+        &e,
+        "CREATE TRIGGER demote_e BEFORE INSERT ON vault_environments \
+         BEGIN UPDATE users SET role = 'operator' WHERE username = 'alice'; END",
+    )
+    .await;
+    let r = add_env(&e, &who, "shop", "pre").await;
+    assert_error(&r, StatusCode::FORBIDDEN, "forbidden");
+    run(&e, "DROP TRIGGER demote_e").await;
+    run(&e, UNDO).await;
+
+    assert_eq!(count(&e, "SELECT COUNT(*) FROM vault_projects").await, 1);
+    assert_eq!(
+        count(&e, "SELECT COUNT(*) FROM vault_environments").await,
+        1
+    );
+    assert_eq!(audits(&e, "vault.project_created").await.len(), 1);
+    assert_eq!(audits(&e, "vault.environment_added").await.len(), 0);
+}
+
+#[tokio::test]
+async fn writes_need_secrets_window() {
+    let (e, owner, who) = ready_env().await;
+    assert_eq!(create(&e, &who, shop()).await.0, StatusCode::CREATED);
+    assert_eq!(
+        add_env(&e, &who, "shop", "pre").await.0,
+        StatusCode::CREATED
+    );
+    let sudo_only = acct::login_sudo(&e, &owner).await;
+    for r in [
+        create(
+            &e,
+            &sudo_only,
+            json!({ "slug": "blog", "name": "Blog", "kind": "external" }),
+        )
+        .await,
+        patch(&e, &sudo_only, "shop", json!({ "name": "x" })).await,
+        acct::delete(&e.app, &project("shop"), &sudo_only).await,
+        add_env(&e, &sudo_only, "shop", "prod").await,
+        remove_env(&e, &sudo_only, "shop", "pre").await,
+    ] {
+        assert_error(&r, StatusCode::FORBIDDEN, "secrets_required");
+    }
+    // The window lapses after 5 minutes.
+    e.clock.advance(301);
+    assert_error(
+        &patch(&e, &who, "shop", json!({ "name": "x" })).await,
+        StatusCode::FORBIDDEN,
+        "secrets_required",
+    );
+    let (_, _, detail) = acct::get_as(&e.app, &project("shop"), &who).await;
+    assert_eq!(detail["name"], "Shop");
+    assert_eq!(detail["environments"], json!(["development", "pre"]));
+}
+
+#[tokio::test]
+async fn sealed_vault_refuses_writes() {
+    let e = vault_env(VaultSetup::SealedNoKey).await;
+    let owner = add(&e, "alice", true, false, false, false).await;
+    let who = login_sudo_secrets(&e, &owner).await;
+    assert_error(
+        &create(&e, &who, shop()).await,
+        StatusCode::LOCKED,
+        "vault_sealed",
+    );
+    assert_error(
+        &remove_env(&e, &who, "shop", "pre").await,
+        StatusCode::LOCKED,
+        "vault_sealed",
+    );
+    assert_eq!(count(&e, "SELECT COUNT(*) FROM vault_projects").await, 0);
+    assert_eq!(acct::get_as(&e.app, PROJECTS, &who).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn patch_and_remove_are_atomic() {
     let (e, _, who) = ready_env().await;
     assert_eq!(create(&e, &who, shop()).await.0, StatusCode::CREATED);
     assert_eq!(
         add_env(&e, &who, "shop", "pre").await.0,
         StatusCode::CREATED
     );
-    let pre = env_id(&e, "shop", "pre").await;
-    sqlx::query("CREATE TABLE later_lane (env_id TEXT NOT NULL REFERENCES vault_environments(id))")
-        .execute(&e.st.db)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO later_lane (env_id) VALUES (?)")
-        .bind(&pre)
-        .execute(&e.st.db)
-        .await
-        .unwrap();
-    let r = remove_env(&e, &who, "shop", "pre").await;
-    assert_error(&r, StatusCode::CONFLICT, "conflict");
+    let policy =
+        json!({ "operator_write_envs": ["development", "pre"], "cli_prod_requires_sudo": true });
     assert_eq!(
-        count(&e, "SELECT COUNT(*) FROM vault_environments").await,
+        patch(&e, &who, "shop", json!({ "policy": policy })).await.0,
+        StatusCode::OK
+    );
+    common::block_audit(&e.st.db).await;
+    let r = patch(
+        &e,
+        &who,
+        "shop",
+        json!({ "name": "Shop 2", "policy": { "operator_write_envs": ["development"], "cli_prod_requires_sudo": false } }),
+    )
+    .await;
+    assert_eq!(r.0, StatusCode::INTERNAL_SERVER_ERROR, "{}", r.2);
+    assert_eq!(
+        remove_env(&e, &who, "shop", "pre").await.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    common::unblock_audit(&e.st.db).await;
+    let (_, _, detail) = acct::get_as(&e.app, &project("shop"), &who).await;
+    assert_eq!(detail["name"], "Shop");
+    assert_eq!(detail["policy"], policy);
+    assert_eq!(detail["environments"], json!(["development", "pre"]));
+    assert_eq!(
+        count(
+            &e,
+            "SELECT COUNT(*) FROM vault_environments WHERE removed_at IS NULL"
+        )
+        .await,
         2
     );
-    assert_eq!(audits(&e, "vault.environment_removed").await.len(), 0);
 }

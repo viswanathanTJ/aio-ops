@@ -119,7 +119,7 @@ impl From<VaultProjectKind> for aio_ops_vault::model::ProjectKind {
 /// Who may write where in a project. Sent whole on a change.
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ProjectPolicy {
+pub struct VaultProjectPolicy {
     /// Environments an Operator may write (with a secrets step-up). Each
     /// must be one of the project's environments.
     pub operator_write_envs: Vec<String>,
@@ -129,7 +129,7 @@ pub struct ProjectPolicy {
 
 /// A project in the Vault's project list.
 #[derive(Debug, Serialize, ToSchema)]
-pub struct ProjectSummary {
+pub struct VaultProjectSummary {
     pub slug: String,
     pub name: String,
     pub kind: VaultProjectKind,
@@ -141,7 +141,7 @@ pub struct ProjectSummary {
 
 /// One project, with its policy.
 #[derive(Debug, Serialize, ToSchema)]
-pub struct ProjectDetail {
+pub struct VaultProjectDetail {
     pub slug: String,
     pub name: String,
     pub kind: VaultProjectKind,
@@ -149,7 +149,7 @@ pub struct ProjectDetail {
     pub environments: Vec<String>,
     /// Keys that are not deleted.
     pub key_count: u32,
-    pub policy: ProjectPolicy,
+    pub policy: VaultProjectPolicy,
     /// When the project was created (RFC 3339).
     pub created_at: String,
 }
@@ -157,7 +157,7 @@ pub struct ProjectDetail {
 /// A new project. It starts with the `development` environment.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-pub struct NewProject {
+pub struct VaultNewProject {
     /// `^[a-z0-9][a-z0-9-]{0,62}$`; never changes, and stays taken after the
     /// project is archived.
     pub slug: String,
@@ -169,15 +169,15 @@ pub struct NewProject {
 /// A change to a project. A policy change also needs sudo.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ProjectChange {
+pub struct VaultProjectChange {
     pub name: Option<String>,
-    pub policy: Option<ProjectPolicy>,
+    pub policy: Option<VaultProjectPolicy>,
 }
 
 /// A new environment of a project.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-pub struct NewEnvironment {
+pub struct VaultNewEnvironment {
     /// `^[a-z0-9][a-z0-9-]{0,62}$`, not `shared`.
     pub slug: String,
 }

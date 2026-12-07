@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE vault_environments SET removed_at = ? WHERE id = ? AND removed_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "81cf1827d6329d4a0c2660555473cfd4ac1ef759d421ccac92b206963e928cb2"
+}

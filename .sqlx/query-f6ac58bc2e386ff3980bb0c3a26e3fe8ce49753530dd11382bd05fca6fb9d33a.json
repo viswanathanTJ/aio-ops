@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", project_id, slug, position FROM vault_environments WHERE project_id = ? ORDER BY position, slug",
+  "query": "SELECT id AS \"id!\", project_id, slug, position FROM vault_environments WHERE project_id = ? AND removed_at IS NULL ORDER BY position, slug",
   "describe": {
     "columns": [
       {
@@ -58,5 +58,5 @@
       false
     ]
   },
-  "hash": "65adad9effe1656305f29e33425f5f6ba08bab450928d93a740067b6e8bfa605"
+  "hash": "f6ac58bc2e386ff3980bb0c3a26e3fe8ce49753530dd11382bd05fca6fb9d33a"
 }

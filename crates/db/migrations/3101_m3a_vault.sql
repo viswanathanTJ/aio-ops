@@ -39,6 +39,9 @@ CREATE TABLE vault_environments (
     project_id TEXT NOT NULL REFERENCES vault_projects(id),
     slug       TEXT NOT NULL,
     position   INTEGER NOT NULL,
+    -- Soft delete: value history keeps pointing here. Adding the slug again
+    -- revives this row (one row per slug).
+    removed_at INTEGER,
     UNIQUE (project_id, slug)
 );
 

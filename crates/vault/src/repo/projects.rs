@@ -124,6 +124,7 @@ pub mod environments {
         Ok(())
     }
 
+    /// The project's live (not removed) environments, in display order.
     pub async fn list_for(
         db: &mut SqliteConnection,
         project_id: &str,
@@ -131,13 +132,14 @@ pub mod environments {
         sqlx::query_as!(
             EnvRow,
             "SELECT id AS \"id!\", project_id, slug, position FROM vault_environments \
-             WHERE project_id = ? ORDER BY position, slug",
+             WHERE project_id = ? AND removed_at IS NULL ORDER BY position, slug",
             project_id
         )
         .fetch_all(db)
         .await
     }
 
+    /// The live environment `slug` of the project; a removed one is `None`.
     pub async fn by_slug(
         db: &mut SqliteConnection,
         project_id: &str,
@@ -146,7 +148,24 @@ pub mod environments {
         sqlx::query_as!(
             EnvRow,
             "SELECT id AS \"id!\", project_id, slug, position FROM vault_environments \
-             WHERE project_id = ? AND slug = ?",
+             WHERE project_id = ? AND slug = ? AND removed_at IS NULL",
+            project_id,
+            slug
+        )
+        .fetch_optional(db)
+        .await
+    }
+
+    /// The removed environment `slug` of the project, if any (to revive it).
+    pub async fn removed_by_slug(
+        db: &mut SqliteConnection,
+        project_id: &str,
+        slug: &str,
+    ) -> Result<Option<EnvRow>, sqlx::Error> {
+        sqlx::query_as!(
+            EnvRow,
+            "SELECT id AS \"id!\", project_id, slug, position FROM vault_environments \
+             WHERE project_id = ? AND slug = ? AND removed_at IS NOT NULL",
             project_id,
             slug
         )
@@ -168,43 +187,71 @@ pub mod environments {
         .await
     }
 
-    /// Rows that reference an environment and stop its removal.
+    /// What stops an environment's removal.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    pub struct Dependents {
-        /// `vault_values` rows of any version, tombstones included.
-        pub values: i64,
+    pub struct Blockers {
+        /// Live keys whose current value in the environment is not a
+        /// tombstone.
+        pub live_values: i64,
         /// `vault_targets` rows.
         pub targets: i64,
     }
 
-    impl Dependents {
-        #[must_use]
-        pub fn any(self) -> bool {
-            self.values > 0 || self.targets > 0
-        }
-    }
-
-    pub async fn dependents(
+    pub async fn blockers(
         db: &mut SqliteConnection,
         env_id: &str,
-    ) -> Result<Dependents, sqlx::Error> {
-        let values =
-            sqlx::query_scalar!("SELECT COUNT(*) FROM vault_values WHERE env_id = ?", env_id)
-                .fetch_one(&mut *db)
-                .await?;
+    ) -> Result<Blockers, sqlx::Error> {
+        let live_values = sqlx::query_scalar!(
+            "SELECT COUNT(*) FROM vault_values v JOIN vault_keys k ON k.id = v.key_id \
+             WHERE v.env_id = ? AND k.deleted_at IS NULL AND v.tombstone = 0 \
+             AND v.version = (SELECT MAX(w.version) FROM vault_values w \
+                              WHERE w.key_id = v.key_id AND w.env_id = v.env_id)",
+            env_id
+        )
+        .fetch_one(&mut *db)
+        .await?;
         let targets = sqlx::query_scalar!(
             "SELECT COUNT(*) FROM vault_targets WHERE env_id = ?",
             env_id
         )
         .fetch_one(&mut *db)
         .await?;
-        Ok(Dependents { values, targets })
+        Ok(Blockers {
+            live_values,
+            targets,
+        })
     }
 
-    pub async fn remove(db: &mut SqliteConnection, id: &str) -> Result<(), sqlx::Error> {
-        sqlx::query!("DELETE FROM vault_environments WHERE id = ?", id)
-            .execute(db)
-            .await?;
+    /// Marks a live environment removed; its value history stays.
+    pub async fn soft_remove(
+        db: &mut SqliteConnection,
+        id: &str,
+        now: i64,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query!(
+            "UPDATE vault_environments SET removed_at = ? WHERE id = ? AND removed_at IS NULL",
+            now,
+            id
+        )
+        .execute(db)
+        .await?;
+        Ok(())
+    }
+
+    /// Brings a removed environment back at `position`.
+    pub async fn revive(
+        db: &mut SqliteConnection,
+        id: &str,
+        position: i64,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query!(
+            "UPDATE vault_environments SET removed_at = NULL, position = ? \
+             WHERE id = ? AND removed_at IS NOT NULL",
+            position,
+            id
+        )
+        .execute(db)
+        .await?;
         Ok(())
     }
 }

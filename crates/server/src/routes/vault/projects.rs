@@ -7,8 +7,9 @@
 //!
 //! An archived project disappears from every route, but its slug stays taken
 //! (its keys and history still name it), so creating it again is 409. An
-//! environment that values or targets still reference cannot be removed: its
-//! secrets are never deleted as a side effect.
+//! environment is removed softly (its value history stays) and only once no
+//! live key has a current value there and no target uses it; adding the slug
+//! again revives the row.
 
 use aio_ops_audit::AuditResult;
 use aio_ops_auth::Role;
@@ -21,7 +22,8 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 
 use super::dto::{
-    NewEnvironment, NewProject, ProjectChange, ProjectDetail, ProjectPolicy, ProjectSummary,
+    VaultNewEnvironment, VaultNewProject, VaultProjectChange, VaultProjectDetail,
+    VaultProjectPolicy, VaultProjectSummary,
 };
 use super::require_ready;
 use crate::audit_ctx;
@@ -103,16 +105,19 @@ async fn parts(
     Ok((envs, keys))
 }
 
-async fn detail(db: &mut SqliteConnection, row: &ProjectRow) -> Result<ProjectDetail, ApiError> {
+async fn detail(
+    db: &mut SqliteConnection,
+    row: &ProjectRow,
+) -> Result<VaultProjectDetail, ApiError> {
     let (environments, key_count) = parts(db, row).await?;
     let policy = policy_of(row)?;
-    Ok(ProjectDetail {
+    Ok(VaultProjectDetail {
         slug: row.slug.clone(),
         name: row.name.clone(),
         kind: kind_of(row)?.into(),
         environments,
         key_count,
-        policy: ProjectPolicy {
+        policy: VaultProjectPolicy {
             operator_write_envs: policy.operator_write_envs,
             cli_prod_requires_sudo: policy.cli_prod_requires_sudo,
         },
@@ -120,6 +125,9 @@ async fn detail(db: &mut SqliteConnection, row: &ProjectRow) -> Result<ProjectDe
     })
 }
 
+/// Re-checks, inside the write's transaction and after its change, that the
+/// actor is still an owner (the extractor read the role on another
+/// connection), then appends the audit row.
 async fn audit(
     state: &AppState,
     tx: &mut Tx,
@@ -129,6 +137,7 @@ async fn audit(
     project_id: &str,
     summary: serde_json::Value,
 ) -> Result<(), ApiError> {
+    actor_still_owner(tx, &auth.user).await?;
     audit_in(
         state,
         tx,
@@ -156,14 +165,14 @@ async fn write_gate(state: &AppState, auth: &AuthSession) -> Result<(), ApiError
     get,
     path = "/api/vault/projects",
     responses(
-        (status = 200, description = "Projects that are not archived", body = [ProjectSummary]),
+        (status = 200, description = "Projects that are not archived", body = [VaultProjectSummary]),
         (status = 401, description = "Not signed in", body = ErrorBody),
     )
 )]
 pub(crate) async fn list(
     State(state): State<AppState>,
     _auth: AuthSession,
-) -> Result<Json<Vec<ProjectSummary>>, ApiError> {
+) -> Result<Json<Vec<VaultProjectSummary>>, ApiError> {
     let mut c = state
         .db
         .acquire()
@@ -175,7 +184,7 @@ pub(crate) async fn list(
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let (environments, key_count) = parts(&mut c, &row).await?;
-        out.push(ProjectSummary {
+        out.push(VaultProjectSummary {
             kind: kind_of(&row)?.into(),
             slug: row.slug,
             name: row.name,
@@ -192,7 +201,7 @@ pub(crate) async fn list(
     path = "/api/vault/projects/{p}",
     params(("p" = String, Path, description = "Project slug")),
     responses(
-        (status = 200, description = "The project", body = ProjectDetail),
+        (status = 200, description = "The project", body = VaultProjectDetail),
         (status = 401, description = "Not signed in", body = ErrorBody),
         (status = 404, description = "No such project, or archived", body = ErrorBody),
     )
@@ -201,7 +210,7 @@ pub(crate) async fn get(
     State(state): State<AppState>,
     _auth: AuthSession,
     Path(p): Path<String>,
-) -> Result<Json<ProjectDetail>, ApiError> {
+) -> Result<Json<VaultProjectDetail>, ApiError> {
     let mut c = state
         .db
         .acquire()
@@ -216,9 +225,9 @@ pub(crate) async fn get(
 #[utoipa::path(
     post,
     path = "/api/vault/projects",
-    request_body = NewProject,
+    request_body = VaultNewProject,
     responses(
-        (status = 201, description = "The new project", body = ProjectDetail),
+        (status = 201, description = "The new project", body = VaultProjectDetail),
         (status = 400, description = "`validation`: a bad slug, name or kind", body = ErrorBody),
         (status = 401, description = "Not signed in", body = ErrorBody),
         (status = 403, description = "`secrets_required`, `forbidden` (not an owner) or `ip_blocked`", body = ErrorBody),
@@ -230,8 +239,8 @@ pub(crate) async fn create(
     State(state): State<AppState>,
     RequireSecrets(auth): RequireSecrets,
     meta: ReqMeta,
-    ApiJson(body): ApiJson<NewProject>,
-) -> Result<(StatusCode, Json<ProjectDetail>), ApiError> {
+    ApiJson(body): ApiJson<VaultNewProject>,
+) -> Result<(StatusCode, Json<VaultProjectDetail>), ApiError> {
     let now = now_unix(&*state.clock);
     write_gate(&state, &auth).await?;
     if !model::valid_slug(&body.slug) {
@@ -241,7 +250,6 @@ pub(crate) async fn create(
     let kind = ProjectKind::from(body.kind);
 
     let mut tx = immediate(&state).await?;
-    actor_still_owner(&mut tx, &auth.user).await?;
     // Archived projects keep their slug.
     if projects::by_slug(&mut tx, &body.slug)
         .await
@@ -299,9 +307,9 @@ pub(crate) async fn create(
     patch,
     path = "/api/vault/projects/{p}",
     params(("p" = String, Path, description = "Project slug")),
-    request_body = ProjectChange,
+    request_body = VaultProjectChange,
     responses(
-        (status = 200, description = "The project after the change", body = ProjectDetail),
+        (status = 200, description = "The project after the change", body = VaultProjectDetail),
         (status = 400, description = "`validation`: a bad name, or a policy naming an environment the project lacks", body = ErrorBody),
         (status = 401, description = "Not signed in", body = ErrorBody),
         (status = 403, description = "`secrets_required`, `sudo_required` (policy), `forbidden` (not an owner) or `ip_blocked`", body = ErrorBody),
@@ -315,8 +323,8 @@ pub(crate) async fn update(
     RequireSecrets(auth): RequireSecrets,
     meta: ReqMeta,
     Path(p): Path<String>,
-    ApiJson(body): ApiJson<ProjectChange>,
-) -> Result<Json<ProjectDetail>, ApiError> {
+    ApiJson(body): ApiJson<VaultProjectChange>,
+) -> Result<Json<VaultProjectDetail>, ApiError> {
     let now = now_unix(&*state.clock);
     owner_only(&auth)?;
     if body.policy.is_some() {
@@ -326,7 +334,6 @@ pub(crate) async fn update(
     let name = body.name.as_deref().map(clean_name).transpose()?;
 
     let mut tx = immediate(&state).await?;
-    actor_still_owner(&mut tx, &auth.user).await?;
     let mut row = live_project(&mut tx, &p).await?;
     let mut fields: Vec<&'static str> = Vec::new();
     if let Some(name) = name
@@ -342,6 +349,9 @@ pub(crate) async fn update(
             .map_err(db_err("vault project: environments"))?;
         let mut write_envs: Vec<String> = Vec::new();
         for e in asked.operator_write_envs {
+            if !model::valid_env_slug(&e) {
+                return Err(ApiError::validation(SLUG_RULE));
+            }
             if !envs.iter().any(|x| x.slug == e) {
                 return Err(ApiError::validation(format!(
                     "`{e}` isn't an environment of this project."
@@ -413,7 +423,6 @@ pub(crate) async fn archive(
     let now = now_unix(&*state.clock);
     write_gate(&state, &auth).await?;
     let mut tx = immediate(&state).await?;
-    actor_still_owner(&mut tx, &auth.user).await?;
     let row = live_project(&mut tx, &p).await?;
     projects::archive(&mut tx, &row.id, now)
         .await
@@ -438,9 +447,9 @@ pub(crate) async fn archive(
     post,
     path = "/api/vault/projects/{p}/environments",
     params(("p" = String, Path, description = "Project slug")),
-    request_body = NewEnvironment,
+    request_body = VaultNewEnvironment,
     responses(
-        (status = 201, description = "The project with the new environment", body = ProjectDetail),
+        (status = 201, description = "The project with the new environment", body = VaultProjectDetail),
         (status = 400, description = "`validation`: a bad slug, or `shared`", body = ErrorBody),
         (status = 401, description = "Not signed in", body = ErrorBody),
         (status = 403, description = "`secrets_required`, `forbidden` (not an owner) or `ip_blocked`", body = ErrorBody),
@@ -454,8 +463,8 @@ pub(crate) async fn add_environment(
     RequireSecrets(auth): RequireSecrets,
     meta: ReqMeta,
     Path(p): Path<String>,
-    ApiJson(body): ApiJson<NewEnvironment>,
-) -> Result<(StatusCode, Json<ProjectDetail>), ApiError> {
+    ApiJson(body): ApiJson<VaultNewEnvironment>,
+) -> Result<(StatusCode, Json<VaultProjectDetail>), ApiError> {
     write_gate(&state, &auth).await?;
     if !model::valid_env_slug(&body.slug) {
         return Err(ApiError::validation(SLUG_RULE));
@@ -466,7 +475,6 @@ pub(crate) async fn add_environment(
         ));
     }
     let mut tx = immediate(&state).await?;
-    actor_still_owner(&mut tx, &auth.user).await?;
     let row = live_project(&mut tx, &p).await?;
     if environments::by_slug(&mut tx, &row.id, &body.slug)
         .await
@@ -478,23 +486,36 @@ pub(crate) async fn add_environment(
     let position = environments::next_position(&mut tx, &row.id)
         .await
         .map_err(db_err("vault environment: position"))?;
-    environments::insert(
-        &mut tx,
-        &EnvRow {
-            id: model::new_id(),
-            project_id: row.id.clone(),
-            slug: body.slug.clone(),
-            position,
-        },
-    )
-    .await
-    .map_err(|e| {
-        if is_unique(&e) {
-            exists(&body.slug)
-        } else {
-            internal(e, "vault environment: insert")
-        }
-    })?;
+    // A removed environment comes back as the same row (one row per slug).
+    // Its removal needed every live key's current value there to be a
+    // tombstone, so nothing it held comes back with it.
+    let removed = environments::removed_by_slug(&mut tx, &row.id, &body.slug)
+        .await
+        .map_err(db_err("vault environment: read"))?;
+    let revived = removed.is_some();
+    if let Some(old) = removed {
+        environments::revive(&mut tx, &old.id, position)
+            .await
+            .map_err(db_err("vault environment: revive"))?;
+    } else {
+        environments::insert(
+            &mut tx,
+            &EnvRow {
+                id: model::new_id(),
+                project_id: row.id.clone(),
+                slug: body.slug.clone(),
+                position,
+            },
+        )
+        .await
+        .map_err(|e| {
+            if is_unique(&e) {
+                exists(&body.slug)
+            } else {
+                internal(e, "vault environment: insert")
+            }
+        })?;
+    }
     audit(
         &state,
         &mut tx,
@@ -502,7 +523,7 @@ pub(crate) async fn add_environment(
         &meta,
         "vault.environment_added",
         &row.id,
-        serde_json::json!({ "project": row.slug, "env": body.slug }),
+        serde_json::json!({ "project": row.slug, "env": body.slug, "revived": revived }),
     )
     .await?;
     let out = detail(&mut tx, &row).await?;
@@ -510,7 +531,9 @@ pub(crate) async fn add_environment(
     Ok((StatusCode::CREATED, Json(out)))
 }
 
-/// Removes an environment that nothing references. `development` stays.
+/// Removes an environment whose live keys hold no current value there and
+/// that no target uses. The row is kept (`removed_at`) for the value history;
+/// adding the slug again revives it. `development` stays.
 /// The environment also leaves the policy, so adding it again never restores
 /// an Operator's write access. Owner and a secrets step-up.
 #[utoipa::path(
@@ -526,7 +549,7 @@ pub(crate) async fn add_environment(
         (status = 401, description = "Not signed in", body = ErrorBody),
         (status = 403, description = "`secrets_required`, `forbidden` (not an owner) or `ip_blocked`", body = ErrorBody),
         (status = 404, description = "No such project or environment", body = ErrorBody),
-        (status = 409, description = "`conflict` (values or targets still use it), `recovery_kit_required` or `vault_not_set_up`", body = ErrorBody),
+        (status = 409, description = "`conflict` (a live key still has a value there, or a target uses it), `recovery_kit_required` or `vault_not_set_up`", body = ErrorBody),
         (status = 423, description = "`vault_sealed`", body = ErrorBody),
     )
 )]
@@ -536,6 +559,7 @@ pub(crate) async fn remove_environment(
     meta: ReqMeta,
     Path((p, e)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
+    let now = now_unix(&*state.clock);
     write_gate(&state, &auth).await?;
     if e == DEVELOPMENT {
         return Err(ApiError::validation(
@@ -543,31 +567,24 @@ pub(crate) async fn remove_environment(
         ));
     }
     let mut tx = immediate(&state).await?;
-    actor_still_owner(&mut tx, &auth.user).await?;
     let mut row = live_project(&mut tx, &p).await?;
     let env = environments::by_slug(&mut tx, &row.id, &e)
         .await
         .map_err(db_err("vault environment: read"))?
         .ok_or_else(ApiError::not_found)?;
-    let deps = environments::dependents(&mut tx, &env.id)
+    let blockers = environments::blockers(&mut tx, &env.id)
         .await
-        .map_err(db_err("vault environment: dependents"))?;
-    if deps.values > 0 {
-        return Err(values_first());
+        .map_err(db_err("vault environment: blockers"))?;
+    if blockers.live_values > 0 {
+        return Err(ApiError::conflict("Remove its values first."));
     }
-    if deps.targets > 0 {
+    if blockers.targets > 0 {
         return Err(ApiError::conflict("Remove its targets first."));
     }
-    // A reference the check above does not know is still a conflict, not 500.
-    environments::remove(&mut tx, &env.id)
+    // A soft delete: the value history keeps pointing at the row.
+    environments::soft_remove(&mut tx, &env.id, now)
         .await
-        .map_err(|err| {
-            if is_foreign_key(&err) {
-                values_first()
-            } else {
-                internal(err, "vault environment: remove")
-            }
-        })?;
+        .map_err(db_err("vault environment: remove"))?;
     let mut policy = policy_of(&row)?;
     let before = policy.operator_write_envs.len();
     policy.operator_write_envs.retain(|x| *x != env.slug);
@@ -592,16 +609,7 @@ pub(crate) async fn remove_environment(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn values_first() -> ApiError {
-    ApiError::conflict("Remove its values first.")
-}
-
 fn is_unique(e: &sqlx::Error) -> bool {
     e.as_database_error()
         .is_some_and(sqlx::error::DatabaseError::is_unique_violation)
-}
-
-fn is_foreign_key(e: &sqlx::Error) -> bool {
-    e.as_database_error()
-        .is_some_and(sqlx::error::DatabaseError::is_foreign_key_violation)
 }
