@@ -109,12 +109,14 @@ async fn by_id(db: &mut SqliteConnection, id: &str) -> Result<Option<Session>, A
 }
 
 /// The live session for `token`, or `None` if it is unknown, revoked, idle,
-/// past its absolute limit or its user is disabled. Touches `last_seen_at`
-/// (at most once per [`TOUCH_S`]).
+/// past its absolute limit or its user is disabled. With `touch`, updates
+/// `last_seen_at` (at most once per [`TOUCH_S`]); without it (a background
+/// poll, `X-AIO-Background: 1`) the session is read but not kept alive.
 pub async fn lookup(
     db: &mut SqliteConnection,
     token: &str,
     now: i64,
+    touch: bool,
 ) -> Result<Option<Session>, AuthError> {
     let hash = hash_token(token).to_vec();
     let found = sqlx::query_as!(
@@ -133,7 +135,7 @@ pub async fn lookup(
     let Some(mut session) = found else {
         return Ok(None);
     };
-    if now - session.last_seen_at >= TOUCH_S {
+    if touch && now - session.last_seen_at >= TOUCH_S {
         sqlx::query!(
             "UPDATE sessions SET last_seen_at = ?1 WHERE id = ?2 AND last_seen_at < ?1",
             now,

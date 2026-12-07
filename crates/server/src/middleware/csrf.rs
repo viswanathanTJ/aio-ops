@@ -7,7 +7,8 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::CookieJar;
 
-use crate::extract::live_session;
+use super::exempt;
+use crate::extract::{is_background, live_session};
 use crate::{ApiError, AppState};
 
 const HEADER: &str = "x-csrf-token";
@@ -17,11 +18,11 @@ const HEADER: &str = "x-csrf-token";
 /// stale cookie never turns into a confusing 403.
 pub async fn csrf(State(state): State<AppState>, req: Request, next: Next) -> Response {
     let safe = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
-    if safe || !req.uri().path().starts_with("/api/") {
+    if safe || !req.uri().path().starts_with("/api/") || exempt::csrf_exempt(&req) {
         return next.run(req).await;
     }
     let jar = CookieJar::from_headers(req.headers());
-    let session = match live_session(&state, &jar).await {
+    let session = match live_session(&state, &jar, !is_background(req.headers())).await {
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };

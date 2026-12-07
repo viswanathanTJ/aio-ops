@@ -1,7 +1,10 @@
+// Frozen: owned by the orchestrator (contracts §h). Lanes: do not edit.
+//! The OpenAPI document: the M0 routes plus one document per lane (contracts §d.2).
+
 use utoipa::OpenApi;
 
 use crate::error::ErrorBody;
-use crate::routes::{HealthResponse, HostInfoResponse};
+use crate::routes::{HealthResponse, HostInfoResponse, access, backup, deploy, observe, vault};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -10,13 +13,6 @@ use crate::routes::{HealthResponse, HostInfoResponse};
         crate::routes::host::host,
         crate::routes::session::session,
         crate::routes::session::logout,
-        crate::routes::auth::signin_passkey_start,
-        crate::routes::auth::signin_passkey_finish,
-        crate::routes::auth::signin_password,
-        crate::routes::auth::signin_totp,
-        crate::routes::auth::signin_recovery,
-        crate::routes::sudo::sudo_start,
-        crate::routes::sudo::sudo_finish,
         crate::routes::me::get_me,
         crate::routes::me::list_sessions,
         crate::routes::me::revoke_session,
@@ -30,9 +26,6 @@ use crate::routes::{HealthResponse, HostInfoResponse};
         crate::routes::me::me_totp_confirm,
         crate::routes::me::totp_delete,
         crate::routes::me::regenerate_recovery,
-        crate::routes::allowlist::list,
-        crate::routes::allowlist::add,
-        crate::routes::allowlist::remove,
         crate::routes::settings::get_auth,
         crate::routes::settings::put_auth,
         crate::routes::users::list_users,
@@ -57,19 +50,7 @@ use crate::routes::{HealthResponse, HostInfoResponse};
         crate::routes::invite::invite_set_password,
         crate::routes::invite::invite_totp_start,
         crate::routes::invite::invite_totp_confirm,
-        crate::routes::invite::invite_finish,
-        crate::routes::setup::get_state,
-        crate::routes::setup::owner,
-        crate::routes::setup::passkey_start,
-        crate::routes::setup::passkey_finish,
-        crate::routes::setup::recovery_generate,
-        crate::routes::setup::recovery_ack,
-        crate::routes::setup::kit_downloaded,
-        crate::routes::setup::set_allowlist,
-        crate::routes::setup::set_password,
-        crate::routes::setup::totp_start,
-        crate::routes::setup::totp_confirm,
-        crate::routes::setup::finish
+        crate::routes::invite::invite_finish
     ),
     components(schemas(
         HealthResponse,
@@ -79,22 +60,10 @@ use crate::routes::{HealthResponse, HostInfoResponse};
         crate::routes::session::SessionInfo,
         crate::routes::session::UserSummary,
         crate::routes::session::SignedIn,
-        crate::routes::auth::PasskeyStartBody,
-        crate::routes::auth::PasskeySigninChallenge,
-        crate::routes::auth::PasskeySigninBody,
-        crate::routes::auth::PasswordSigninBody,
-        crate::routes::auth::PasswordStep,
-        crate::routes::auth::TotpSigninBody,
-        crate::routes::auth::RecoverySigninBody,
-        crate::routes::sudo::SudoStart,
-        crate::routes::sudo::SudoFinish,
-        crate::routes::sudo::SudoGranted,
         crate::routes::me::Me,
         crate::routes::me::SessionView,
         crate::routes::me::PasskeyRename,
         crate::routes::me::PasswordChange,
-        crate::routes::allowlist::AllowlistView,
-        crate::routes::allowlist::AddEntryBody,
         crate::routes::settings::AuthSettings,
         crate::routes::settings::AuthMethods,
         crate::routes::settings::AllowlistScope,
@@ -116,13 +85,6 @@ use crate::routes::{HealthResponse, HostInfoResponse};
         crate::routes::invite::InviteClaim,
         crate::routes::invite::InvitePassword,
         crate::routes::invite::InviteFinished,
-        crate::routes::setup::SetupStateResponse,
-        crate::routes::setup::OwnerInfo,
-        crate::routes::setup::OwnerBody,
-        crate::routes::setup::PasskeyList,
-        crate::routes::setup::AllowlistBody,
-        crate::routes::setup::AllowlistEntries,
-        crate::routes::setup::PasswordBody,
         crate::flows::PasskeyChallenge,
         crate::flows::PasskeyFinishBody,
         crate::flows::PasskeyView,
@@ -134,9 +96,84 @@ use crate::routes::{HealthResponse, HostInfoResponse};
 )]
 struct ApiDoc;
 
+/// The M0 document with every lane's document merged in.
+fn merged() -> utoipa::openapi::OpenApi {
+    let mut doc = ApiDoc::openapi();
+    doc.merge(access::AccessApi::openapi());
+    doc.merge(observe::ObserveApi::openapi());
+    doc.merge(deploy::DeployApi::openapi());
+    doc.merge(vault::VaultApi::openapi());
+    doc.merge(backup::BackupApi::openapi());
+    doc
+}
+
 /// The OpenAPI document as pretty-printed JSON.
 pub fn openapi_json() -> String {
-    ApiDoc::openapi()
+    merged()
         .to_pretty_json()
         .expect("OpenAPI document serializes")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use utoipa::OpenApi;
+
+    use crate::routes::{
+        access::AccessApi, backup::BackupApi, deploy::DeployApi, observe::ObserveApi,
+        vault::VaultApi,
+    };
+
+    use super::ApiDoc;
+
+    /// No path appears in more than one of the core and lane documents, and a
+    /// schema name shared by two documents has the same definition, so a
+    /// merge can never silently replace another lane's operation or schema.
+    #[test]
+    fn lane_docs_never_collide() {
+        let docs = [
+            ("core", ApiDoc::openapi()),
+            ("observe", ObserveApi::openapi()),
+            ("deploy", DeployApi::openapi()),
+            ("vault", VaultApi::openapi()),
+            ("backup", BackupApi::openapi()),
+            ("access", AccessApi::openapi()),
+        ];
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut total = 0;
+        for (name, doc) in &docs {
+            for path in doc.paths.paths.keys() {
+                total += 1;
+                assert!(
+                    seen.insert(path.clone()),
+                    "{path} is declared again by {name}"
+                );
+            }
+        }
+        // A schema name declared by two documents must mean the same thing:
+        // the merge keeps the first and silently drops the other.
+        let mut schemas: std::collections::BTreeMap<String, (&str, String)> =
+            std::collections::BTreeMap::new();
+        for (name, doc) in &docs {
+            let Some(components) = &doc.components else {
+                continue;
+            };
+            for (schema, body) in &components.schemas {
+                let json = serde_json::to_string(body).unwrap();
+                if let Some((first, prev)) = schemas.get(schema) {
+                    assert_eq!(
+                        prev, &json,
+                        "schema {schema} differs between {first} and {name}"
+                    );
+                } else {
+                    schemas.insert(schema.clone(), (name, json));
+                }
+            }
+        }
+        let merged = super::merged();
+        let merged_keys: BTreeSet<String> = merged.paths.paths.keys().cloned().collect();
+        assert_eq!(merged_keys, seen);
+        assert_eq!(merged_keys.len(), total);
+    }
 }

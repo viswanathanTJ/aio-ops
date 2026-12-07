@@ -3,11 +3,24 @@
 //! Framing: a 4-byte big-endian length followed by a JSON body, at most
 //! [`MAX_FRAME`] bytes. The client sends a [`Hello`] first and the agent
 //! answers with its own; after that every [`Request`] gets one [`Response`].
+//!
+//! Scaffold-owned and frozen (contracts §c.1): lanes edit only their own
+//! `observe`, `deploy`, `vault` or `backup` module.
 
 use serde::{Deserialize, Serialize};
 
-/// Protocol version exchanged in [`Hello`].
-pub const PROTOCOL_VERSION: u32 = 1;
+pub mod backup;
+pub mod deploy;
+pub mod observe;
+pub mod rooted;
+pub mod secret;
+pub mod vault;
+
+/// Core revision. M0 was 1; the scaffold added the `Busy` and `Refused` errors.
+const CORE_REV: u32 = 2;
+/// Protocol version exchanged in [`Hello`]: the core revision plus each lane's
+/// own revision, so parallel lanes never edit the same line.
+pub const PROTOCOL_VERSION: u32 = CORE_REV + observe::REV + deploy::REV + vault::REV + backup::REV;
 /// Largest accepted frame body in bytes.
 pub const MAX_FRAME: usize = 1 << 20;
 
@@ -19,6 +32,10 @@ pub enum Op {
     Ping,
     Version,
     HostInfo,
+    Observe(observe::ObserveOp),
+    Deploy(deploy::DeployOp),
+    Vault(vault::VaultOp),
+    Backup(backup::BackupOp),
 }
 
 impl Op {
@@ -29,6 +46,24 @@ impl Op {
     pub fn is_idempotent(&self) -> bool {
         match self {
             Self::Ping | Self::Version | Self::HostInfo => true,
+            Self::Observe(o) => o.is_idempotent(),
+            Self::Deploy(o) => o.is_idempotent(),
+            Self::Vault(o) => o.is_idempotent(),
+            Self::Backup(o) => o.is_idempotent(),
+        }
+    }
+
+    /// Stable name for the agent journal: `Ping`, or the lane's qualified `Group.Inner`.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Ping => "Ping",
+            Self::Version => "Version",
+            Self::HostInfo => "HostInfo",
+            Self::Observe(o) => o.name(),
+            Self::Deploy(o) => o.name(),
+            Self::Vault(o) => o.name(),
+            Self::Backup(o) => o.name(),
         }
     }
 }
@@ -65,6 +100,10 @@ pub enum OpResult {
     Pong,
     Version { version: String, protocol: u32 },
     HostInfo(HostInfo),
+    Observe(observe::ObserveResult),
+    Deploy(deploy::DeployResult),
+    Vault(vault::VaultResult),
+    Backup(backup::BackupResult),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +128,18 @@ pub enum AgentError {
     Timeout,
     #[error("agent protocol version mismatch")]
     VersionMismatch,
+    /// The agent is at its job or task limit; the caller queues and retries.
+    #[error("agent busy")]
+    Busy,
+    /// A typed domain refusal with a stable snake_case reason code.
+    #[error("refused: {}", .0.reason)]
+    Refused(Refusal),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    pub reason: String,
+    pub detail: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -203,5 +254,12 @@ mod tests {
         for op in [Op::Ping, Op::Version, Op::HostInfo] {
             assert!(op.is_idempotent(), "{op:?}");
         }
+    }
+
+    #[test]
+    fn m0_op_names() {
+        assert_eq!(Op::Ping.name(), "Ping");
+        assert_eq!(Op::Version.name(), "Version");
+        assert_eq!(Op::HostInfo.name(), "HostInfo");
     }
 }

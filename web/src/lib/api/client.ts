@@ -1,5 +1,6 @@
 import { goto } from '$app/navigation';
 import { resolve } from '$app/paths';
+import { handleAccessError } from '#lib/access/client-hook.ts';
 import { clearSession, requestSudo, session } from '#lib/auth/session.svelte.ts';
 import type { components } from './schema';
 export type { components };
@@ -12,9 +13,21 @@ async function request(path: string): Promise<Response> {
   return fetch(path, { headers: { accept: 'application/json' } });
 }
 
+/** Error codes the access lane handles (network blocked, read-only or awaiting approval) before the caller sees them. */
+const ACCESS_CODES = ['ip_blocked', 'ip_readonly', 'network_approval_required'];
+
+/** Passes an access error code on a plain (non-`api()`) failure to the access lane; the caller's error is unchanged. */
+async function signalAccess(res: Response): Promise<void> {
+  const { code } = await failureOf(res.clone());
+  if (ACCESS_CODES.includes(code)) handleAccessError(code);
+}
+
 export async function getHealth(): Promise<Health> {
   const res = await request('/api/health');
-  if (!res.ok) throw new Error(`GET /api/health failed: ${res.status}`);
+  if (!res.ok) {
+    await signalAccess(res);
+    throw new Error(`GET /api/health failed: ${res.status}`);
+  }
   return (await res.json()) as Health;
 }
 
@@ -22,7 +35,10 @@ export async function getHealth(): Promise<Health> {
 export async function getHost(): Promise<HostInfo | null> {
   const res = await request('/api/host');
   if (res.status === 503) return null;
-  if (!res.ok) throw new Error(`GET /api/host failed: ${res.status}`);
+  if (!res.ok) {
+    await signalAccess(res);
+    throw new Error(`GET /api/host failed: ${res.status}`);
+  }
   return (await res.json()) as HostInfo;
 }
 
@@ -48,6 +64,14 @@ export interface ApiOptions {
   headers?: Record<string, string>;
   /** Fail on `403 sudo_required` instead of asking the user to confirm and retrying. */
   noSudoRetry?: boolean;
+  /** A background poll: sends `X-AIO-Background: 1`, so the server reads the session without keeping it alive. */
+  background?: boolean;
+}
+
+/** The extra request headers for `opts`. */
+function headersOf(opts: ApiOptions): Record<string, string> | undefined {
+  if (!opts.background) return opts.headers;
+  return { ...opts.headers, 'x-aio-background': '1' };
 }
 
 async function send(method: string, path: string, body: unknown, extra?: Record<string, string>): Promise<Response> {
@@ -107,7 +131,8 @@ function sessionLost(): void {
  * Resolves to the response only when it is 2xx.
  */
 async function call(method: string, path: string, body: unknown, opts: ApiOptions): Promise<Response> {
-  let res = await send(method, path, body, opts.headers);
+  const extra = headersOf(opts);
+  let res = await send(method, path, body, extra);
   if (res.status === 403 && !opts.noSudoRetry) {
     const failure = await failureOf(res.clone());
     if (failure.code === 'sudo_required') {
@@ -116,13 +141,15 @@ async function call(method: string, path: string, body: unknown, opts: ApiOption
       } catch {
         throw failure;
       }
-      res = await send(method, path, body, opts.headers);
+      res = await send(method, path, body, extra);
     }
   }
   const ended = res.status === 401 && !answersWith401(path);
   if (ended) sessionLost();
   if (!res.ok) {
-    throw await failureOf(res, ended);
+    const failure = await failureOf(res, ended);
+    if (ACCESS_CODES.includes(failure.code)) handleAccessError(failure.code);
+    throw failure;
   }
   return res;
 }

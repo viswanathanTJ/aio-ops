@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT MAX(version) AS \"v: i64\" FROM sealed_secrets\n               WHERE owner_kind = ? AND owner_id = ? AND field = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "v: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "38beff66852c32dead7228541543cff54440b90cc70ec8d222e93c4a148d0392"
+}

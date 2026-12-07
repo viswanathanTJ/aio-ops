@@ -2,20 +2,13 @@
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import { session } from '#lib/auth/session.svelte.ts';
-  import { t, type MessageKey } from '#lib/i18n/en.ts';
+  import { t } from '#lib/i18n/en.ts';
+  import { navItems, type NavItem } from '#lib/nav/index.ts';
   import Icon from './Icon.svelte';
 
-  // Items for later modules are added here when their routes exist; none are shown disabled.
-  type Item = { href: '/(app)' | '/(app)/users' | '/(app)/security' | '/(app)/audit'; label: MessageKey; icon: string; ownerOnly?: boolean };
-  const all: Item[] = [
-    { href: '/(app)', label: 'nav.dashboard', icon: 'dashboard' },
-    { href: '/(app)/users', label: 'nav.users', icon: 'group', ownerOnly: true },
-    { href: '/(app)/security', label: 'nav.security', icon: 'shield_lock', ownerOnly: true },
-    { href: '/(app)/audit', label: 'nav.audit', icon: 'receipt_long' }
-  ];
-  const items = $derived(all.filter((i) => !i.ownerOnly || session.value?.user.role === 'owner'));
+  const items = $derived(navItems.filter((i) => !i.ownerOnly || session.value?.user.role === 'owner'));
 
-  const isActive = (href: Item['href']) => {
+  const isActive = (href: NavItem['href']) => {
     const path = resolve(href);
     return path === '/' ? page.url.pathname === '/' : page.url.pathname.startsWith(path);
   };

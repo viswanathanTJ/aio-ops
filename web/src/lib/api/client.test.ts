@@ -2,7 +2,8 @@ import { goto } from '$app/navigation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { en } from '#lib/i18n/en.ts';
 import { clearSession, registerSudoHandler, session, setCsrf } from '#lib/auth/session.svelte.ts';
-import { api, apiDownload, ApiFailure } from './client';
+import { handleAccessError } from '#lib/access/client-hook.ts';
+import { api, apiDownload, ApiFailure, getHealth, getHost } from './client';
 import { errorText } from './errors';
 
 function json(status: number, body: unknown): Response {
@@ -16,6 +17,7 @@ function headersOf(call: number): Headers {
 }
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('#lib/access/client-hook.ts', () => ({ handleAccessError: vi.fn() }));
 
 describe('api client', () => {
   beforeEach(() => {
@@ -34,6 +36,17 @@ describe('api client', () => {
     expect(headersOf(1).get('x-csrf-token')).toBe('tok-1');
     expect(headersOf(1).get('content-type')).toBe('application/json');
     expect(fetchMock.mock.calls[1][1]?.body).toBe('{"a":1}');
+  });
+
+  it('sends X-AIO-Background only for background calls', async () => {
+    fetchMock.mockImplementation(async () => json(200, { ok: true }));
+    await api('GET', '/api/me');
+    await api('GET', '/api/me', undefined, { background: true, headers: { 'x-extra': 'y' } });
+    await api('GET', '/api/me', undefined, { background: false });
+    expect(headersOf(0).get('x-aio-background')).toBeNull();
+    expect(headersOf(1).get('x-aio-background')).toBe('1');
+    expect(headersOf(1).get('x-extra')).toBe('y');
+    expect(headersOf(2).get('x-aio-background')).toBeNull();
   });
 
   it('resolves undefined on 204', async () => {
@@ -211,5 +224,58 @@ describe('fixed copy', () => {
     await expect(apiDownload('/api/audit/export?format=json')).resolves.toMatchObject({ filename: 'download' });
     fetchMock.mockResolvedValueOnce(json(400, { error: 'validation', message: 'bad' }));
     await expect(apiDownload('/api/audit/export')).rejects.toMatchObject({ code: 'validation' });
+  });
+});
+
+describe('access error hook', () => {
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+    vi.mocked(handleAccessError).mockClear();
+    clearSession();
+    setCsrf('tok-1');
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  for (const code of ['ip_blocked', 'ip_readonly', 'network_approval_required']) {
+    it(`calls handleAccessError once for ${code}, then rejects with the same failure`, async () => {
+      fetchMock.mockResolvedValue(json(403, { error: code, message: 'm' }));
+      const err = await api('POST', '/api/me/password', {}).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ApiFailure);
+      expect((err as ApiFailure).code).toBe(code);
+      expect(vi.mocked(handleAccessError).mock.calls).toEqual([[code]]);
+    });
+  }
+
+  it('also covers downloads', async () => {
+    fetchMock.mockResolvedValue(json(403, { error: 'ip_blocked', message: 'm' }));
+    await expect(apiDownload('/api/audit/export')).rejects.toBeInstanceOf(ApiFailure);
+    expect(vi.mocked(handleAccessError).mock.calls).toEqual([['ip_blocked']]);
+  });
+
+  it('also covers the host and health reads, whose errors stay unchanged', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(403, { error: 'ip_readonly', message: 'm' }))
+      .mockResolvedValueOnce(json(403, { error: 'network_approval_required', message: 'm' }))
+      .mockResolvedValueOnce(json(500, { error: 'internal', message: 'm' }));
+    await expect(getHost()).rejects.toThrow('GET /api/host failed: 403');
+    await expect(getHealth()).rejects.toThrow('GET /api/health failed: 403');
+    await expect(getHost()).rejects.toThrow('GET /api/host failed: 500');
+    expect(vi.mocked(handleAccessError).mock.calls).toEqual([['ip_readonly'], ['network_approval_required']]);
+  });
+
+  it('is not called for other failures or successes', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(403, { error: 'sudo_required', message: 'm' }))
+      .mockResolvedValueOnce(json(403, { error: 'forbidden', message: 'm' }))
+      .mockResolvedValueOnce(json(500, { error: 'internal', message: 'm' }))
+      .mockResolvedValueOnce(new Response('nope', { status: 502 }))
+      .mockResolvedValueOnce(json(200, { ok: true }));
+    await expect(api('POST', '/api/me/password', {}, { noSudoRetry: true })).rejects.toBeInstanceOf(ApiFailure);
+    await expect(api('GET', '/api/me')).rejects.toBeInstanceOf(ApiFailure);
+    await expect(api('GET', '/api/me')).rejects.toBeInstanceOf(ApiFailure);
+    await expect(api('GET', '/api/me')).rejects.toBeInstanceOf(ApiFailure);
+    await expect(api('GET', '/api/me')).resolves.toEqual({ ok: true });
+    expect(handleAccessError).not.toHaveBeenCalled();
   });
 });

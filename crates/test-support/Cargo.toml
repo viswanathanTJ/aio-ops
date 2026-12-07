@@ -1,0 +1,39 @@
+[package]
+name = "aio-ops-test-support"
+description = "Test support for AIO Ops: a fake root agent with per-lane scenarios and a control socket"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "aio_ops_test_support"
+
+[[bin]]
+name = "aio-ops-fake-agent"
+path = "src/bin/aio-ops-fake-agent.rs"
+
+[lints]
+workspace = true
+
+# A dev-dependency of other crates only. check-crate-layers.sh asserts it is
+# never in the release graph of `aio-ops`.
+[dependencies]
+aio-ops-proto = { path = "../proto" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["net", "io-util", "rt", "macros", "time", "sync", "signal"] }
+# >>> M1 deps (lane-owned block; single-lane deps only)
+# <<< M1 deps
+# >>> M2 deps (lane-owned block; single-lane deps only)
+# <<< M2 deps
+# >>> M3 deps (lane-owned block; single-lane deps only)
+# <<< M3 deps
+# >>> M4 deps (lane-owned block; single-lane deps only)
+# <<< M4 deps
+
+[dev-dependencies]
+aio-ops-server = { path = "../server" }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }

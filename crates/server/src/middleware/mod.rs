@@ -4,6 +4,7 @@ mod allowlist;
 mod audit_throttle;
 mod client_ip;
 mod csrf;
+pub(crate) mod exempt;
 mod rate_limit;
 
 pub use allowlist::{BLOCKED_PAGE, EXEMPT_PREFIXES, allowlist_gate};

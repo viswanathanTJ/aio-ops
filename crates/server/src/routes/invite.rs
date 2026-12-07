@@ -433,6 +433,7 @@ pub(crate) async fn invite_finish(
     let (session_token, signed_in) =
         sign_in_in(&state, &mut tx, &user, &meta, &jar, "invite").await?;
     commit(tx).await?;
+    crate::signals::signed_in(&state, &user.id, &meta);
     Ok((
         jar.add(crate::cookies::session_cookie(&session_token)),
         Json(InviteFinished {

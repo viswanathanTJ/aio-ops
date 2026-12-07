@@ -1,17 +1,23 @@
+// Frozen: owned by the orchestrator (contracts §h). Lanes: do not edit.
+pub(crate) mod access;
 pub(crate) mod allowlist;
 pub(crate) mod audit;
 pub(crate) mod auth;
+pub(crate) mod backup;
+pub(crate) mod deploy;
 pub(crate) mod enrol;
 pub(crate) mod health;
 pub(crate) mod host;
 pub(crate) mod invite;
 pub(crate) mod me;
+pub(crate) mod observe;
 pub(crate) mod pages;
 pub(crate) mod session;
 pub(crate) mod settings;
 pub(crate) mod setup;
 pub(crate) mod sudo;
 pub(crate) mod users;
+pub(crate) mod vault;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -40,16 +46,6 @@ pub fn api_routes(state: AppState) -> Router {
         .route("/api/host", get(host::host))
         .route("/api/session", get(session::session))
         .route("/api/auth/logout", post(session::logout))
-        .route("/api/auth/passkey/start", post(auth::signin_passkey_start))
-        .route(
-            "/api/auth/passkey/finish",
-            post(auth::signin_passkey_finish),
-        )
-        .route("/api/auth/password", post(auth::signin_password))
-        .route("/api/auth/totp", post(auth::signin_totp))
-        .route("/api/auth/recovery", post(auth::signin_recovery))
-        .route("/api/auth/sudo/start", post(sudo::sudo_start))
-        .route("/api/auth/sudo/finish", post(sudo::sudo_finish))
         .route("/api/me", get(me::get_me))
         .route("/api/me/sessions", get(me::list_sessions))
         .route(
@@ -71,8 +67,6 @@ pub fn api_routes(state: AppState) -> Router {
             "/api/me/recovery-codes/regenerate",
             post(me::regenerate_recovery),
         )
-        .route("/api/allowlist", get(allowlist::list).post(allowlist::add))
-        .route("/api/allowlist/{id}", delete(allowlist::remove))
         .route(
             "/api/settings/auth",
             get(settings::get_auth).put(settings::put_auth),
@@ -118,24 +112,12 @@ pub fn api_routes(state: AppState) -> Router {
             post(invite::invite_totp_confirm),
         )
         .route("/api/invite/finish", post(invite::invite_finish))
-        .route("/api/setup/state", get(setup::get_state))
-        .route("/api/setup/owner", post(setup::owner))
-        .route("/api/setup/passkey/start", post(setup::passkey_start))
-        .route("/api/setup/passkey/finish", post(setup::passkey_finish))
-        .route(
-            "/api/setup/recovery/generate",
-            post(setup::recovery_generate),
-        )
-        .route("/api/setup/recovery/ack", post(setup::recovery_ack))
-        .route(
-            "/api/setup/recovery/kit-downloaded",
-            post(setup::kit_downloaded),
-        )
-        .route("/api/setup/allowlist", post(setup::set_allowlist))
-        .route("/api/setup/password", post(setup::set_password))
-        .route("/api/setup/totp/start", post(setup::totp_start))
-        .route("/api/setup/totp/confirm", post(setup::totp_confirm))
-        .route("/api/setup/finish", post(setup::finish))
+        // Lane routers (contracts §d.1), before the fallback.
+        .merge(access::router())
+        .merge(observe::router())
+        .merge(deploy::router())
+        .merge(vault::router())
+        .merge(backup::router())
         .route("/api", any(not_found))
         .route("/api/", any(not_found))
         .route("/api/{*rest}", any(not_found));
@@ -162,4 +144,182 @@ pub(crate) fn with_layers(router: Router, state: &AppState, script_hashes: &[Str
 /// [`api_routes`] with the security headers (no inline-script hashes).
 pub fn api_router(state: AppState) -> Router {
     with_layers(api_routes(state.clone()), &state, &[])
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, SocketAddr};
+    use std::sync::Arc;
+
+    use aio_ops_audit::LocalKey;
+    use aio_ops_auth::allowlist::{add, parse_entry};
+    use aio_ops_core::{Config, SystemClock};
+    use axum::Router;
+    use axum::body::Body;
+    use axum::extract::connect_info::MockConnectInfo;
+    use axum::http::header::CONTENT_TYPE;
+    use axum::http::{Method, Request, StatusCode};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    use utoipa::OpenApi;
+
+    use super::access::{self, AccessApi};
+    use crate::signals::test_hook;
+    use crate::{AppState, api_router};
+
+    /// Every operation in the access lane's OpenAPI document, with each path
+    /// parameter filled in. The list follows whatever the lane documents.
+    fn access_operations() -> Vec<(Method, String)> {
+        let mut ops = Vec::new();
+        for (path, item) in AccessApi::openapi().paths.paths {
+            let uri = path
+                .split('/')
+                .map(|seg| if seg.starts_with('{') { "x" } else { seg })
+                .collect::<Vec<_>>()
+                .join("/");
+            for (method, op) in [
+                (Method::GET, &item.get),
+                (Method::PUT, &item.put),
+                (Method::POST, &item.post),
+                (Method::DELETE, &item.delete),
+                (Method::PATCH, &item.patch),
+                (Method::OPTIONS, &item.options),
+                (Method::HEAD, &item.head),
+                (Method::TRACE, &item.trace),
+            ] {
+                if op.is_some() {
+                    ops.push((method, uri.clone()));
+                }
+            }
+        }
+        assert!(!ops.is_empty(), "the access lane documents its routes");
+        ops
+    }
+
+    async fn state(dir: &std::path::Path) -> AppState {
+        let config = Config {
+            public_url: "https://ops.example.com".parse().unwrap(),
+            data_dir: dir.to_owned(),
+            agent_socket: dir.join("agent.sock"),
+            ..Config::default()
+        };
+        let db = aio_ops_db::open(&dir.join("t.db")).await.unwrap();
+        let key = Arc::new(LocalKey::load_or_create(&dir.join("local.key")).unwrap());
+        let state = AppState::new(config, db, key, Arc::new(SystemClock)).unwrap();
+        let mut c = state.db.acquire().await.unwrap();
+        add(
+            &mut c,
+            parse_entry("203.0.113.0/24").unwrap(),
+            None,
+            "cli",
+            1,
+        )
+        .await
+        .unwrap();
+        drop(c);
+        state
+    }
+
+    fn request(method: Method, uri: &str) -> Request<Body> {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap()
+    }
+
+    async fn send(state: &AppState, peer: IpAddr, method: Method, uri: &str) -> StatusCode {
+        send_full(state, peer, method, uri).await.0
+    }
+
+    /// The status and whether the answer is the gate's own refusal (a 403
+    /// with code `ip_blocked`), so a handler's unrelated 403 never counts.
+    async fn send_full(
+        state: &AppState,
+        peer: IpAddr,
+        method: Method,
+        uri: &str,
+    ) -> (StatusCode, bool) {
+        let app = api_router(state.clone()).layer(MockConnectInfo(SocketAddr::new(peer, 40000)));
+        let res = app.oneshot(request(method, uri)).await.unwrap();
+        let status = res.status();
+        let body = axum::body::to_bytes(res.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let gate = status == StatusCode::FORBIDDEN
+            && serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
+                .as_deref()
+                == Some("ip_blocked");
+        (status, gate)
+    }
+
+    /// Every operation the access lane documents is served by its own router,
+    /// with no fallback behind it: no router-level 405, and no router-level
+    /// 404 (which has an empty body; a handler's 404 carries a JSON body).
+    #[tokio::test]
+    async fn access_router_serves_every_documented_operation() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path()).await;
+        let peer: IpAddr = "203.0.113.134".parse().unwrap();
+        for (method, uri) in access_operations() {
+            let app: Router = access::router()
+                .with_state(state.clone())
+                .layer(MockConnectInfo(SocketAddr::new(peer, 40000)));
+            let res = app.oneshot(request(method.clone(), &uri)).await.unwrap();
+            let status = res.status();
+            let body = res.into_body().collect().await.unwrap().to_bytes();
+            assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED, "{method} {uri}");
+            assert!(
+                status != StatusCode::NOT_FOUND || !body.is_empty(),
+                "{method} {uri} is not routed by the access router"
+            );
+        }
+    }
+
+    /// The gate guards the routes the access lane registers: every refusal
+    /// observed on the full router (the gate's 403 `ip_blocked` to an unlisted
+    /// address) reaches
+    /// `on_access_blocked` exactly once, and an answer that is not a refusal
+    /// (a route the lane exempts) signals nothing. `/hooks/` stays exempt
+    /// (contracts §l A4 scaffold guard).
+    #[tokio::test]
+    async fn gate_signals_every_refusal_and_exempts_hooks_across_the_access_router() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path()).await;
+        let blocked: IpAddr = "198.51.100.133".parse().unwrap();
+        let listed: IpAddr = "203.0.113.133".parse().unwrap();
+
+        let mut refusals = 0;
+        for (method, uri) in access_operations() {
+            let (status, gate) = send_full(&state, blocked, method.clone(), &uri).await;
+            if gate {
+                refusals += 1;
+            }
+            assert_eq!(
+                test_hook::blocked_count(blocked),
+                refusals,
+                "one on_access_blocked per refusal, none otherwise ({method} {uri}: {status})"
+            );
+        }
+        assert!(refusals > 0, "the gate guards the access routes");
+        for (method, uri) in access_operations() {
+            send(&state, listed, method, &uri).await;
+        }
+        assert_eq!(
+            test_hook::blocked_count(listed),
+            0,
+            "a listed address passes"
+        );
+
+        let hooks = send(&state, blocked, Method::POST, "/hooks/x").await;
+        assert_ne!(hooks, StatusCode::FORBIDDEN, "/hooks/ is exempt");
+        assert_eq!(
+            test_hook::blocked_count(blocked),
+            refusals,
+            "an exempt request is not a refusal"
+        );
+    }
 }

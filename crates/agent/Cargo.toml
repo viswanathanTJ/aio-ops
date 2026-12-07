@@ -10,22 +10,40 @@ repository.workspace = true
 [lib]
 name = "aio_ops_agent"
 
-# The peer-cred call goes through nix, so no unsafe is expected; deny (not
-# forbid) leaves room for a reviewed exception.
+# The peer-cred call and every other syscall go through nix: the agent has no
+# unsafe code and may never gain any.
 [lints.rust]
-unsafe_code = "deny"
+unsafe_code = "forbid"
 
 [dependencies]
 aio-ops-core = { path = "../core" }
 aio-ops-proto = { path = "../proto" }
-nix = { version = "0.32", features = ["fs", "socket", "user"] }
+nix = { version = "0.32", features = ["fs", "socket", "user", "process", "signal", "mount"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 serde = "1.0.229"
 serde_json = "1"
 thiserror = "2.0.21"
-tokio = { version = "1", features = ["net", "io-util", "rt", "macros", "time", "signal", "sync"] }
+tokio = { version = "1", features = ["net", "io-util", "rt", "macros", "time", "signal", "sync", "process", "fs"] }
 tracing = "0.1"
+# Shared by two or more lanes, unused until a lane needs them (contracts §g.1).
+base64.workspace = true
+bytes.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+sha2.workspace = true
+zbus.workspace = true
+zeroize.workspace = true
+# >>> M1 deps (lane-owned block; single-lane deps only)
+# <<< M1 deps
+# >>> M2 deps (lane-owned block; single-lane deps only)
+# <<< M2 deps
+# >>> M3 deps (lane-owned block; single-lane deps only)
+# <<< M3 deps
+# >>> M4 deps (lane-owned block; single-lane deps only)
+# <<< M4 deps
 
 [dev-dependencies]
 tempfile = "3"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "test-util"] }

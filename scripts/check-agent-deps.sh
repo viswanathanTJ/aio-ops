@@ -8,7 +8,12 @@ cd "$(dirname "$0")/.."
 OUT=$(mktemp)
 trap 'rm -f "$OUT"' EXIT
 
-FORBIDDEN='["axum","sqlx","aio-ops-server","aio-ops-db","aio-ops-audit","aio-ops-web-embed","aio-ops-auth","webauthn-rs"]'
+# One crate name per line in scripts/agent-deps/forbidden.d/*.txt; blank lines
+# and lines starting with # are ignored.
+shopt -s nullglob
+LISTS=(scripts/agent-deps/forbidden.d/*.txt)
+[[ ${#LISTS[@]} -gt 0 ]] || { echo "check-agent-deps: no forbidden.d/*.txt lists found" >&2; exit 2; }
+FORBIDDEN=$(cat "${LISTS[@]}" | sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | jq -R -s -c 'split("\n") | map(select(length > 0)) | unique')
 
 cargo metadata --format-version 1 --locked | jq -r --argjson forbidden "$FORBIDDEN" '
   (.packages | map({key: .id, value: .name}) | from_entries) as $name

@@ -30,6 +30,16 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread", "signal", "macros"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi", "env-filter"] }
+# >>> M0d deps (lane-owned block; single-lane deps only)
+# <<< M0d deps
+# >>> M1 deps (lane-owned block; single-lane deps only)
+# <<< M1 deps
+# >>> M2 deps (lane-owned block; single-lane deps only)
+# <<< M2 deps
+# >>> M3 deps (lane-owned block; single-lane deps only)
+# <<< M3 deps
+# >>> M4 deps (lane-owned block; single-lane deps only)
+# <<< M4 deps
 
 [dev-dependencies]
 tempfile = "3"

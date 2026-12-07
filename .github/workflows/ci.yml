@@ -33,6 +33,12 @@ jobs:
       - run: cargo test --locked --workspace
       - run: cargo test --locked -p aio-ops-server --features e2e-test-hooks
       - run: scripts/check-agent-deps.sh
+      - run: scripts/check-crate-layers.sh
+      - name: Self-test the layer and unit-ordering checks
+        run: |
+          scripts/tests/crate-layers/run.sh
+          scripts/tests/no-docker-ordering/run.sh
+      - run: deploy/test/no-docker-ordering.sh
       - name: Cache sqlx-cli
         id: sqlx-cli
         uses: actions/cache@v6

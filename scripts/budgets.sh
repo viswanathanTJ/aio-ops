@@ -119,5 +119,13 @@ else
   report test-hooks-absent absent absent 0
 fi
 
+# Lane scenarios (contracts §g.3): each scripts/budgets.d/<lane>.sh is sourced
+# here and may use report(), BIN, URL, TMP and FAILED.
+for lane_budget in scripts/budgets.d/*.sh; do
+  [[ -e "$lane_budget" ]] || continue
+  # shellcheck source=/dev/null
+  source "$lane_budget"
+done
+
 if ((FAILED)); then echo "budgets: FAILED" >&2; exit 1; fi
 echo "budgets: all passed"

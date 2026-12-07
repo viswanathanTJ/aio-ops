@@ -16,8 +16,9 @@ use tokio::time::sleep;
 use tracing::{debug, info, warn};
 
 use crate::AgentConfig;
+use crate::ctx::{AgentCtx, AgentRoots};
 use crate::framing::{FRAME_TIMEOUT, read_frame, write_frame};
-use crate::handlers::handle;
+use crate::handlers::{Peer, handle};
 
 /// Only root and the configured server uid may talk to the agent.
 pub fn peer_allowed(uid: u32, allowed_uid: u32) -> bool {
@@ -148,6 +149,14 @@ impl Acceptor for UnixListener {
     }
 }
 
+/// The roots every operation sees: the `[agent]` table plus the top-level
+/// `allow_root_apps` key.
+fn roots_from(cfg: &AgentConfig) -> AgentRoots {
+    let mut roots = AgentRoots::from(&cfg.agent);
+    roots.allow_root_apps = cfg.allow_root_apps;
+    roots
+}
+
 async fn serve_loop<A: Acceptor>(
     acceptor: A,
     cfg: AgentConfig,
@@ -156,6 +165,7 @@ async fn serve_loop<A: Acceptor>(
 ) -> io::Result<()> {
     tokio::pin!(shutdown);
     let permits = Arc::new(Semaphore::new(limits.max_connections));
+    let ctx = Arc::new(AgentCtx::new(roots_from(&cfg)));
     let mut backoff = limits.accept_backoff_min;
     let result = loop {
         let permit = tokio::select! {
@@ -172,8 +182,9 @@ async fn serve_loop<A: Acceptor>(
                     backoff = limits.accept_backoff_min;
                     let allowed_uid = cfg.allowed_uid;
                     let idle = limits.idle_timeout;
+                    let ctx = ctx.clone();
                     tokio::spawn(async move {
-                        if let Err(e) = connection(stream, allowed_uid, idle).await {
+                        if let Err(e) = connection(stream, &ctx, allowed_uid, idle).await {
                             debug!(error = %e, "connection closed");
                         }
                         drop(permit);
@@ -197,6 +208,7 @@ async fn serve_loop<A: Acceptor>(
 
 async fn connection(
     mut stream: UnixStream,
+    ctx: &AgentCtx,
     allowed_uid: u32,
     idle_timeout: Duration,
 ) -> io::Result<()> {
@@ -209,6 +221,8 @@ async fn connection(
         );
         return Ok(());
     }
+
+    let peer = Peer { uid: cred.uid() };
 
     // Hello: the whole first frame is time-bounded.
     let first = read_frame(&mut stream, Some(FRAME_TIMEOUT)).await?;
@@ -243,7 +257,7 @@ async fn connection(
         let response = match parse_request(&body) {
             Ok(req) => Response {
                 id: req.id,
-                outcome: match handle(req.op) {
+                outcome: match handle(ctx, peer, req.op).await {
                     Ok(r) => Outcome::Ok(r),
                     Err(e) => Outcome::Err(e),
                 },
@@ -304,6 +318,33 @@ mod tests {
         }
     }
 
+    /// `serve_loop` builds its context from `roots_from`: the `[agent]` roots
+    /// and the top-level `allow_root_apps` both flow through.
+    #[test]
+    fn roots_come_from_the_agent_table_and_allow_root_apps() {
+        let agent = aio_ops_core::AgentConfig {
+            log_roots: vec![std::path::PathBuf::from("/srv/logs")],
+            backup_protected_containers: vec!["db".to_owned()],
+            ..aio_ops_core::AgentConfig::default()
+        };
+        let mut cfg = AgentConfig {
+            socket: std::path::PathBuf::new(),
+            allowed_uid: 0,
+            socket_gid: None,
+            agent: agent.clone(),
+            allow_root_apps: true,
+        };
+        let roots = roots_from(&cfg);
+        assert!(roots.allow_root_apps);
+        assert_eq!(roots.log_roots, agent.log_roots);
+        assert_eq!(roots.env_import_roots, agent.env_import_roots);
+        assert_eq!(roots.backup_roots, agent.backup_roots);
+        assert_eq!(roots.local_repo_roots, agent.local_repo_roots);
+        assert_eq!(roots.backup_protected_containers, ["db"]);
+        cfg.allow_root_apps = false;
+        assert!(!roots_from(&cfg).allow_root_apps);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn accept_errors_back_off_exponentially() {
         let (server_side, _client) = UnixStream::pair().unwrap();
@@ -316,6 +357,8 @@ mod tests {
             socket: std::path::PathBuf::new(),
             allowed_uid: 0,
             socket_gid: None,
+            agent: aio_ops_core::AgentConfig::default(),
+            allow_root_apps: false,
         };
         let task = tokio::spawn(serve_loop(
             flaky.clone(),

@@ -28,6 +28,12 @@ Import `test` and `expect` from `../fixtures/server.ts`, not from `@playwright/t
   non-root user (read-only operations only). The server notices it within about 5 s (keepalive).
   `AIO_OPS_SERVER_USER` is set to a user that does not exist, so the agent allows the current uid
   and skips the root chown of the socket.
+- `useFakeAgent` (option, `test.use({ useFakeAgent: true })`): `agent.start()` runs `aio-ops-fake-agent`
+  (crates/test-support; `make e2e` builds it next to `aio-ops`, or set `$AIO_OPS_FAKE_AGENT_BIN`)
+  instead of `aio-ops agent`. The `fakeAgent` fixture then has `scenario(lane, name)`, which
+  selects a scenario over the agent's control socket (`<socket>.ctl`): lane `core` takes
+  `delay_ms:<n>[:<Op>]`, `drop_next[:<Op>]` and `reset`; each lane documents its own names in
+  `fixtures/scenarios/<lane>.ts`. `startServer({ fakeAgent: true })` is the same without the fixtures.
 - `expectNoThirdPartyRequests(page)`: call before `goto`; the test fails at its end if any non-localhost
   request happened (an auto fixture runs the check).
 - `await collectCspViolations(page)`: call before `goto`; `.all()` lists `securitypolicyviolation`

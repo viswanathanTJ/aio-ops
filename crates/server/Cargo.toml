@@ -18,11 +18,18 @@ workspace = true
 e2e-test-hooks = []
 
 [dependencies]
+aio-ops-access-api = { path = "../access-api" }
+aio-ops-apps-api = { path = "../apps-api" }
 aio-ops-audit = { path = "../audit" }
 aio-ops-auth = { path = "../auth" }
+aio-ops-backup-api = { path = "../backup-api" }
 aio-ops-core = { path = "../core" }
 aio-ops-db = { path = "../db" }
+aio-ops-deploy-api = { path = "../deploy-api" }
+aio-ops-hub = { path = "../hub" }
+aio-ops-observe-api = { path = "../observe-api" }
 aio-ops-proto = { path = "../proto" }
+aio-ops-secrets = { path = "../secrets" }
 aio-ops-web-embed = { path = "../web-embed" }
 anyhow = "1"
 webauthn-rs-proto = "0.6"
@@ -39,12 +46,26 @@ tokio = { version = "1.54.1", features = ["net", "io-util", "rt", "macros", "tim
 tower = "0.5.3"
 tracing = "0.1.44"
 utoipa = "6.0.0"
+# >>> M0d deps (lane-owned block; single-lane deps only)
+# <<< M0d deps
+# >>> M1 deps (lane-owned block; single-lane deps only)
+# <<< M1 deps
+# >>> M2 deps (lane-owned block; single-lane deps only)
+# <<< M2 deps
+# >>> M3 deps (lane-owned block; single-lane deps only)
+# <<< M3 deps
+# >>> M4 deps (lane-owned block; single-lane deps only)
+# <<< M4 deps
 
 [dev-dependencies]
 aio-ops-agent = { path = "../agent" }
 aio-ops-proto = { path = "../proto" }
+aio-ops-test-support = { path = "../test-support" }
+async-trait.workspace = true
 http-body-util = "0.1.5"
+secrecy.workspace = true
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }
 tower = { version = "0.5.3", features = ["util"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 webauthn-authenticator-rs = { version = "0.6", features = ["softpasskey"] }

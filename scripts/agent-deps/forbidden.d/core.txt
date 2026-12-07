@@ -1,0 +1,10 @@
+# Crates the root agent must never pull in (M0 §5). One crate name per line;
+# lanes add their own scripts/agent-deps/forbidden.d/<lane>.txt.
+axum
+sqlx
+aio-ops-server
+aio-ops-db
+aio-ops-audit
+aio-ops-web-embed
+aio-ops-auth
+webauthn-rs

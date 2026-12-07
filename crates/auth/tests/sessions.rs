@@ -38,7 +38,7 @@ async fn lookup_live_session() {
         .await
         .unwrap();
     assert_eq!(s.expires_at, NOW + ABSOLUTE_S);
-    let got = sessions::lookup(&mut c, &token, NOW + 5)
+    let got = sessions::lookup(&mut c, &token, NOW + 5, true)
         .await
         .unwrap()
         .unwrap();
@@ -46,7 +46,7 @@ async fn lookup_live_session() {
     assert_eq!(got.user_id, uid);
     assert_eq!(got.ip.as_deref(), Some("192.0.2.1"));
     assert!(
-        sessions::lookup(&mut c, "nope", NOW)
+        sessions::lookup(&mut c, "nope", NOW, true)
             .await
             .unwrap()
             .is_none()
@@ -72,7 +72,7 @@ async fn idle_timeout() {
         .await
         .unwrap();
     assert!(
-        sessions::lookup(&mut c, &token, NOW + IDLE_S - 1)
+        sessions::lookup(&mut c, &token, NOW + IDLE_S - 1, true)
             .await
             .unwrap()
             .is_some()
@@ -82,7 +82,7 @@ async fn idle_timeout() {
         .await
         .unwrap();
     assert!(
-        sessions::lookup(&mut c, &token, NOW + IDLE_S)
+        sessions::lookup(&mut c, &token, NOW + IDLE_S, true)
             .await
             .unwrap()
             .is_none()
@@ -99,16 +99,21 @@ async fn absolute_limit_despite_activity() {
     let mut t = NOW;
     while t + 40_000 < NOW + ABSOLUTE_S {
         t += 40_000;
-        assert!(sessions::lookup(&mut c, &token, t).await.unwrap().is_some());
+        assert!(
+            sessions::lookup(&mut c, &token, t, true)
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
     assert!(
-        sessions::lookup(&mut c, &token, NOW + ABSOLUTE_S - 1)
+        sessions::lookup(&mut c, &token, NOW + ABSOLUTE_S - 1, true)
             .await
             .unwrap()
             .is_some()
     );
     assert!(
-        sessions::lookup(&mut c, &token, NOW + ABSOLUTE_S)
+        sessions::lookup(&mut c, &token, NOW + ABSOLUTE_S, true)
             .await
             .unwrap()
             .is_none()
@@ -122,21 +127,47 @@ async fn touch_throttled() {
     let (token, _) = sessions::create(&mut c, &uid, None, None, NOW)
         .await
         .unwrap();
-    let s = sessions::lookup(&mut c, &token, NOW + 30)
+    let s = sessions::lookup(&mut c, &token, NOW + 30, true)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(s.last_seen_at, NOW);
-    let s = sessions::lookup(&mut c, &token, NOW + 61)
+    let s = sessions::lookup(&mut c, &token, NOW + 61, true)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(s.last_seen_at, NOW + 61);
-    let stored = sessions::lookup(&mut c, &token, NOW + 62)
+    let stored = sessions::lookup(&mut c, &token, NOW + 62, true)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(stored.last_seen_at, NOW + 61);
+}
+
+#[tokio::test]
+async fn lookup_without_touch_leaves_last_seen() {
+    let (_d, pool, _k, uid) = setup().await;
+    let mut c = pool.acquire().await.unwrap();
+    let (token, _) = sessions::create(&mut c, &uid, None, None, NOW)
+        .await
+        .unwrap();
+    let s = sessions::lookup(&mut c, &token, NOW + 120, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(s.last_seen_at, NOW);
+    let stored = sessions::lookup(&mut c, &token, NOW + 121, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.last_seen_at, NOW, "nothing was written");
+    // Still bound by the idle limit, measured from the last real touch.
+    assert!(
+        sessions::lookup(&mut c, &token, NOW + IDLE_S, false)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -148,7 +179,7 @@ async fn revoked_and_disabled_user_rejected() {
         .unwrap();
     sessions::revoke(&mut c, &s1.id, NOW + 1).await.unwrap();
     assert!(
-        sessions::lookup(&mut c, &t1, NOW + 2)
+        sessions::lookup(&mut c, &t1, NOW + 2, true)
             .await
             .unwrap()
             .is_none()
@@ -164,13 +195,13 @@ async fn revoked_and_disabled_user_rejected() {
         .await
         .unwrap();
     assert!(
-        sessions::lookup(&mut c, &t2, NOW + 2)
+        sessions::lookup(&mut c, &t2, NOW + 2, true)
             .await
             .unwrap()
             .is_none()
     );
     assert!(
-        sessions::lookup(&mut c, &t3, NOW + 2)
+        sessions::lookup(&mut c, &t3, NOW + 2, true)
             .await
             .unwrap()
             .is_none()
@@ -186,7 +217,7 @@ async fn revoked_and_disabled_user_rejected() {
         .await
         .unwrap();
     assert!(
-        sessions::lookup(&mut c, &t4, NOW + 2)
+        sessions::lookup(&mut c, &t4, NOW + 2, true)
             .await
             .unwrap()
             .is_none()
@@ -216,13 +247,13 @@ async fn rotate_kills_old_token_and_drops_step_up() {
     assert_eq!(s2.user_agent.as_deref(), Some("new-ua"));
     assert!(s2.sudo_until.is_none());
     assert!(
-        sessions::lookup(&mut c, &old, NOW + 2)
+        sessions::lookup(&mut c, &old, NOW + 2, true)
             .await
             .unwrap()
             .is_none()
     );
     assert!(
-        sessions::lookup(&mut c, &new, NOW + 2)
+        sessions::lookup(&mut c, &new, NOW + 2, true)
             .await
             .unwrap()
             .is_some()
@@ -261,7 +292,7 @@ async fn grant_sudo_has_until() {
         .await
         .unwrap();
     assert_eq!(until, NOW + 600);
-    let s = sessions::lookup(&mut c, &token, NOW)
+    let s = sessions::lookup(&mut c, &token, NOW, true)
         .await
         .unwrap()
         .unwrap();
@@ -651,7 +682,7 @@ async fn grant_secrets_sets_secrets_until() {
         .await
         .unwrap();
     assert_eq!(until, NOW + 300);
-    let s = sessions::lookup(&mut c, &token, NOW)
+    let s = sessions::lookup(&mut c, &token, NOW, true)
         .await
         .unwrap()
         .unwrap();
@@ -854,25 +885,25 @@ async fn revoke_others_keeps_current() {
 
     assert_eq!(n, 1, "only the one live other session counts");
     assert!(
-        sessions::lookup(&mut c, &keep_token, NOW + 2)
+        sessions::lookup(&mut c, &keep_token, NOW + 2, true)
             .await
             .unwrap()
             .is_some()
     );
     assert!(
-        sessions::lookup(&mut c, &a_token, NOW + 2)
+        sessions::lookup(&mut c, &a_token, NOW + 2, true)
             .await
             .unwrap()
             .is_none()
     );
     assert!(
-        sessions::lookup(&mut c, &b_token, NOW + 2)
+        sessions::lookup(&mut c, &b_token, NOW + 2, true)
             .await
             .unwrap()
             .is_none()
     );
     assert!(
-        sessions::lookup(&mut c, &stranger, NOW + 2)
+        sessions::lookup(&mut c, &stranger, NOW + 2, true)
             .await
             .unwrap()
             .is_some(),

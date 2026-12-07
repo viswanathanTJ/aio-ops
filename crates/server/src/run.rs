@@ -124,6 +124,10 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         .context("cannot write the startup audit entry")?;
 
     announce_setup(&state).await?;
+    crate::tasks::startup(&state)
+        .await
+        .context("a module's startup step failed")?;
+    crate::tasks::spawn_all(&state);
 
     let listen = state.config.listen;
     let listener = tokio::net::TcpListener::bind(listen)
@@ -133,7 +137,6 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         "listening on {listen}, public URL {}",
         state.config.public_url
     );
-    crate::retention::spawn(state.clone());
     axum::serve(
         listener,
         app_router(state).into_make_service_with_connect_info::<SocketAddr>(),

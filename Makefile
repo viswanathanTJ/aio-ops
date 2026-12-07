@@ -18,10 +18,11 @@ web:
 	cd web && npm ci && npm run build
 
 build: web
-	AIO_OPS_REQUIRE_UI=1 cargo build --release --locked
+	AIO_OPS_REQUIRE_UI=1 cargo build --release --locked -p aio-ops
 
 e2e: web
 	AIO_OPS_REQUIRE_UI=1 cargo build --locked -p aio-ops --features e2e-test-hooks
+	cargo build --locked -p aio-ops-test-support --bin aio-ops-fake-agent
 	npm --prefix e2e ci
 	npm --prefix e2e run install:browser
 	npm --prefix e2e test
@@ -51,3 +52,6 @@ sqlx-prepare:
 	sqlx migrate run --source crates/db/migrations && \
 	cargo sqlx prepare --workspace; \
 	status=$$?; rm -f "$$db" "$$db-wal" "$$db-shm"; exit $$status
+
+# Lane targets (prefixed with the lane name) live in mk/<lane>.mk.
+-include mk/*.mk
