@@ -57,6 +57,16 @@ describe('stackTable', () => {
     expect(t.tBodies[0].rows[0].getAttribute('role')).toBe('presentation');
   });
 
+  it('stack_table_colspan_row_gets_no_label_or_lead', () => {
+    const t = make();
+    t.tBodies[0].insertAdjacentHTML('beforeend', '<tr class="detail"><td></td><td colspan="2">facts</td></tr>');
+    stackTable(t);
+    const [empty, wide] = Array.from(t.tBodies[0].rows[1].cells);
+    expect(wide.getAttribute('data-label')).toBe('');
+    expect(empty.hasAttribute('data-lead')).toBe(false);
+    expect(cells(t)[0].hasAttribute('data-lead')).toBe(true);
+  });
+
   it('auto_stack_tables_handles_late_tables', async () => {
     const root = document.createElement('main');
     document.body.append(root);

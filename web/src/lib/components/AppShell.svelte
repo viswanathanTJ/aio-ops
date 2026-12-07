@@ -66,11 +66,9 @@
     display: flex;
     flex-direction: column;
     gap: 16px;
-    max-width: 100%;
   }
   .content > :global(*) {
     min-width: 0;
-    max-width: 100%;
   }
   @media (max-width: 760px) {
     .app {
@@ -78,6 +76,10 @@
     }
     .content {
       padding-bottom: 96px;
+      max-width: 100%;
+    }
+    .content > :global(*) {
+      max-width: 100%;
     }
   }
 </style>

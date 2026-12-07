@@ -35,11 +35,20 @@ export function stackTable(table: HTMLTableElement): ActionReturn {
 
     for (const body of table.tBodies) {
       for (const row of body.rows) {
-        Array.from(row.cells).forEach((cell, i) => {
+        const aligned = row.cells.length === labels.length;
+        let col = 0;
+        for (const cell of Array.from(row.cells)) {
           if (cell.tagName === 'TD') setRole(cell, 'cell');
-          cell.setAttribute('data-label', labels[i] ?? '');
-          if (i === 0 && leadFirst) cell.setAttribute('data-lead', '');
-        });
+          const spans = cell.colSpan > 1;
+          cell.setAttribute('data-label', spans ? '' : (labels[col] ?? ''));
+          const hasContent = cell.childElementCount > 0 || (cell.textContent ?? '').trim() !== '';
+          if (col === 0 && leadFirst && aligned && !spans && hasContent) {
+            cell.setAttribute('data-lead', '');
+          } else {
+            cell.removeAttribute('data-lead');
+          }
+          col += cell.colSpan;
+        }
       }
     }
   };
@@ -52,9 +61,15 @@ export function stackTable(table: HTMLTableElement): ActionReturn {
 
 /** Applies `stackTable` to every table under `root`, including ones added later. */
 export function autoStackTables(root: HTMLElement): ActionReturn {
-  const attached = new WeakMap<HTMLTableElement, ActionReturn>();
+  const attached = new Map<HTMLTableElement, ActionReturn>();
 
   const scan = (): void => {
+    for (const [table, action] of attached) {
+      if (!root.contains(table)) {
+        action?.destroy?.();
+        attached.delete(table);
+      }
+    }
     for (const table of root.querySelectorAll('table')) {
       if (table.classList.contains('tbl-scroll') || attached.has(table)) continue;
       attached.set(table, stackTable(table) ?? {});
@@ -67,7 +82,8 @@ export function autoStackTables(root: HTMLElement): ActionReturn {
   return {
     destroy: () => {
       observer.disconnect();
-      for (const table of root.querySelectorAll('table')) attached.get(table)?.destroy?.();
+      for (const action of attached.values()) action?.destroy?.();
+      attached.clear();
     }
   };
 }
@@ -102,6 +118,9 @@ export function copyId(el: HTMLElement, value?: string): ActionReturn {
   el.append(text, button);
 
   return {
+    update: (v?: string) => {
+      value = v;
+    },
     destroy: () => {
       button.removeEventListener('click', onClick);
       button.remove();
