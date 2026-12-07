@@ -188,6 +188,8 @@ impl Engine {
         workers: usize,
     ) -> RusticResult<()> {
         restore_streaming(repo, snap, dest, workers)
+            .map(|_| ())
+            .map_err(|e| RusticError::with_source(ErrorKind::Backend, "restore", e))
     }
 
     /// rustic_core's own restore: only to prove it panics on backend
