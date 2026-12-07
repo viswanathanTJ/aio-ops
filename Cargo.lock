@@ -236,19 +236,26 @@ dependencies = [
 name = "aio-ops-backup-engine"
 version = "0.1.0"
 dependencies = [
+ "aes256ctr_poly1305aes",
  "aio-ops-proto",
+ "async-trait",
  "bytes",
  "getrandom 0.4.3",
  "opendal",
  "opendal-http-transport-reqwest",
  "reqwest",
  "rustic_core",
+ "rustix",
  "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "url",
  "zeroize",
+ "zstd",
 ]
 
 [[package]]

@@ -323,10 +323,104 @@ pub(crate) fn limit_for(scheme: &str) -> Option<usize> {
 /// # Errors
 /// If the I/O runtime or the blocking operator cannot be created.
 pub fn backend(op: Operator) -> Result<Arc<dyn WriteBackend>, EngineError> {
+    Ok(Arc::new(opendal_backend(op)?))
+}
+
+fn opendal_backend(op: Operator) -> Result<OpendalBackend, EngineError> {
     let limit = limit_for(op.info().scheme()).map(|n| Arc::new(Limit::new(n)));
     let _guard = runtime()?.enter();
     let operator = blocking::Operator::new(op)?;
-    Ok(Arc::new(OpendalBackend { operator, limit }))
+    Ok(OpendalBackend { operator, limit })
+}
+
+/// [`backend`] plus access to the repo's `locks/` dir (rustic_core has no
+/// lock file type), sharing the same blocking operator and SFTP cap. The
+/// engine's only storage access besides the rustic_core backend.
+///
+/// # Errors
+/// As [`backend`].
+pub(crate) fn backend_with_locks(
+    op: Operator,
+) -> Result<(Arc<dyn WriteBackend>, LockDir), EngineError> {
+    let be = opendal_backend(op)?;
+    let locks = LockDir {
+        operator: be.operator.clone(),
+        limit: be.limit.clone(),
+    };
+    Ok((Arc::new(be), locks))
+}
+
+/// The repo's `locks/` directory.
+#[derive(Clone, Debug)]
+pub(crate) struct LockDir {
+    operator: blocking::Operator,
+    limit: Option<Arc<Limit>>,
+}
+
+/// A lock file name and its backend modification time, if known.
+pub(crate) type LockEntry = (String, Option<SystemTime>);
+
+impl LockDir {
+    fn permit(&self) -> Option<Permit<'_>> {
+        self.limit.as_deref().map(Limit::acquire)
+    }
+
+    /// Lock names (64 hex) with their modification times. A missing dir is
+    /// empty.
+    pub(crate) fn list(&self) -> Result<Vec<LockEntry>, EngineError> {
+        let _permit = self.permit();
+        let lister = match self
+            .operator
+            .lister_options("locks/", ListOptions::default())
+        {
+            Ok(l) => l,
+            Err(err) if err.kind() == opendal::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(EngineError::from_opendal(&err)),
+        };
+        let mut out = Vec::new();
+        for entry in lister {
+            let entry = entry.map_err(|e| EngineError::from_opendal(&e))?;
+            let name = entry.name().to_string();
+            if !entry.metadata().is_file()
+                || name.len() != 64
+                || !name.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                continue;
+            }
+            let mut mtime = entry.metadata().last_modified().map(SystemTime::from);
+            if mtime.is_none() {
+                // Listings of some services carry no times; stat has them.
+                mtime = self
+                    .operator
+                    .stat(&format!("locks/{name}"))
+                    .ok()
+                    .and_then(|m| m.last_modified())
+                    .map(SystemTime::from);
+            }
+            out.push((name, mtime));
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn read(&self, name: &str) -> Result<Vec<u8>, EngineError> {
+        let _permit = self.permit();
+        Ok(self.operator.read(&format!("locks/{name}"))?.to_vec())
+    }
+
+    pub(crate) fn write(&self, name: &str, data: Vec<u8>) -> Result<(), EngineError> {
+        let _permit = self.permit();
+        self.operator.write(&format!("locks/{name}"), data)?;
+        Ok(())
+    }
+
+    /// Deleting a missing lock is not an error.
+    pub(crate) fn delete(&self, name: &str) -> Result<(), EngineError> {
+        let _permit = self.permit();
+        match self.operator.delete(&format!("locks/{name}")) {
+            Err(err) if err.kind() != opendal::ErrorKind::NotFound => Err(err.into()),
+            _ => Ok(()),
+        }
+    }
 }
 
 fn be_err(msg: &'static str, err: &opendal::Error) -> Box<RusticError> {
