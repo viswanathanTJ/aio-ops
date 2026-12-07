@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # AIO Ops installer. Run as root:
 #   sudo bash install.sh [--version vX.Y.Z] [--from-file TARBALL] [--no-start]
-#   sudo bash install.sh --uninstall
+#   sudo bash install.sh --uninstall [--remove-managed]
 # Safe to re-run: it never overwrites an existing config or data directory.
 set -euo pipefail
 
@@ -16,7 +16,7 @@ TMP=""
 usage() {
 	cat <<USAGE
 Usage: install.sh [--version vX.Y.Z] [--from-file TARBALL] [--no-start]
-       install.sh --uninstall
+       install.sh --uninstall [--remove-managed]
 
   --version vX.Y.Z   Release tag to install (default: the latest release).
   --from-file FILE   Install a local aio-ops-<ver>-<arch>-linux-musl.tar.gz;
@@ -24,6 +24,8 @@ Usage: install.sh [--version vX.Y.Z] [--from-file TARBALL] [--no-start]
   --no-start         Install files, user and units but do not enable or start them.
   --uninstall        Stop and disable the services, remove the units and the binary.
                      /etc/aio-ops and /var/lib/aio-ops are kept.
+  --remove-managed   With --uninstall: also remove what the modules manage
+                     (sites, units, certificates) instead of keeping it.
 
 Downloads come from https://github.com/$REPO/releases.
 While the repository is private, set GITHUB_TOKEN to a token that can read it;
@@ -94,16 +96,23 @@ uninstall_m4() { :; }
 
 main() {
 	local VERSION="" FROM_FILE="" START=1 UNINSTALL=0
+	# Read by the lane uninstall hooks (contracts §f.2): 1 = remove managed
+	# sites, units and certificates too.
+	REMOVE_MANAGED=0
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--version) [ $# -ge 2 ] || die "--version needs a value"; VERSION=$2; shift 2 ;;
 		--from-file) [ $# -ge 2 ] || die "--from-file needs a value"; FROM_FILE=$2; shift 2 ;;
 		--no-start) START=0; shift ;;
 		--uninstall) UNINSTALL=1; shift ;;
+		--remove-managed) REMOVE_MANAGED=1; shift ;;
 		-h | --help) usage; exit 0 ;;
 		*) usage >&2; die "unknown argument: $1" ;;
 		esac
 	done
+
+	[ "$REMOVE_MANAGED" -eq 0 ] || [ "$UNINSTALL" -eq 1 ] || die "--remove-managed is only valid with --uninstall"
+	export REMOVE_MANAGED
 
 	[ "$(id -u)" -eq 0 ] || die "must run as root (try: sudo bash install.sh)"
 

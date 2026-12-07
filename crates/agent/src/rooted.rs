@@ -8,6 +8,10 @@
 //! and the open are separate steps, so the fallback can race a concurrent
 //! rename; it exists for old kernels only.
 //!
+//! Only a regular file opens, or a directory when the caller asks for one: a
+//! FIFO, socket or device is refused. The open itself is non-blocking, so a
+//! FIFO cannot stall the agent before the type check runs.
+//!
 //! Each lane adds its own extra denies in its own module; [`ALWAYS_DENY`] is
 //! shared.
 
@@ -18,7 +22,7 @@ use std::path::{Component, Path, PathBuf};
 
 use aio_ops_proto::rooted::RootedPath;
 use nix::errno::Errno;
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
+use nix::fcntl::{FcntlArg, OFlag, OpenHow, ResolveFlag, fcntl, openat2};
 use nix::sys::stat::Mode;
 
 /// Paths no lane may open, wherever the roots point. `*` matches exactly one
@@ -45,6 +49,7 @@ pub struct OpenOptions {
     truncate: bool,
     create: bool,
     create_new: bool,
+    directory: bool,
 }
 
 impl OpenOptions {
@@ -82,9 +87,26 @@ impl OpenOptions {
         self.create_new = on;
         self
     }
+    /// Open a directory instead of a regular file (`O_DIRECTORY`). Without
+    /// it a directory is refused like any other non-regular file.
+    #[must_use]
+    pub fn directory(mut self, on: bool) -> Self {
+        self.directory = on;
+        self
+    }
+
+    /// Flags every open carries besides the access mode: no symlink leaf,
+    /// close-on-exec, and non-blocking until [`checked`] has seen the type.
+    fn base_flags(&self) -> OFlag {
+        let mut f = OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK;
+        if self.directory {
+            f |= OFlag::O_DIRECTORY;
+        }
+        f
+    }
 
     fn oflag(&self) -> OFlag {
-        let mut f = OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW;
+        let mut f = self.base_flags();
         f |= match (self.read, self.write || self.append) {
             (_, false) => OFlag::O_RDONLY,
             (false, true) => OFlag::O_WRONLY,
@@ -113,7 +135,7 @@ impl OpenOptions {
             .create(self.create)
             .create_new(self.create_new)
             .mode(0o600)
-            .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC).bits());
+            .custom_flags(self.base_flags().bits());
         o
     }
 }
@@ -175,6 +197,30 @@ fn open_beneath_with_deny(
     }
 }
 
+/// Refuses anything but a regular file (or a directory, when asked for), then
+/// clears the `O_NONBLOCK` the open used so the caller gets ordinary I/O.
+fn checked(file: File, opts: &OpenOptions) -> io::Result<File> {
+    let kind = file.metadata()?.file_type();
+    let wanted = if opts.directory {
+        kind.is_dir()
+    } else {
+        kind.is_file()
+    };
+    if !wanted {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            if opts.directory {
+                "not a directory"
+            } else {
+                "not a regular file"
+            },
+        ));
+    }
+    let flags = OFlag::from_bits_truncate(fcntl(&file, FcntlArg::F_GETFL)?);
+    fcntl(&file, FcntlArg::F_SETFL(flags - OFlag::O_NONBLOCK))?;
+    Ok(file)
+}
+
 fn open_openat2(root: &Path, rel: &str, opts: &OpenOptions) -> io::Result<File> {
     let dir = fs::OpenOptions::new()
         .read(true)
@@ -192,7 +238,7 @@ fn open_openat2(root: &Path, rel: &str, opts: &OpenOptions) -> io::Result<File> 
         .mode(mode)
         .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_SYMLINKS);
     let fd = openat2(&dir, rel, how).map_err(io::Error::from)?;
-    Ok(File::from(fd))
+    checked(File::from(fd), opts)
 }
 
 /// Pre-5.6 kernels: lstat each component, then check the canonical prefix.
@@ -230,7 +276,7 @@ fn open_fallback(root: &Path, rel: &str, opts: &OpenOptions) -> io::Result<File>
     if !target.starts_with(root) {
         return Err(io::Error::from_raw_os_error(Errno::EXDEV as i32));
     }
-    opts.std_options().open(&target)
+    checked(opts.std_options().open(&target)?, opts)
 }
 
 #[cfg(test)]
@@ -303,6 +349,83 @@ mod tests {
         assert!(t.path().join("n").exists());
         let e = open_beneath(t.path(), &rp("n"), &o).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+    }
+
+    /// Runs `f` on its own thread and fails the test, instead of hanging it,
+    /// if it blocks.
+    fn within_a_second<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(1))
+            .expect("the open blocked")
+    }
+
+    /// A FIFO with no writer would block a plain read-open forever; both open
+    /// paths refuse it at once, and refuse it for writing too.
+    #[test]
+    fn a_fifo_is_refused_without_blocking() {
+        let t = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(t.path()).unwrap();
+        nix::unistd::mkfifo(&root.join("p"), Mode::from_bits_truncate(0o600)).unwrap();
+        let r = root.clone();
+        let e = within_a_second(move || open_beneath(&r, &rp("p"), &ro())).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{e}");
+        let r = root.clone();
+        let e = within_a_second(move || open_fallback(&r, "p", &ro())).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{e}");
+        // With no reader the kernel itself refuses a non-blocking write-open
+        // (ENXIO); either way nothing blocks and nothing opens.
+        let w = OpenOptions::new().write(true);
+        let r = root.clone();
+        assert!(within_a_second(move || open_beneath(&r, &rp("p"), &w)).is_err());
+        let r = root.clone();
+        assert!(within_a_second(move || open_fallback(&r, "p", &w)).is_err());
+    }
+
+    /// A directory opens only when the caller asks for one, and asking for
+    /// one refuses a regular file.
+    #[test]
+    fn a_directory_opens_only_when_asked_for() {
+        let t = tempfile::tempdir().unwrap();
+        fs::create_dir(t.path().join("d")).unwrap();
+        fs::write(t.path().join("f"), b"x").unwrap();
+        let e = open_beneath(t.path(), &rp("d"), &ro()).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{e}");
+        let dir = ro().directory(true);
+        assert!(
+            open_beneath(t.path(), &rp("d"), &dir)
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .is_dir()
+        );
+        assert!(open_beneath(t.path(), &rp("f"), &dir).is_err());
+        let root = fs::canonicalize(t.path()).unwrap();
+        assert!(
+            open_fallback(&root, "d", &dir)
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .is_dir()
+        );
+        assert!(open_fallback(&root, "d", &ro()).is_err());
+    }
+
+    /// A regular file opened for reading reads normally (no `O_NONBLOCK`
+    /// left behind).
+    #[test]
+    fn a_regular_file_reads_normally() {
+        use std::io::Read;
+        let t = tempfile::tempdir().unwrap();
+        fs::write(t.path().join("f"), b"hello").unwrap();
+        let mut f = open_beneath(t.path(), &rp("f"), &ro()).unwrap();
+        let mut s = String::new();
+        f.read_to_string(&mut s).unwrap();
+        assert_eq!(s, "hello");
+        let fl = nix::fcntl::fcntl(&f, nix::fcntl::FcntlArg::F_GETFL).unwrap();
+        assert!(!OFlag::from_bits_truncate(fl).contains(OFlag::O_NONBLOCK));
     }
 
     #[test]

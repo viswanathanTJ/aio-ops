@@ -173,6 +173,20 @@ case "$out" in *"must run as root"*) ;; *) fail "--uninstall non-root refusal sa
 if bash "$D/install.sh" --uninstall --from-file "$W/rel/$T" >/dev/null 2>&1; then fail "--uninstall rejects --from-file"; fi
 [ -x /usr/local/bin/aio-ops ] || fail "rejected --uninstall removed nothing"
 
+# --remove-managed is accepted only with --uninstall, and reaches the lane
+# hooks as REMOVE_MANAGED (1 with the flag, 0 without). `uninstall` is stubbed
+# so nothing is removed here.
+if out=$(bash "$D/install.sh" --remove-managed 2>&1); then fail "--remove-managed without --uninstall is refused"; fi
+case "$out" in *"--remove-managed is only valid with --uninstall"*) ;; *) fail "--remove-managed refusal says why: $out" ;; esac
+if bash "$D/install.sh" --remove-managed --from-file "$W/rel/$T" --no-start >/dev/null 2>&1; then fail "--remove-managed with an install source is refused"; fi
+for args in "--uninstall --remove-managed:1" "--remove-managed --uninstall:1" "--uninstall:0"; do
+	got=$(AIO_OPS_INSTALL_LIB_ONLY=1 bash -c '. "$1"; shift; uninstall() { echo "REMOVE_MANAGED=$REMOVE_MANAGED"; bash -c '"'"'echo "child=$REMOVE_MANAGED"'"'"'; }; main "$@"' _ "$D/install.sh" ${args%%:*} 2>&1) || fail "main ${args%%:*} succeeds: $got"
+	[ "$got" = "REMOVE_MANAGED=${args##*:}
+child=${args##*:}" ] || fail "main ${args%%:*} exports REMOVE_MANAGED=${args##*:}: $got"
+done
+[ -x /usr/local/bin/aio-ops ] || fail "the --remove-managed parse checks removed nothing"
+ok "--remove-managed is accepted only with --uninstall and exported to the hooks"
+
 # A failing lane hook aborts before anything is removed. Each hook runs in a
 # fresh shell (an `if` around a subshell would switch set -e off and hide the
 # bug). The stub fails in the middle of its body: `false; true` only aborts if

@@ -10,10 +10,10 @@ repository.workspace = true
 [lib]
 name = "aio_ops_agent"
 
-# The peer-cred call goes through nix, so no unsafe is expected; deny (not
-# forbid) leaves room for a reviewed exception.
+# The peer-cred call and every other syscall go through nix: the agent has no
+# unsafe code and may never gain any.
 [lints.rust]
-unsafe_code = "deny"
+unsafe_code = "forbid"
 
 [dependencies]
 aio-ops-core = { path = "../core" }

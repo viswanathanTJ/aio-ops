@@ -149,6 +149,14 @@ impl Acceptor for UnixListener {
     }
 }
 
+/// The roots every operation sees: the `[agent]` table plus the top-level
+/// `allow_root_apps` key.
+fn roots_from(cfg: &AgentConfig) -> AgentRoots {
+    let mut roots = AgentRoots::from(&cfg.agent);
+    roots.allow_root_apps = cfg.allow_root_apps;
+    roots
+}
+
 async fn serve_loop<A: Acceptor>(
     acceptor: A,
     cfg: AgentConfig,
@@ -157,9 +165,7 @@ async fn serve_loop<A: Acceptor>(
 ) -> io::Result<()> {
     tokio::pin!(shutdown);
     let permits = Arc::new(Semaphore::new(limits.max_connections));
-    let mut roots = AgentRoots::from(&cfg.agent);
-    roots.allow_root_apps = cfg.allow_root_apps;
-    let ctx = Arc::new(AgentCtx::new(roots));
+    let ctx = Arc::new(AgentCtx::new(roots_from(&cfg)));
     let mut backoff = limits.accept_backoff_min;
     let result = loop {
         let permit = tokio::select! {
@@ -310,6 +316,33 @@ mod tests {
                 _ => std::future::pending().await,
             }
         }
+    }
+
+    /// `serve_loop` builds its context from `roots_from`: the `[agent]` roots
+    /// and the top-level `allow_root_apps` both flow through.
+    #[test]
+    fn roots_come_from_the_agent_table_and_allow_root_apps() {
+        let agent = aio_ops_core::AgentConfig {
+            log_roots: vec![std::path::PathBuf::from("/srv/logs")],
+            backup_protected_containers: vec!["db".to_owned()],
+            ..aio_ops_core::AgentConfig::default()
+        };
+        let mut cfg = AgentConfig {
+            socket: std::path::PathBuf::new(),
+            allowed_uid: 0,
+            socket_gid: None,
+            agent: agent.clone(),
+            allow_root_apps: true,
+        };
+        let roots = roots_from(&cfg);
+        assert!(roots.allow_root_apps);
+        assert_eq!(roots.log_roots, agent.log_roots);
+        assert_eq!(roots.env_import_roots, agent.env_import_roots);
+        assert_eq!(roots.backup_roots, agent.backup_roots);
+        assert_eq!(roots.local_repo_roots, agent.local_repo_roots);
+        assert_eq!(roots.backup_protected_containers, ["db"]);
+        cfg.allow_root_apps = false;
+        assert!(!roots_from(&cfg).allow_root_apps);
     }
 
     #[tokio::test(start_paused = true)]
