@@ -102,7 +102,7 @@ fn exposure_of(row: &KeyRow) -> Result<Exposure, ApiError> {
 }
 
 /// The live key `name` of the project, or 404.
-async fn live_key(
+pub(super) async fn live_key(
     db: &mut SqliteConnection,
     project: &ProjectRow,
     name: &str,

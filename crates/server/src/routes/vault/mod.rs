@@ -9,6 +9,7 @@ mod projects;
 mod status;
 mod stepup;
 mod system;
+mod values;
 
 use aio_ops_secrets::VaultState;
 use axum::Router;
@@ -51,6 +52,22 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/api/vault/projects/{p}/keys/{k}",
             axum::routing::patch(keys::update).delete(keys::delete),
+        )
+        .route(
+            "/api/vault/projects/{p}/keys/{k}/values/{env}",
+            axum::routing::put(values::set).delete(values::remove),
+        )
+        .route(
+            "/api/vault/projects/{p}/keys/{k}/versions",
+            get(values::versions),
+        )
+        .route(
+            "/api/vault/projects/{p}/keys/{k}/versions/{n}/restore",
+            post(values::restore),
+        )
+        .route(
+            "/api/vault/projects/{p}/keys/{k}/reveal",
+            post(values::reveal),
         )
 }
 

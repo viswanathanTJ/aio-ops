@@ -248,8 +248,9 @@ pub fn require_sudo_too(auth: &AuthSession, now: i64) -> Result<(), ApiError> {
     }
 }
 
-/// 403 `secrets_required` without a live secrets window.
-fn require_secrets_window(auth: &AuthSession, now: i64) -> Result<(), ApiError> {
+/// 403 `secrets_required` without a live secrets window. The reveal route
+/// calls it for secrets only (a plain value needs no step-up).
+pub(crate) fn require_secrets_window(auth: &AuthSession, now: i64) -> Result<(), ApiError> {
     if auth.session.has(StepUp::Secrets, now) {
         Ok(())
     } else {

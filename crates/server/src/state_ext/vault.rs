@@ -36,6 +36,8 @@ pub struct VaultExt {
     pub store: Arc<VaultStore>,
     /// `POST /api/auth/secrets/start`: 10 a minute per session.
     pub stepup_start: KeyedLimiter,
+    /// `POST …/keys/{k}/reveal`: 10 a minute per user.
+    pub reveal: KeyedLimiter,
 }
 
 impl VaultExt {
@@ -43,6 +45,7 @@ impl VaultExt {
         Ok(Self {
             store: installed.store,
             stepup_start: KeyedLimiter::per_minute(core.clock.clone(), 10),
+            reveal: KeyedLimiter::per_minute(core.clock.clone(), 10),
         })
     }
 }

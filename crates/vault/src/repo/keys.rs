@@ -142,3 +142,15 @@ pub async fn default_rotation_days(
             .await?;
     Ok(raw.and_then(|v| serde_json::from_str::<Option<i64>>(&v).ok()))
 }
+
+/// The `vault.reveal_alert` setting (JSON `true`/`false`): whether a reveal
+/// raises the `secret.revealed` event. Missing or malformed reads as `true`,
+/// so a broken setting never silences the alert.
+pub async fn reveal_alert(db: &mut SqliteConnection) -> Result<bool, sqlx::Error> {
+    let raw = sqlx::query_scalar!("SELECT value FROM settings WHERE key = 'vault.reveal_alert'")
+        .fetch_optional(db)
+        .await?;
+    Ok(raw
+        .and_then(|v| serde_json::from_str::<bool>(&v).ok())
+        .unwrap_or(true))
+}

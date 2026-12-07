@@ -619,8 +619,9 @@ impl VaultStore {
     }
 
     /// Adds one new value to the fed set (newest first, same bounds), so it is
-    /// masked at once without decrypting everything again.
-    fn feed_one(&self, plain: &[u8]) {
+    /// masked at once without decrypting everything again. The values API
+    /// calls it after committing a secret-kind value.
+    pub fn feed_one(&self, plain: &[u8]) {
         let mut fed = self.fed();
         let mut c = feed::Collector::default();
         c.push(plain);

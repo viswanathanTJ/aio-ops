@@ -21,7 +21,12 @@ use utoipa::OpenApi;
         super::keys::list,
         super::keys::create,
         super::keys::update,
-        super::keys::delete
+        super::keys::delete,
+        super::values::set,
+        super::values::remove,
+        super::values::versions,
+        super::values::restore,
+        super::values::reveal
     ),
     components(schemas(
         super::dto::VaultStatus,
@@ -42,7 +47,11 @@ use utoipa::OpenApi;
         super::dto::VaultKeyLayer,
         super::dto::VaultKeyView,
         super::dto::VaultNewKey,
-        super::dto::VaultKeyChange
+        super::dto::VaultKeyChange,
+        super::dto::VaultValueSet,
+        super::dto::VaultValueSaved,
+        super::dto::VaultValueVersion,
+        super::dto::RevealedValue
     ))
 )]
 pub(crate) struct VaultApi;

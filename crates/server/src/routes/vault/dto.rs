@@ -1,8 +1,10 @@
 // Owned by M3 vault (contracts §h). Other lanes: do not edit.
 //! Request and response bodies of the Vault routes, and the Vault's error
 //! answers. None of the bodies can carry a secret value, except
-//! [`RecoveryKit`], the one-time kit download. [`VaultKeyView`] carries a
+//! [`RecoveryKit`], the one-time kit download, and [`RevealedValue`], the
+//! only answer that carries a stored value. [`VaultKeyView`] carries a
 //! `plain` key's value (a setting, never a secret) for Owners and Operators.
+//! [`VaultValueSet`] is the one request body that carries a value.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
@@ -355,6 +357,80 @@ pub struct VaultKeysQuery {
     pub env: Option<String>,
 }
 
+/// A value to store. Not `Debug` or `Clone`: the handler moves the text into
+/// a `SecretValue` at once.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VaultValueSet {
+    /// At most 64 KiB (UTF-8 bytes).
+    pub value: String,
+}
+
+/// A version was written.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct VaultValueSaved {
+    /// The layer's new version.
+    pub version: u32,
+    /// What to tell the user, e.g. "`PAYMENT_KEY` saved.".
+    pub message: String,
+}
+
+/// One version of a layer of a key. Never its value.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct VaultValueVersion {
+    pub version: u32,
+    /// When it was written (RFC 3339).
+    pub created_at: String,
+    /// Who wrote it: a username, or the stored actor (`user:{id}`,
+    /// `system:vault`) when no user matches.
+    pub created_by: String,
+    /// `ui`, `cli`, `import`, `restore`, `rotate` or `connector_import`.
+    pub source: String,
+    pub is_empty: bool,
+    pub is_placeholder: bool,
+    /// The version removed the value (an override tombstone).
+    pub tombstone: bool,
+    /// For `source = restore`: the version it copied.
+    pub restored_from_version: Option<u32>,
+}
+
+/// Which layer of a key: an environment slug, or `shared`.
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+pub struct VaultLayerQuery {
+    /// A live environment slug, or `shared`.
+    pub env: String,
+}
+
+/// Which stored version to reveal.
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+pub struct VaultRevealQuery {
+    /// The layer: a live environment slug, or `shared`. It names the layer
+    /// itself, not what the environment gets through the shared value.
+    pub env: String,
+    /// A version of that layer; the current one when absent.
+    pub version: Option<u32>,
+}
+
+/// A revealed value, shown for `expires_in_s` seconds (`Cache-Control:
+/// no-store`). The only answer that carries a stored value. Not `Debug` or
+/// `Clone`; the text is wiped when the body has been serialised.
+#[derive(Serialize, ToSchema)]
+pub struct RevealedValue {
+    pub value: String,
+    /// How long the UI shows it: 30.
+    pub expires_in_s: u32,
+}
+
+impl Drop for RevealedValue {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.value);
+    }
+}
+
 /// The Vault's error answers (spec §13), built with [`ApiError::new`].
 pub(crate) mod errors {
     use axum::http::StatusCode;
@@ -380,7 +456,6 @@ pub(crate) mod errors {
     }
 
     /// 403: a write-only secret is never revealed, not even to the owner.
-    #[allow(dead_code, reason = "used by the Vault write routes (Tasks 7-11)")]
     pub(crate) fn not_revealable() -> ApiError {
         ApiError::new(
             StatusCode::FORBIDDEN,

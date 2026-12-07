@@ -179,6 +179,38 @@ impl Exposure {
     }
 }
 
+/// How a value version was written (`vault_values.source`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The web UI or the HTTP API.
+    Ui,
+    /// The remote CLI (M3c).
+    Cli,
+    /// A `.env` import.
+    Import,
+    /// A copy of an older version (`restored_from_version` is set).
+    Restore,
+    /// The rotate wizard (M3e).
+    Rotate,
+    /// A value pulled from a connector (M3d).
+    ConnectorImport,
+}
+
+impl Source {
+    /// The database and API spelling.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ui => "ui",
+            Self::Cli => "cli",
+            Self::Import => "import",
+            Self::Restore => "restore",
+            Self::Rotate => "rotate",
+            Self::ConnectorImport => "connector_import",
+        }
+    }
+}
+
 /// Where values are delivered (`vault_targets.kind`, spec §7.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -1,16 +1,158 @@
 // Owned by M3 vault (contracts §h). Other lanes: do not edit.
-//! Project values (spec §5.1, §7.1): the one open path for a stored value and
-//! the shared ⊕ override layering. A value is a padded plaintext sealed under
-//! a fresh DEK with `aad::value(key_id, env_id, version)`; the DEK is wrapped
-//! by the KEK with `aad::dek(value_row_id, mk_id)`.
+//! Project values (spec §5.1, §7.1): the one seal and open path for a stored
+//! value, and the shared ⊕ override layering. A value is a padded plaintext
+//! sealed under a fresh DEK with `aad::value(key_id, env_id, version)`; the
+//! DEK is wrapped by the KEK with `aad::dek(value_row_id, mk_id)`.
 //!
-//! Plaintexts stay in `Zeroizing` buffers and are never logged.
+//! Rows are append-only: a set, a restore and an override tombstone each add
+//! the layer's next version. Plaintexts stay in `Zeroizing` buffers or
+//! [`SecretValue`]s and are never logged.
 
+use aio_ops_db::sqlx::{self, SqliteConnection};
 use aio_ops_redact::Zeroizing;
+use aio_ops_secrets::SecretValue;
 
 use crate::aad;
-use crate::crypto::{CryptoError, Envelope, Key32, envelope_open};
-use crate::repo::values::{LayerRow, ValueRow};
+use crate::crypto::{CryptoError, Envelope, Key32, envelope_open, envelope_seal, fingerprint};
+use crate::flags;
+use crate::keyring::Keys;
+use crate::model::{self, Source};
+use crate::repo::values::{self as repo, LayerRow, NewValue, ValueMeta, ValueRow};
+
+/// Writing or reading a value failed. Never carries a plaintext.
+#[derive(Debug, thiserror::Error)]
+pub enum ValueError {
+    #[error("database error: {0}")]
+    Db(#[from] sqlx::Error),
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
+}
+
+/// Who wrote a version, how and when.
+#[derive(Clone, Copy, Debug)]
+pub struct Origin<'a> {
+    pub source: Source,
+    /// Set only with [`Source::Restore`]: the version the value came from.
+    pub restored_from_version: Option<u32>,
+    /// The actor, e.g. `user:{id}`.
+    pub by: &'a str,
+    pub now: i64,
+}
+
+/// Appends the layer's next version holding `plain`, or a tombstone when
+/// `plain` is `None` (sealed over an empty value, since every row carries a
+/// ciphertext).
+async fn append(
+    db: &mut SqliteConnection,
+    keys: &Keys,
+    key_id: &str,
+    env_id: Option<&str>,
+    plain: Option<&[u8]>,
+    origin: &Origin<'_>,
+) -> Result<ValueMeta, ValueError> {
+    let id = model::new_id();
+    let version = repo::next_version(db, key_id, env_id).await?;
+    let bytes = plain.unwrap_or_default();
+    let sealed = envelope_seal(
+        &keys.kek(),
+        &aad::dek(&id, keys.mk_id())?,
+        &aad::value(key_id, env_id, version)?,
+        bytes,
+    );
+    let fp = fingerprint(&keys.fpk(), key_id, bytes)?;
+    let (is_empty, is_placeholder) = match plain {
+        Some(v) => (
+            flags::is_empty(v),
+            // A value is UTF-8 text; anything else is never a placeholder.
+            std::str::from_utf8(v).is_ok_and(flags::is_placeholder),
+        ),
+        None => (false, false),
+    };
+    let row = repo::insert(
+        db,
+        &NewValue {
+            id,
+            key_id: key_id.to_owned(),
+            env_id: env_id.map(str::to_owned),
+            version,
+            ciphertext: sealed.ciphertext,
+            wrapped_dek: sealed.wrapped_dek,
+            mk_id: keys.mk_id().to_owned(),
+            fp: fp.to_vec(),
+            is_empty,
+            is_placeholder,
+            tombstone: plain.is_none(),
+            source: origin.source.as_str().to_owned(),
+            restored_from_version: origin.restored_from_version,
+            created_at: origin.now,
+            created_by: origin.by.to_owned(),
+        },
+    )
+    .await?;
+    Ok(ValueMeta {
+        id: row.id,
+        version: row.version,
+        is_empty: row.is_empty,
+        is_placeholder: row.is_placeholder,
+        tombstone: row.tombstone,
+        source: row.source,
+        restored_from_version: row.restored_from_version,
+        created_at: row.created_at,
+        created_by: row.created_by,
+    })
+}
+
+/// Seals `plain` as the next version of the key's layer (`env_id = None` is
+/// the shared layer) with its keyed fingerprint and `is_empty` /
+/// `is_placeholder` flags. The caller holds `BEGIN IMMEDIATE`.
+///
+/// # Errors
+/// [`ValueError::Db`] when the database fails; [`ValueError::Crypto`] when an
+/// id cannot be bound into the AAD.
+pub async fn set_value(
+    db: &mut SqliteConnection,
+    keys: &Keys,
+    key_id: &str,
+    env_id: Option<&str>,
+    plain: &SecretValue,
+    origin: &Origin<'_>,
+) -> Result<ValueMeta, ValueError> {
+    append(db, keys, key_id, env_id, Some(plain.expose()), origin).await
+}
+
+/// Appends an override tombstone (spec §7.1: it hides the shared value for
+/// that environment). `Ok(None)` when the layer's current version already is
+/// one: nothing is written.
+///
+/// # Errors
+/// As [`set_value`].
+pub async fn tombstone(
+    db: &mut SqliteConnection,
+    keys: &Keys,
+    key_id: &str,
+    env_id: Option<&str>,
+    origin: &Origin<'_>,
+) -> Result<Option<ValueMeta>, ValueError> {
+    if repo::current(db, key_id, env_id)
+        .await?
+        .is_some_and(|r| r.tombstone)
+    {
+        return Ok(None);
+    }
+    append(db, keys, key_id, env_id, None, origin)
+        .await
+        .map(Some)
+}
+
+/// Opens one stored version with the loaded keys. A row whose ciphertext or
+/// DEK was moved from another row, key, environment or version fails.
+///
+/// # Errors
+/// [`CryptoError`] when the value does not open.
+pub fn decrypt(keys: &Keys, row: &ValueRow) -> Result<SecretValue, CryptoError> {
+    let mut plain = open(&keys.kek(), &row.into())?;
+    Ok(SecretValue::new(std::mem::take(&mut *plain)))
+}
 
 /// Where a stored value lives, which its AAD binds it to, and its sealed
 /// halves.
