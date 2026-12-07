@@ -1,3 +1,4 @@
+// Owned by M3 vault (contracts §h). Other lanes: do not edit.
 //! The `RequireSecrets` and `RequireSecretsIfVault` stub extractors. The test
 //! routes exist only in this file (Ruling R2); production mounts none.
 

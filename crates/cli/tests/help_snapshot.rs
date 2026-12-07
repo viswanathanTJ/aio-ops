@@ -1,6 +1,9 @@
 // Help-text snapshots captured from base commit 386a53d (v0.0.1 code) before the
-// scaffold changed the CLI. They are constants and must never be regenerated:
-// the scaffold adds lane command groups without changing any existing help text.
+// scaffold changed the CLI. They are constants and must never be regenerated.
+// Only help that no lane changes is pinned byte for byte. The root help is
+// checked line by line so a lane's added subcommand cannot break it, and the
+// `allowlist` and `setup-token` help belongs to the access lane (contracts §l
+// A7), so it is not pinned here.
 use clap::CommandFactory;
 
 use aio_ops_cli::Cli;
@@ -17,27 +20,6 @@ fn render(args: &[&str]) -> String {
 }
 
 const SNAPSHOTS: &[(&[&str], &str)] = &[
-    (
-        &[],
-        r####"Command-line interface for AIO Ops
-
-Usage: aio-ops <COMMAND>
-
-Commands:
-  version      Print the version
-  server       Run the web server
-  agent        Run the privileged root agent
-  setup-token  Print a fresh first-run setup link
-  allowlist    Edit the IP allowlist (break-glass)
-  user         List users and recover accounts (break-glass)
-  audit        Verify or export the audit log (break-glass)
-  help         Print this message or the help of the given subcommand(s)
-
-Options:
-  -h, --help     Print help
-  -V, --version  Print version
-"####,
-    ),
     (
         &["version"],
         r####"Print the version
@@ -68,100 +50,6 @@ Usage: aio-ops agent [OPTIONS]
 Options:
       --config <CONFIG>  Path to the config file
   -h, --help             Print help
-"####,
-    ),
-    (
-        &["setup-token"],
-        r####"Print a fresh first-run setup link.
-
-The link works for 30 minutes and replaces any earlier link, which stops working. Run it on the server, with sudo, while setup is open; once setup is complete it refuses.
-
-Usage: aio-ops setup-token [OPTIONS]
-
-Options:
-      --config <CONFIG>
-          Path to the config file
-
-  -h, --help
-          Print help (see a summary with '-h')
-"####,
-    ),
-    (
-        &["allowlist"],
-        r####"Edit the IP allowlist (break-glass).
-
-Break-glass: run as root over SSH. Works while the server runs.
-
-Usage: aio-ops allowlist <COMMAND>
-
-Commands:
-  add     Add an IP address or CIDR range to the allowlist
-  list    List the allowlist
-  remove  Remove an entry, by range or by id
-  help    Print this message or the help of the given subcommand(s)
-
-Options:
-  -h, --help
-          Print help (see a summary with '-h')
-"####,
-    ),
-    (
-        &["allowlist", "add"],
-        r####"Add an IP address or CIDR range to the allowlist.
-
-Break-glass: run as root over SSH. Works while the server runs; the change applies to the next request.
-
-Usage: aio-ops allowlist add [OPTIONS] <IP_OR_CIDR>
-
-Arguments:
-  <IP_OR_CIDR>
-          An IP address or CIDR range, like 203.0.113.7 or 203.0.113.0/24
-
-Options:
-      --note <NOTE>
-          A note shown next to the entry (at most 200 characters)
-
-      --config <CONFIG>
-          Path to the config file
-
-  -h, --help
-          Print help (see a summary with '-h')
-"####,
-    ),
-    (
-        &["allowlist", "list"],
-        r####"List the allowlist.
-
-Break-glass: run as root over SSH. Works while the server runs. An empty list lets every IP in.
-
-Usage: aio-ops allowlist list [OPTIONS]
-
-Options:
-      --config <CONFIG>
-          Path to the config file
-
-  -h, --help
-          Print help (see a summary with '-h')
-"####,
-    ),
-    (
-        &["allowlist", "remove"],
-        r####"Remove an entry, by range or by id.
-
-Break-glass: run as root over SSH. Works while the server runs. Use it to get back in after a self-block: removing the last entry opens the panel to every IP.
-
-Usage: aio-ops allowlist remove [OPTIONS] <IP_OR_CIDR_OR_ID>
-
-Arguments:
-  <IP_OR_CIDR_OR_ID>
-          The range (any form that names it) or the entry id shown in the panel
-
-Options:
-      --config <CONFIG>
-          Path to the config file
-
-  -h, --help
-          Print help (see a summary with '-h')
 "####,
     ),
     (
@@ -298,6 +186,41 @@ Options:
 "####,
     ),
 ];
+
+/// The root help at the base commit, minus the access lane's `setup-token` and
+/// `allowlist` lines; every line here must appear in this order, with any
+/// run of spaces matching any other (a longer lane subcommand widens the
+/// name column).
+const ROOT_LINES: &[&str] = &[
+    "Command-line interface for AIO Ops",
+    "Usage: aio-ops <COMMAND>",
+    "Commands:",
+    "version Print the version",
+    "server Run the web server",
+    "agent Run the privileged root agent",
+    "user List users and recover accounts (break-glass)",
+    "audit Verify or export the audit log (break-glass)",
+    "help Print this message or the help of the given subcommand(s)",
+    "Options:",
+    "-h, --help Print help",
+    "-V, --version Print version",
+];
+
+#[test]
+fn root_help_keeps_every_core_line_in_order() {
+    let help = render(&[]);
+    let lines: Vec<String> = help
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    let mut at = 0;
+    for want in ROOT_LINES {
+        match lines[at..].iter().position(|l| l == want) {
+            Some(i) => at += i + 1,
+            None => panic!("root help lacks {want:?} after line {at}:\n{help}"),
+        }
+    }
+}
 
 #[test]
 fn every_existing_help_is_byte_identical_to_the_base_commit() {

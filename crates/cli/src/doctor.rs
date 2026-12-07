@@ -48,8 +48,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_is_empty_in_the_scaffold() {
-        assert!(all_checks().is_empty());
+    fn registry_holds_every_core_check() {
+        let all: Vec<_> = all_checks().iter().map(|c| c.id).collect();
+        for core in core_checks() {
+            assert!(all.contains(&core.id), "{} is registered", core.id);
+        }
     }
 
     #[test]

@@ -119,10 +119,10 @@ pub fn run(cli: Cli) -> ExitCode {
         Command::User { command } => user_cmd::run(command),
         Command::Audit { command } => audit_cmd::run(command),
         Command::Server { config } => server_cmd::run_server(config),
-        Command::Observe(c) => match c {},
-        Command::Deploy(c) => match c {},
-        Command::Vault(c) => match c {},
-        Command::Backup(c) => match c {},
+        Command::Observe(c) => observe::run(c),
+        Command::Deploy(c) => deploy::run(c),
+        Command::Vault(c) => vault::run(c),
+        Command::Backup(c) => backup::run(c),
     }
 }
 
