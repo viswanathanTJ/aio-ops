@@ -1,0 +1,36 @@
+[package]
+name = "aio-ops-backup-engine"
+description = "Restic-format backup engine for AIO Ops: rustic_core over an opendal backend"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[package.metadata.aio-ops]
+lane = "m4"
+
+[lib]
+name = "aio_ops_backup_engine"
+
+[lints]
+workspace = true
+
+[dependencies]
+rustic_core = "=0.14.0"
+opendal = { version = "=0.59.5", default-features = false, features = [
+  "services-fs",
+  "services-s3",
+  "services-sftp",
+  "services-webdav",
+  "blocking",
+  "layers-retry",
+] }
+opendal-http-transport-reqwest = { version = "=0.59.5", default-features = false, features = ["rustls-no-provider"] }
+reqwest.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+bytes.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
