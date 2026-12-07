@@ -148,11 +148,17 @@ async fn migration_applies_after_0004() {
             "vault_values"
         ]
     );
-    let v: Vec<i64> = sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
-        .fetch_all(&mut *c)
-        .await
-        .unwrap();
-    assert_eq!(v, [1, 2, 3, 4, 3101]);
+    let v: Vec<i64> =
+        sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY installed_on, version")
+            .fetch_all(&mut *c)
+            .await
+            .unwrap();
+    let pos = |n: i64| {
+        v.iter()
+            .position(|x| *x == n)
+            .unwrap_or_else(|| panic!("{n} missing in {v:?}"))
+    };
+    assert!(pos(4) < pos(3101), "3101 applies after 0004: {v:?}");
     let days: String =
         sqlx::query_scalar("SELECT value FROM settings WHERE key='vault.rotation_default_days'")
             .fetch_one(&mut *c)
@@ -494,4 +500,69 @@ async fn meta_keyring_projects_imports_roundtrip() {
     projects::archive(&mut c, &p.id, 400).await.unwrap();
     assert!(projects::list(&mut c, false).await.unwrap().is_empty());
     assert_eq!(projects::list(&mut c, true).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn revealable_and_note_checks() {
+    let (_d, pool) = db().await;
+    let mut c = pool.acquire().await.unwrap();
+    let p = project(&mut c, "shop").await;
+    let mut k = key(&p.id, "PUBLIC_URL", "public");
+    k.kind = "plain".to_owned();
+    k.revealable = true;
+    assert!(
+        keys::insert(&mut c, &k).await.is_err(),
+        "plain key cannot be revealable"
+    );
+    k.revealable = false;
+    k.note = Some("x".repeat(201));
+    assert!(
+        keys::insert(&mut c, &k).await.is_err(),
+        "note over 200 chars"
+    );
+    k.note = Some("x".repeat(200));
+    keys::insert(&mut c, &k).await.unwrap();
+    k.kind = "secret".to_owned();
+    k.revealable = true;
+    keys::update(&mut c, &k).await.unwrap();
+    k.kind = "plain".to_owned();
+    assert!(
+        keys::update(&mut c, &k).await.is_err(),
+        "plain + revealable on update"
+    );
+}
+
+#[tokio::test]
+async fn trigger_refuses_target_kind_flip_and_assignment_move() {
+    let (_d, pool) = db().await;
+    let mut c = pool.acquire().await.unwrap();
+    let p = project(&mut c, "shop").await;
+    let e = dev_env(&mut c, &p.id).await;
+    let k = key(&p.id, "PAYMENT_KEY", "server_only");
+    keys::insert(&mut c, &k).await.unwrap();
+    let server = insert_target(&mut c, &p.id, &e.id, "server_env").await;
+    let android = insert_target(&mut c, &p.id, &e.id, "android").await;
+    assign(&mut c, &k.id, &server).await.unwrap();
+
+    let err = sqlx::query("UPDATE vault_targets SET kind = 'web' WHERE id = ?")
+        .bind(&server)
+        .execute(&mut *c)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("server_only_to_client"), "{err}");
+
+    let err = sqlx::query("UPDATE vault_key_targets SET target_id = ? WHERE key_id = ?")
+        .bind(&android)
+        .bind(&k.id)
+        .execute(&mut *c)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("server_only_to_client"), "{err}");
+
+    // Allowed moves still work: server_env -> machine.
+    sqlx::query("UPDATE vault_targets SET kind = 'machine' WHERE id = ?")
+        .bind(&server)
+        .execute(&mut *c)
+        .await
+        .unwrap();
 }

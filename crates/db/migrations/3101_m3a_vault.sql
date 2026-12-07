@@ -50,10 +50,11 @@ CREATE TABLE vault_keys (
     exposure         TEXT NOT NULL CHECK (exposure IN ('public', 'server_only')),
     revealable       BOOLEAN NOT NULL DEFAULT 0 CHECK (revealable IN (0, 1)),
     rotate_after_days INTEGER,
-    note             TEXT,
+    note             TEXT CHECK (note IS NULL OR length(note) <= 200),
     created_at       INTEGER NOT NULL,
     created_by       TEXT NOT NULL,
-    deleted_at       INTEGER
+    deleted_at       INTEGER,
+    CHECK (kind = 'secret' OR revealable = 0)
 );
 
 CREATE UNIQUE INDEX vault_keys_live_name
@@ -118,6 +119,26 @@ WHEN NEW.exposure = 'server_only'
     SELECT 1 FROM vault_key_targets kt
     JOIN vault_targets t ON t.id = kt.target_id
     WHERE kt.key_id = NEW.id AND t.kind IN ('android', 'web')
+ )
+BEGIN
+    SELECT RAISE(ABORT, 'server_only_to_client');
+END;
+
+CREATE TRIGGER vault_key_targets_exposure_upd
+BEFORE UPDATE OF key_id, target_id ON vault_key_targets
+WHEN (SELECT exposure FROM vault_keys WHERE id = NEW.key_id) = 'server_only'
+ AND (SELECT kind FROM vault_targets WHERE id = NEW.target_id) IN ('android', 'web')
+BEGIN
+    SELECT RAISE(ABORT, 'server_only_to_client');
+END;
+
+CREATE TRIGGER vault_targets_kind_upd
+BEFORE UPDATE OF kind ON vault_targets
+WHEN NEW.kind IN ('android', 'web')
+ AND EXISTS (
+    SELECT 1 FROM vault_key_targets kt
+    JOIN vault_keys k ON k.id = kt.key_id
+    WHERE kt.target_id = NEW.id AND k.exposure = 'server_only'
  )
 BEGIN
     SELECT RAISE(ABORT, 'server_only_to_client');

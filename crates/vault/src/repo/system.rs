@@ -18,7 +18,8 @@ pub struct SysRow {
 }
 
 /// Appends a version and marks the previous live one superseded at the new
-/// row's `created_at`.
+/// row's `created_at`. The caller must hold `BEGIN IMMEDIATE`: the supersede
+/// UPDATE and the INSERT are not atomic on their own.
 pub async fn insert(db: &mut SqliteConnection, r: &SysRow) -> Result<(), sqlx::Error> {
     sqlx::query!(
         "UPDATE vault_system_secrets SET superseded_at = ? \
