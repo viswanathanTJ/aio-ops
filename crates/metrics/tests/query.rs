@@ -322,3 +322,45 @@ fn size_math_150_series_fits_50_mb() {
     let total = 150 * per_series;
     assert!(total <= 50_000_000, "{total} bytes");
 }
+
+#[tokio::test]
+async fn rollup_hour_waits_for_a_concurrent_writer() {
+    use sqlx::Connection;
+    let (_d, path, store) = open().await;
+    let id = store
+        .ensure_series(&key("host.load.l1"), Kind::Gauge, "load", T0)
+        .await
+        .unwrap()
+        .unwrap();
+    let h = T0 + 3600;
+    store
+        .upsert_1m(&[(id, h, vec![agg(4.0); 60])])
+        .await
+        .unwrap();
+    // A second connection holds the write lock (like the HH:00 flush).
+    let mut other = SqliteConnectOptions::new()
+        .filename(&path)
+        .connect()
+        .await
+        .unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut other)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE metric_series SET last_seen_at = last_seen_at + 1")
+        .execute(&mut other)
+        .await
+        .unwrap();
+    let s2 = store.clone();
+    let job = tokio::spawn(async move { s2.rollup_hour(h).await });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!job.is_finished(), "rollup must wait on the write lock");
+    sqlx::query("COMMIT").execute(&mut other).await.unwrap();
+    other.close().await.unwrap();
+    job.await.unwrap().unwrap();
+    let out = store
+        .series(&[key("host.load.l1")], T0, T0 + 8 * DAY)
+        .await
+        .unwrap();
+    assert!(out[0].2.iter().any(|p| p.avg == Some(4.0)));
+}

@@ -58,7 +58,7 @@ impl MetricsStore {
         let raw_cut = now - i64::from(r.raw_h) * 3600;
         let m1_cut = now - i64::from(r.m1_d) * 86_400;
         let h1_cut = now - i64::from(r.h1_d) * 86_400;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let mut n = 0;
         n += sqlx::query("DELETE FROM metric_raw WHERE chunk_start + ? <= ?")
             .bind(CHUNK_S)

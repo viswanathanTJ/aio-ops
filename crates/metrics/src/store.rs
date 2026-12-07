@@ -114,7 +114,7 @@ impl MetricsStore {
 
     /// Writes raw and 1m rows in a single transaction (the sampler flush).
     pub async fn write_batch(&self, raw: &[RawRow], m1: &[M1Row]) -> Result<(), StoreError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         upsert_raw_tx(&mut tx, raw).await?;
         upsert_1m_tx(&mut tx, m1).await?;
         tx.commit().await?;

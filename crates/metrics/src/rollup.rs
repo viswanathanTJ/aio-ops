@@ -54,7 +54,7 @@ impl MetricsStore {
     pub async fn rollup_hour(&self, hour_start: i64) -> Result<(), StoreError> {
         let day_start = hour_start.div_euclid(DAY_S) * DAY_S;
         let slot = ((hour_start - day_start) / HOUR_S) as usize;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let rows: Vec<(i64, Vec<u8>)> =
             sqlx::query_as("SELECT series_id, samples FROM metric_1m WHERE hour_start = ?")
                 .bind(hour_start)
