@@ -12,12 +12,17 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use aio_ops_auth::sessions::{self, StepUp};
 use aio_ops_observe_api::{EventSink, Severity};
-use aio_ops_server::AppState;
+use aio_ops_secrets::{SecretStore, VaultState};
+use aio_ops_server::{AppState, tasks};
+use aio_ops_vault::store::{REASON_NO_UNLOCK_KEY, REASON_STARTING};
+use tempfile::TempDir;
 use tracing::field::{Field, Visit};
 use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
 
+use crate::common::acct::{self, Acct, Env, Login};
 use crate::common::{self, FakeClock};
 
 /// 32 random bytes, built at run time (never a committed literal).
@@ -47,11 +52,114 @@ pub fn write_key(dir: &Path, name: &str, key: &[u8], mode: u32) -> PathBuf {
     path
 }
 
-/// A state over `data_dir` whose config names `key_file` as the unlock key.
-pub async fn state_with_key(data_dir: &Path, key_file: Option<&Path>) -> AppState {
-    let mut cfg = common::config(data_dir, "https://ops.example.com");
+/// A state over `data_dir` whose config names `key_file` as the unlock key,
+/// and the fake clock that state reads (advance it to move the state's time).
+pub async fn state_with_key(
+    data_dir: &Path,
+    key_file: Option<&Path>,
+) -> (AppState, Arc<FakeClock>) {
+    let mut cfg = common::config(data_dir, acct::URL);
     cfg.vault.unlock_key_file = key_file.map(Path::to_owned);
-    common::state_with_config(cfg, FakeClock::new()).await
+    let clock = FakeClock::new();
+    (common::state_with_config(cfg, clock.clone()).await, clock)
+}
+
+/// An `acct::Env` over `st`, sharing `clock` (the one `st` reads) and keeping
+/// `dir` alive.
+pub fn env_of(st: AppState, clock: Arc<FakeClock>, dir: TempDir) -> Env {
+    let app = common::app(st.clone(), common::peer(acct::CLIENT));
+    Env {
+        _dir: dir,
+        st,
+        app,
+        clock,
+    }
+}
+
+/// Where a [`vault_env`] leaves the Vault.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultSetup {
+    /// No unlock key and no keyring.
+    NotSetUp,
+    /// A key was given and startup created the keyring.
+    NeedsRecoveryKit,
+    /// A keyring exists, no key is given and startup ran (`no_unlock_key`).
+    SealedNoKey,
+    /// A keyring exists and startup has not run yet (`starting`).
+    SealedStarting,
+}
+
+/// A fresh `Env` whose Vault is in `setup`. The data and the key file live in
+/// separate directories under one temporary root, so the key is never inside
+/// `data_dir`.
+pub async fn vault_env(setup: VaultSetup) -> Env {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    let keys = root.path().join("keys");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::create_dir(&keys).unwrap();
+    if setup == VaultSetup::NotSetUp {
+        let (st, clock) = state_with_key(&data, None).await;
+        tasks::startup(&st).await.unwrap();
+        return env_of(st, clock, root);
+    }
+    let key = write_key(&keys, "uk", &random_key(), 0o600);
+    let (st, clock) = state_with_key(&data, Some(&key)).await;
+    tasks::startup(&st).await.unwrap();
+    if setup == VaultSetup::NeedsRecoveryKit {
+        assert_eq!(st.vault.store.state(), VaultState::NeedsRecoveryKit);
+        return env_of(st, clock, root);
+    }
+    st.db.close().await;
+    // The same database again, with no unlock key.
+    let (st, clock) = state_with_key(&data, None).await;
+    if setup == VaultSetup::SealedNoKey {
+        tasks::startup(&st).await.unwrap();
+        assert_eq!(st.vault.store.sealed_reason(), Some(REASON_NO_UNLOCK_KEY));
+    } else {
+        assert_eq!(
+            st.vault.store.effective_sealed_reason().await.unwrap(),
+            Some(REASON_STARTING)
+        );
+    }
+    assert_eq!(
+        st.vault.store.effective_state().await.unwrap(),
+        VaultState::Sealed
+    );
+    env_of(st, clock, root)
+}
+
+/// Gives `who`'s session `level` from now.
+pub async fn grant(e: &Env, who: &Login, level: StepUp) {
+    let mut c = e.st.db.acquire().await.unwrap();
+    sessions::grant(&mut c, &who.session_id, level, e.now())
+        .await
+        .unwrap();
+}
+
+/// Starts a session for `a` with a secrets window (and no sudo).
+pub async fn login_secrets(e: &Env, a: &Acct) -> Login {
+    let who = acct::login(e, a).await;
+    grant(e, &who, StepUp::Secrets).await;
+    who
+}
+
+/// Starts a session for `a` with both a sudo and a secrets window.
+pub async fn login_sudo_secrets(e: &Env, a: &Acct) -> Login {
+    let who = acct::login_sudo(e, a).await;
+    grant(e, &who, StepUp::Secrets).await;
+    who
+}
+
+/// The session row's `(sudo_until, secrets_until)`.
+pub async fn stepups(e: &Env, session_id: &str) -> (Option<i64>, Option<i64>) {
+    aio_ops_db::sqlx::query_as::<_, (Option<i64>, Option<i64>)>(
+        "SELECT sudo_until, secrets_until FROM sessions WHERE id = ?",
+    )
+    .bind(session_id)
+    .fetch_one(&e.st.db)
+    .await
+    .unwrap()
 }
 
 /// Every log event as `target message field=value …`.

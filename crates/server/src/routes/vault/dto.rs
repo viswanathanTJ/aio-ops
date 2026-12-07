@@ -1,9 +1,10 @@
 // Owned by M3 vault (contracts §h). Other lanes: do not edit.
-//! Response bodies of the Vault status and system-credential routes. None of
-//! them can carry a secret value.
+//! Request and response bodies of the Vault routes, and the Vault's error
+//! answers. None of the bodies can carry a secret value.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use webauthn_rs_proto::{PublicKeyCredential, RequestChallengeResponse};
 
 /// The Vault's state, for the lock chip, banners and the setup flow.
 #[derive(Debug, Serialize, ToSchema)]
@@ -32,4 +33,123 @@ pub struct SystemCredential {
     pub field: String,
     /// When the newest version was written (RFC 3339).
     pub updated_at: String,
+}
+
+/// How to answer the secrets step-up: a user-verifying passkey assertion.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SecretsStart {
+    pub challenge_id: String,
+    /// WebAuthn `PublicKeyCredentialRequestOptions` for `navigator.credentials.get`.
+    #[schema(value_type = Object)]
+    pub options: RequestChallengeResponse,
+}
+
+/// The passkey answer to a [`SecretsStart`] challenge.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SecretsFinish {
+    pub challenge_id: String,
+    /// The browser's `PublicKeyCredential` from `navigator.credentials.get`.
+    #[schema(value_type = Object)]
+    pub credential: PublicKeyCredential,
+    /// Also start a sudo window with the same assertion. The session rotates:
+    /// the response sets a new cookie and carries the new CSRF token.
+    pub with_sudo: bool,
+}
+
+/// The windows the step-up opened.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SecretsGranted {
+    /// RFC 3339 end of the secrets window (5 minutes).
+    pub secrets_until: String,
+    /// RFC 3339 end of the sudo window, present only for `with_sudo`.
+    pub sudo_until: Option<String>,
+    /// The CSRF token of the rotated session, present only for `with_sudo`
+    /// (the old token no longer works).
+    pub csrf_token: Option<String>,
+}
+
+/// The Vault's error answers (spec §13), built with [`ApiError::new`].
+pub(crate) mod errors {
+    use axum::http::StatusCode;
+
+    use crate::ApiError;
+
+    /// 403: the action needs a fresh secrets step-up (passkey, 5 minutes).
+    pub(crate) fn secrets_required() -> ApiError {
+        ApiError::new(
+            StatusCode::FORBIDDEN,
+            "secrets_required",
+            "Confirm it's you with your passkey to work with secrets.",
+        )
+    }
+
+    /// 403: the secrets step-up is passkey-only and the user has none.
+    pub(crate) fn passkey_required() -> ApiError {
+        ApiError::new(
+            StatusCode::FORBIDDEN,
+            "passkey_required",
+            "Add a passkey in My account to work with secrets.",
+        )
+    }
+
+    /// 403: a write-only secret is never revealed, not even to the owner.
+    #[allow(dead_code, reason = "used by the Vault write routes (Tasks 7-11)")]
+    pub(crate) fn not_revealable() -> ApiError {
+        ApiError::new(
+            StatusCode::FORBIDDEN,
+            "not_revealable",
+            "This secret is write-only and can't be revealed.",
+        )
+    }
+
+    /// 423: the Vault is sealed (or still starting).
+    pub(crate) fn vault_sealed() -> ApiError {
+        ApiError::new(
+            StatusCode::LOCKED,
+            "vault_sealed",
+            "The Vault is sealed, so secrets can't be used right now.",
+        )
+    }
+
+    /// 409: the Vault has no keyring yet.
+    pub(crate) fn vault_not_set_up() -> ApiError {
+        ApiError::new(
+            StatusCode::CONFLICT,
+            "vault_not_set_up",
+            "The Vault isn't set up yet.",
+        )
+    }
+
+    /// 409: project secrets wait until the recovery kit is downloaded.
+    #[allow(dead_code, reason = "used by the Vault write routes (Tasks 7-11)")]
+    pub(crate) fn recovery_kit_required() -> ApiError {
+        ApiError::new(
+            StatusCode::CONFLICT,
+            "recovery_kit_required",
+            "Download the recovery kit before saving secrets.",
+        )
+    }
+
+    /// 422: a server-only key cannot reach a client target (spec §7.2).
+    #[allow(dead_code, reason = "used by the Vault write routes (Tasks 7-11)")]
+    pub(crate) fn server_only_to_client(key: &str) -> ApiError {
+        ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "server_only_to_client",
+            format!(
+                "`{key}` is server-only. Anything in an app or web bundle can be read by anyone who has it."
+            ),
+        )
+    }
+
+    /// 422: the upload is not a `.env` file.
+    #[allow(dead_code, reason = "used by the Vault write routes (Tasks 7-11)")]
+    pub(crate) fn not_dotenv() -> ApiError {
+        ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "not_dotenv",
+            "That doesn't look like a .env file.",
+        )
+    }
 }

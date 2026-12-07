@@ -5,7 +5,18 @@ use utoipa::OpenApi;
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(super::status::status, super::system::list),
-    components(schemas(super::dto::VaultStatus, super::dto::SystemCredential))
+    paths(
+        super::status::status,
+        super::system::list,
+        super::stepup::start,
+        super::stepup::finish
+    ),
+    components(schemas(
+        super::dto::VaultStatus,
+        super::dto::SystemCredential,
+        super::dto::SecretsStart,
+        super::dto::SecretsFinish,
+        super::dto::SecretsGranted
+    ))
 )]
 pub(crate) struct VaultApi;

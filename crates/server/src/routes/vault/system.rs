@@ -24,7 +24,7 @@ pub(crate) async fn list(
     State(state): State<AppState>,
     auth: AuthSession,
 ) -> Result<Json<Vec<SystemCredential>>, ApiError> {
-    if auth.user.role == Role::Viewer {
+    if !matches!(auth.user.role, Role::Owner | Role::Operator) {
         return Err(ApiError::forbidden(
             "Only an owner or operator can see system credentials.",
         ));

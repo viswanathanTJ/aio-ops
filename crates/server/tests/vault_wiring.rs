@@ -20,19 +20,8 @@ use axum::http::StatusCode;
 use serde_json::Value;
 use tracing_subscriber::layer::SubscriberExt;
 
-use common::acct::{self, Env};
-use common::{FakeClock, peer};
-use vault_support::{CaptureSink, LogCapture, hex, random_key, state_with_key, write_key};
-
-fn env_of(st: AppState, dir: tempfile::TempDir) -> Env {
-    let app = common::app(st.clone(), peer(acct::CLIENT));
-    Env {
-        _dir: dir,
-        st,
-        app,
-        clock: FakeClock::new(),
-    }
-}
+use common::acct;
+use vault_support::{CaptureSink, LogCapture, env_of, hex, random_key, state_with_key, write_key};
 
 fn sys_ref(id: &str) -> SystemSecretRef {
     SystemSecretRef {
@@ -57,14 +46,14 @@ async fn hub_serves_vault_store_not_stub() {
     let data = tempfile::tempdir().unwrap();
     let keys = tempfile::tempdir().unwrap();
     let key = write_key(keys.path(), "uk", &random_key(), 0o600);
-    let st = state_with_key(data.path(), Some(&key)).await;
+    let (st, clock) = state_with_key(data.path(), Some(&key)).await;
     assert_eq!(st.hub.secrets().state(), VaultState::NotSetUp);
     tasks::startup(&st).await.unwrap();
     // The stub never leaves NotSetUp: only the Vault store moves on.
     assert_eq!(st.hub.secrets().state(), VaultState::NeedsRecoveryKit);
     assert_eq!(st.vault.store.state(), VaultState::NeedsRecoveryKit);
 
-    let e = env_of(st, data);
+    let e = env_of(st, clock, data);
     let owner = acct::add(&e, "alice", true, false, false, false).await;
     let (status, _, body) =
         acct::get_as(&e.app, "/api/vault/status", &acct::login(&e, &owner).await).await;
@@ -82,7 +71,7 @@ async fn status_reports_reason_when_key_rejected() {
     let keys = tempfile::tempdir().unwrap();
     let bytes = random_key();
     let key = write_key(keys.path(), "uk", &bytes, 0o644);
-    let st = state_with_key(data.path(), Some(&key)).await;
+    let (st, clock) = state_with_key(data.path(), Some(&key)).await;
 
     let logs = LogCapture::default();
     let _guard =
@@ -94,7 +83,7 @@ async fn status_reports_reason_when_key_rejected() {
     assert!(!log.contains(&hex(&bytes)), "the key bytes reached the log");
     assert_eq!(st.vault.store.state(), VaultState::NotSetUp);
 
-    let e = env_of(st, data);
+    let e = env_of(st, clock, data);
     let owner = acct::add(&e, "alice", true, false, false, false).await;
     let (status, _, body) =
         acct::get_as(&e.app, "/api/vault/status", &acct::login(&e, &owner).await).await;
@@ -112,7 +101,7 @@ async fn system_list_has_no_values_and_viewer_forbidden() {
     let data = tempfile::tempdir().unwrap();
     let keys = tempfile::tempdir().unwrap();
     let key = write_key(keys.path(), "uk", &random_key(), 0o600);
-    let st = state_with_key(data.path(), Some(&key)).await;
+    let (st, clock) = state_with_key(data.path(), Some(&key)).await;
     // Values built at run time; none may come back.
     let moved = format!("moved-{}", hex(&random_key()));
     let stubbed = format!("stubbed-{}", hex(&random_key()));
@@ -124,7 +113,7 @@ async fn system_list_has_no_values_and_viewer_forbidden() {
     let stub = LocalSealedStore::new(st.key.clone(), st.db.clone());
     put(&st, &stub, &sys_ref("ch-b"), &stubbed).await;
 
-    let e = env_of(st, data);
+    let e = env_of(st, clock, data);
     let owner = acct::add(&e, "alice", true, false, false, false).await;
     let operator = acct::add_with_role(&e, "olga", Role::Operator, true, false, false, false).await;
     let viewer = acct::add_with_role(&e, "vic", Role::Viewer, true, false, false, false).await;
@@ -175,14 +164,14 @@ async fn vault_sealed_event_emitted_on_foreign_key() {
     let keys = tempfile::tempdir().unwrap();
     let first = write_key(keys.path(), "uk1", &random_key(), 0o600);
     {
-        let st = state_with_key(data.path(), Some(&first)).await;
+        let (st, _) = state_with_key(data.path(), Some(&first)).await;
         tasks::startup(&st).await.unwrap();
         assert_eq!(st.vault.store.state(), VaultState::NeedsRecoveryKit);
         st.db.close().await;
     }
     // The same database on a host with another key: sealed, not re-initialised.
     let foreign = write_key(keys.path(), "uk2", &random_key(), 0o600);
-    let mut st = state_with_key(data.path(), Some(&foreign)).await;
+    let (mut st, clock) = state_with_key(data.path(), Some(&foreign)).await;
     let sink = Arc::new(CaptureSink::default());
     let hub = Hub::new();
     hub.set_events(sink.clone()).unwrap();
@@ -192,7 +181,7 @@ async fn vault_sealed_event_emitted_on_foreign_key() {
         st.db.clone(),
     )));
     st.hub = hub;
-    let e = env_of(st.clone(), data);
+    let e = env_of(st.clone(), clock, data);
     let owner = acct::add(&e, "alice", true, false, false, false).await;
     let who = acct::login(&e, &owner).await;
     // Before startup a keyring already exists: sealed while starting, never
