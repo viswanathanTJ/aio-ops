@@ -425,10 +425,11 @@ async fn restore_does_not_follow_preexisting_file_symlink_in_target() {
     fs::set_permissions(&victim, fs::Permissions::from_mode(0o640)).unwrap();
     symlink(&victim, restored.join("run.sh")).unwrap();
 
-    let res = RusticEngine
+    RusticEngine
         .restore(&h, &info.restic_id, &target, &P::default())
-        .await;
-    assert!(matches!(res, Err(EngineError::Io(_))), "{res:?}");
+        .await
+        .unwrap();
+    // The symlink is replaced by the restored file, never written through.
     assert_eq!(fs::read(&victim).unwrap(), b"keep me");
     assert_eq!(
         fs::metadata(&victim).unwrap().permissions().mode() & 0o777,
@@ -438,7 +439,102 @@ async fn restore_does_not_follow_preexisting_file_symlink_in_target() {
         fs::symlink_metadata(restored.join("run.sh"))
             .unwrap()
             .file_type()
-            .is_symlink()
+            .is_file()
+    );
+    assert_eq!(
+        fs::read(restored.join("run.sh")).unwrap(),
+        fs::read(env.src.join("run.sh")).unwrap()
+    );
+}
+
+/// A fifo already at a file's path is replaced, not opened (opening it for
+/// writing would block forever).
+#[tokio::test]
+async fn restore_replaces_preexisting_fifo() {
+    let env = Env::new();
+    let pw = password();
+    let h = env.open(&pw).await.unwrap();
+    let info = saved(&env, &h, &["plan:a"]).await;
+    let target = env.tmp.path().join("restore");
+    let restored = target.join(env.src.strip_prefix("/").unwrap());
+    fs::create_dir_all(&restored).unwrap();
+    let st = std::process::Command::new("mkfifo")
+        .arg(restored.join("run.sh"))
+        .status()
+        .unwrap();
+    assert!(st.success());
+    // Restore on another thread; a hang would block it, not the test.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (src, tgt) = (env.src.clone(), target.clone());
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _ = tx.send(rt.block_on(async {
+            let h = RusticEngine
+                .open_or_init(
+                    &DestinationConfig::Local {
+                        path: src.parent().unwrap().join("repo"),
+                    },
+                    &pw,
+                    &src.parent().unwrap().join("cache2"),
+                )
+                .await?;
+            RusticEngine
+                .restore(&h, &info.restic_id, &tgt, &P::default())
+                .await
+        }));
+    });
+    drop(h);
+    rx.recv_timeout(Duration::from_secs(120))
+        .expect("restore hung on a fifo")
+        .unwrap();
+    assert!(
+        fs::symlink_metadata(restored.join("run.sh"))
+            .unwrap()
+            .file_type()
+            .is_file()
+    );
+    assert_eq!(
+        fs::read(restored.join("run.sh")).unwrap(),
+        fs::read(env.src.join("run.sh")).unwrap()
+    );
+}
+
+/// A hard link already at a file's path is replaced; the other link keeps
+/// its content and mode.
+#[tokio::test]
+async fn restore_does_not_write_through_preexisting_hard_link() {
+    let env = Env::new();
+    let pw = password();
+    let h = env.open(&pw).await.unwrap();
+    let info = saved(&env, &h, &["plan:a"]).await;
+    let target = env.tmp.path().join("restore");
+    let restored = target.join(env.src.strip_prefix("/").unwrap());
+    fs::create_dir_all(&restored).unwrap();
+    let other = env.tmp.path().join("other-link");
+    fs::write(&other, b"keep me").unwrap();
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o640)).unwrap();
+    fs::hard_link(&other, restored.join("run.sh")).unwrap();
+    RusticEngine
+        .restore(&h, &info.restic_id, &target, &P::default())
+        .await
+        .unwrap();
+    assert_eq!(fs::read(&other).unwrap(), b"keep me");
+    assert_eq!(
+        fs::metadata(&other).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    assert_eq!(
+        fs::read(restored.join("run.sh")).unwrap(),
+        fs::read(env.src.join("run.sh")).unwrap()
+    );
+    // No temp files left behind.
+    assert!(
+        walk(&target)
+            .iter()
+            .all(|p| !p.to_string_lossy().contains(".aio-restore-"))
     );
 }
 
@@ -664,6 +760,51 @@ async fn key_add_then_remove_others_old_password_fails() {
         fs::read_dir(env.repo_dir().join("keys")).unwrap().count(),
         1
     );
+}
+
+fn key_files(env: &Env) -> std::collections::BTreeSet<PathBuf> {
+    fs::read_dir(env.repo_dir().join("keys"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect()
+}
+
+/// If the key in use vanished (removed by someone else), nothing is
+/// removed: the repo must never be left without a key.
+#[tokio::test]
+async fn key_remove_others_refuses_when_current_key_missing() {
+    let env = Env::new();
+    let (old, new) = (password(), password());
+    let h = env.open(&old).await.unwrap();
+    let before = key_files(&env);
+    RusticEngine.key_add(&h, &new).await.unwrap();
+    let after = key_files(&env);
+    let new_key = after.difference(&before).next().unwrap().clone();
+    fs::remove_file(&new_key).unwrap();
+    let res = RusticEngine.key_remove_others(&h).await;
+    assert!(matches!(res, Err(EngineError::Io(_))), "{res:?}");
+    assert_eq!(key_files(&env), before);
+    assert!(env.lock_files().is_empty());
+}
+
+/// Key changes take the exclusive lock: a live lock refuses them.
+#[tokio::test]
+async fn key_ops_refuse_while_locked() {
+    let env = Env::new();
+    let pw = password();
+    let h = env.open(&pw).await.unwrap();
+    let before = key_files(&env);
+    let lock = write_restic_lock(&env, &pw, &rfc3339_ago(60), true);
+    assert_eq!(
+        RusticEngine.key_add(&h, &password()).await,
+        Err(EngineError::Locked)
+    );
+    assert_eq!(
+        RusticEngine.key_remove_others(&h).await,
+        Err(EngineError::Locked)
+    );
+    assert_eq!(key_files(&env), before);
+    assert!(lock.exists());
 }
 
 #[tokio::test]

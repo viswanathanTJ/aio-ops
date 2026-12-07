@@ -630,6 +630,10 @@ fn forget_blocking(
 }
 
 fn key_add_blocking(inner: &Inner, new: &SecretString) -> Result<(), EngineError> {
+    inner.locks.with_lock(true, || key_add_locked(inner, new))
+}
+
+fn key_add_locked(inner: &Inner, new: &SecretString) -> Result<(), EngineError> {
     let repo = inner.repo()?;
     repo.add_key(
         new.expose(),
@@ -647,6 +651,12 @@ fn key_add_blocking(inner: &Inner, new: &SecretString) -> Result<(), EngineError
 }
 
 fn key_remove_others_blocking(inner: &Inner) -> Result<(), EngineError> {
+    inner
+        .locks
+        .with_lock(true, || key_remove_others_locked(inner))
+}
+
+fn key_remove_others_locked(inner: &Inner) -> Result<(), EngineError> {
     let repo = inner.repo()?;
     let current = *inner.key_id.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(current) = current else {
@@ -654,11 +664,15 @@ fn key_remove_others_blocking(inner: &Inner) -> Result<(), EngineError> {
             "the key in use is unknown; not removing keys".into(),
         ));
     };
-    let others: Vec<KeyId> = repo
-        .list::<KeyId>()
-        .map_err(rerr)?
-        .filter(|k| *k != current)
-        .collect();
+    let all: Vec<KeyId> = repo.list::<KeyId>().map_err(rerr)?.collect();
+    // Never leave the repo without a key: the key in use must still be
+    // there before anything else goes.
+    if !all.contains(&current) {
+        return Err(EngineError::Io(
+            "the key in use is no longer in the repository; not removing keys".into(),
+        ));
+    }
+    let others: Vec<KeyId> = all.into_iter().filter(|k| *k != current).collect();
     for k in &others {
         repo.delete_key(k).map_err(rerr)?;
     }
