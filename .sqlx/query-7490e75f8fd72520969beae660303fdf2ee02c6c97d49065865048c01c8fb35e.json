@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE vault_projects SET name = ?, app_ref = ?, policy = ? WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "7490e75f8fd72520969beae660303fdf2ee02c6c97d49065865048c01c8fb35e"
+}

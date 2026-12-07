@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM vault_system_secrets WHERE owner_kind = ? AND owner_id = ? AND field = ? AND version NOT IN ( SELECT version FROM vault_system_secrets WHERE owner_kind = ? AND owner_id = ? AND field = ? ORDER BY version DESC LIMIT ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "690c78790fb1b2cbf1f9b2705aff0b6b3a29661d7be3ff89e31eb0f4b940f140"
+}

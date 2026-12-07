@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT state, mode, mk_id, sk_id, mk_verifier, recovery_kit_at, created_at FROM vault_meta WHERE id = 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "state",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_meta",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "mode",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_meta",
+            "name": "mode"
+          }
+        }
+      },
+      {
+        "name": "mk_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_meta",
+            "name": "mk_id"
+          }
+        }
+      },
+      {
+        "name": "sk_id",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_meta",
+            "name": "sk_id"
+          }
+        }
+      },
+      {
+        "name": "mk_verifier",
+        "ordinal": 4,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "vault_meta",
+            "name": "mk_verifier"
+          }
+        }
+      },
+      {
+        "name": "recovery_kit_at",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "vault_meta",
+            "name": "recovery_kit_at"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "vault_meta",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "b0c345ae263b859534e8aec5e9a0ec9302593fdb4fc1e6edbb066e15514256b1"
+}

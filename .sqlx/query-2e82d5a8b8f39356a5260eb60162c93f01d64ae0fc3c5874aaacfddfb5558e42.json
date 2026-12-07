@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE vault_system_secrets SET superseded_at = ? WHERE owner_kind = ? AND owner_id = ? AND field = ? AND superseded_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "2e82d5a8b8f39356a5260eb60162c93f01d64ae0fc3c5874aaacfddfb5558e42"
+}

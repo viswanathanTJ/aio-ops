@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO vault_imports (id, project_id, source, original, key_count, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "305bce4abdb5997075b54613c03d46247faeff37a1d4bf5947929fb2a75c1f7e"
+}

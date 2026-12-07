@@ -401,6 +401,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "aio-ops-vault"
+version = "0.0.2"
+dependencies = [
+ "aes-gcm",
+ "aio-ops-db",
+ "async-trait",
+ "getrandom",
+ "hkdf",
+ "hmac",
+ "secrecy",
+ "sha2",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "ulid",
+ "zeroize",
+]
+
+[[package]]
 name = "aio-ops-web-embed"
 version = "0.0.2"
 dependencies = [

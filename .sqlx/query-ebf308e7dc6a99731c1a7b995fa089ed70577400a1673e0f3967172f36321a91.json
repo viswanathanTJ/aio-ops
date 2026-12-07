@@ -1,0 +1,194 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", key_id, env_id, version, ciphertext, wrapped_dek, mk_id, fp, is_empty AS \"is_empty!: bool\", is_placeholder AS \"is_placeholder!: bool\", tombstone AS \"tombstone!: bool\", source, restored_from_version, created_at, created_by FROM vault_values WHERE key_id = ? AND env_id IS ? ORDER BY version DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "key_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "key_id"
+          }
+        }
+      },
+      {
+        "name": "env_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "env_id"
+          }
+        }
+      },
+      {
+        "name": "version",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "name": "ciphertext",
+        "ordinal": 4,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "ciphertext"
+          }
+        }
+      },
+      {
+        "name": "wrapped_dek",
+        "ordinal": 5,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "wrapped_dek"
+          }
+        }
+      },
+      {
+        "name": "mk_id",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "mk_id"
+          }
+        }
+      },
+      {
+        "name": "fp",
+        "ordinal": 7,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "fp"
+          }
+        }
+      },
+      {
+        "name": "is_empty!: bool",
+        "ordinal": 8,
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "is_empty"
+          }
+        }
+      },
+      {
+        "name": "is_placeholder!: bool",
+        "ordinal": 9,
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "is_placeholder"
+          }
+        }
+      },
+      {
+        "name": "tombstone!: bool",
+        "ordinal": 10,
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "tombstone"
+          }
+        }
+      },
+      {
+        "name": "source",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "source"
+          }
+        }
+      },
+      {
+        "name": "restored_from_version",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "restored_from_version"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 13,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "created_by",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "created_by"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "ebf308e7dc6a99731c1a7b995fa089ed70577400a1673e0f3967172f36321a91"
+}
