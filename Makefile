@@ -22,6 +22,7 @@ build: web
 
 e2e: web
 	AIO_OPS_REQUIRE_UI=1 cargo build --locked -p aio-ops --features e2e-test-hooks
+	cargo build --locked -p aio-ops-test-support --bin aio-ops-fake-agent
 	npm --prefix e2e ci
 	npm --prefix e2e run install:browser
 	npm --prefix e2e test

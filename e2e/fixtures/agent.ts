@@ -1,9 +1,45 @@
 import fs from 'node:fs';
-import { spawnManaged, type Managed } from './process.ts';
+import net from 'node:net';
+import { fakeAgentBinaryPath, spawnManaged, type Managed } from './process.ts';
 
 export interface AgentHandle {
   stop(): Promise<void>;
   proc: Managed;
+}
+
+/** A lane that takes scenarios from the fake agent's control socket (`<socket>.ctl`). */
+export type FakeAgentLane = 'core' | 'observe' | 'deploy' | 'vault' | 'backup';
+
+export interface FakeAgentControl {
+  /**
+   * Selects a scenario on the running fake agent. Lane `core` takes `delay_ms:<n>[:<Op>]`,
+   * `drop_next[:<Op>]` and `reset`; the other lanes take the names their `scenarios/<lane>.ts`
+   * file documents. Rejects when the fake agent refuses the scenario.
+   */
+  scenario(lane: FakeAgentLane, name: string): Promise<void>;
+}
+
+/** One request on the control socket, answered with one JSON line. */
+export function fakeAgentControl(socket: string): FakeAgentControl {
+  return {
+    scenario(lane, name) {
+      return new Promise<void>((resolve, reject) => {
+        const conn = net.connect(`${socket}.ctl`);
+        let reply = '';
+        conn.setEncoding('utf8');
+        conn.once('error', reject);
+        conn.on('data', (d: string) => {
+          reply += d;
+          if (!reply.includes('\n')) return;
+          conn.end();
+          const parsed = JSON.parse(reply) as { ok: boolean; error?: string };
+          if (parsed.ok) resolve();
+          else reject(new Error(`fake agent refused ${lane}/${name}: ${parsed.error}`));
+        });
+        conn.write(`${JSON.stringify({ lane, scenario: name })}\n`);
+      });
+    }
+  };
 }
 
 /**
@@ -11,9 +47,10 @@ export interface AgentHandle {
  * environment the server got. Resolves once the agent's socket exists; the server notices the
  * agent within about 5 s, on its next keepalive ping.
  */
-export async function startAgent(env: Record<string, string>): Promise<AgentHandle> {
+export async function startAgent(env: Record<string, string>, opts: { fake?: boolean } = {}): Promise<AgentHandle> {
   const socket = env.AIO_OPS_AGENT_SOCKET!;
-  const proc = spawnManaged(['agent'], env);
+  // The fake agent (crates/test-support) takes the socket path as its argument and also serves `<socket>.ctl`.
+  const proc = opts.fake ? spawnManaged([socket], env, fakeAgentBinaryPath()) : spawnManaged(['agent'], env);
   const deadline = Date.now() + 10_000;
   try {
     while (!fs.existsSync(socket)) {

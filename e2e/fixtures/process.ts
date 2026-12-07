@@ -19,6 +19,17 @@ export function binaryPath(): string {
   return bin;
 }
 
+/** `AIO_OPS_FAKE_AGENT_BIN`, else `aio-ops-fake-agent` next to the aio-ops binary (`make e2e` builds both). */
+export function fakeAgentBinaryPath(): string {
+  const bin = process.env.AIO_OPS_FAKE_AGENT_BIN
+    ? path.resolve(process.env.AIO_OPS_FAKE_AGENT_BIN)
+    : path.join(path.dirname(binaryPath()), 'aio-ops-fake-agent');
+  if (!fs.existsSync(bin)) {
+    throw new Error(`aio-ops-fake-agent not found at ${bin}; run \`make e2e\` or set AIO_OPS_FAKE_AGENT_BIN`);
+  }
+  return bin;
+}
+
 export interface Managed {
   child: ChildProcess;
   stdout: () => string;
@@ -28,12 +39,12 @@ export interface Managed {
   exited: Promise<number | null>;
 }
 
-export function spawnManaged(args: string[], env: Record<string, string>): Managed {
+export function spawnManaged(args: string[], env: Record<string, string>, bin: string = binaryPath()): Managed {
   let out = '';
   let err = '';
   // Never inherit AIO_OPS_* from the developer's shell: the test environment must be exactly `env`.
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('AIO_OPS_')));
-  const child = spawn(binaryPath(), args, {
+  const child = spawn(bin, args, {
     env: { ...inherited, ...env },
     stdio: ['ignore', 'pipe', 'pipe']
   });

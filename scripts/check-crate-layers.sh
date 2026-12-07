@@ -7,6 +7,10 @@
 #      crates are open to everyone.
 #   3. aio-ops-agent depends only on aio-ops-core and aio-ops-proto among the
 #      workspace crates (external crates: scripts/check-agent-deps.sh).
+#   5. aio-ops-test-support is a dev-dependency only: it is absent from the
+#      non-dev dependency closure of the `aio-ops` binary (contracts §g.3).
+#      Without a fixture argument the same is also asserted on the output of
+#      `cargo tree -p aio-ops -e normal`.
 # Lane crates are classified by `[package.metadata.aio-ops] lane = "..."` in
 # their manifest. A workspace crate with no lane that is not in the explicit
 # foundation / interface / application lists below is an error (rule 4), so a
@@ -78,6 +82,19 @@ jq -r '
             | .seen[1:] | map(select($ws[.] != null) | $name[.])
             | map(select(. != "aio-ops-core" and . != "aio-ops-proto"))
             | map("rule 3 (agent may use only aio-ops-core and aio-ops-proto): aio-ops-agent -> \(.)")
+          end ),
+      # Rule 5
+      ( ($ws | to_entries | map(select(.value.name == "aio-ops") | .key) | first) as $bin
+        | if $bin == null then []
+          else
+            ([$all[] | select(.dev | not)] | group_by(.from) | map({key: .[0].from, value: map(.to)}) | from_entries) as $adj
+            | {seen: [$bin], frontier: [$bin]}
+            | until(.frontier | length == 0;
+                .seen as $seen
+                | ([.frontier[] | $adj[.] // [] | .[]] | unique - $seen) as $new
+                | {seen: ($seen + $new), frontier: $new})
+            | .seen | map($name[.] // empty) | map(select(. == "aio-ops-test-support"))
+            | map("rule 5 (aio-ops-test-support is in the release graph of aio-ops): the non-dev dependency closure of aio-ops reaches \(.)")
           end )
     ) | .[]
 ' <<<"$META" >"$OUT"
@@ -86,5 +103,13 @@ if [[ -s "$OUT" ]]; then
   echo "check-crate-layers: violations:" >&2
   sed 's/^/  - /' "$OUT" >&2
   exit 1
+fi
+if [[ $# -eq 0 ]]; then
+  # The same rule on cargo's own view of the release graph.
+  TREE=$(cargo tree --locked -p aio-ops -e normal --prefix none)
+  if grep -q '^aio-ops-test-support ' <<<"$TREE"; then
+    echo "check-crate-layers: rule 5 (aio-ops-test-support is in the release graph of aio-ops): cargo tree -p aio-ops -e normal lists it" >&2
+    exit 1
+  fi
 fi
 echo "check-crate-layers: ok"

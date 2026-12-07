@@ -59,6 +59,7 @@ utoipa = "6.0.0"
 [dev-dependencies]
 aio-ops-agent = { path = "../agent" }
 aio-ops-proto = { path = "../proto" }
+aio-ops-test-support = { path = "../test-support" }
 async-trait.workspace = true
 http-body-util = "0.1.5"
 tempfile = "3.27.0"

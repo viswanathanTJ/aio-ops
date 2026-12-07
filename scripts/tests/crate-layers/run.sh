@@ -23,6 +23,7 @@ expect_bad() { # fixture edge-text
 
 expect_ok ok.json
 expect_ok ok-access-auth.json
+expect_ok ok-testsupport-dev.json
 expect_bad bad-interface-to-impl.json "aio-ops-secrets -> aio-ops-metrics"
 expect_bad bad-interface-to-server.json "aio-ops-hub -> aio-ops-server"
 expect_bad bad-cross-lane.json "aio-ops-deploy -> aio-ops-metrics"
@@ -34,6 +35,7 @@ expect_bad bad-unclassified.json "aio-ops-mystery"
 expect_bad bad-interface-to-agent.json "aio-ops-hub -> aio-ops-agent"
 expect_bad bad-interface-to-webembed.json "aio-ops-hub -> aio-ops-web-embed"
 expect_bad bad-interface-to-testsupport.json "aio-ops-hub -> aio-ops-test-support"
+expect_bad bad-testsupport-in-release.json "rule 5 (aio-ops-test-support is in the release graph of aio-ops)"
 expect_bad bad-empty.json "no workspace packages"
 
 # A relative fixture path works from any directory (the script must resolve it

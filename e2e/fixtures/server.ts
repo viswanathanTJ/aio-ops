@@ -4,7 +4,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { runArmedChecks } from './helpers.ts';
-import { startAgent, type AgentHandle } from './agent.ts';
+import { fakeAgentControl, startAgent, type AgentHandle, type FakeAgentControl } from './agent.ts';
 import type { Owner } from './owner.ts';
 import { spawnManaged, type Managed } from './process.ts';
 
@@ -38,10 +38,19 @@ export interface Agent {
 }
 
 /** Everything one spec file owns: the server, its temp dir and the optional agent. */
-interface FileEnv {
+export interface FileEnv {
   server: Server;
   agent: Agent;
+  /** Scenario control of the fake agent; `null` unless started with `fakeAgent: true`. */
+  fakeAgent: FakeAgentControl | null;
   teardown(): Promise<void>;
+}
+
+export interface StartServerOptions {
+  /** Extra `AIO_OPS_*` variables for the server. */
+  env?: Record<string, string>;
+  /** `agent.start()` runs the fake agent (crates/test-support) instead of `aio-ops agent`. */
+  fakeAgent?: boolean;
 }
 
 const ANSI = /\x1b\[[0-9;]*m/g;
@@ -82,7 +91,11 @@ async function waitForHealth(url: string, proc: Managed): Promise<void> {
   throw new Error(`aio-ops server not healthy within 15 s:\n${proc.stdout()}\n${proc.stderr()}`);
 }
 
-async function startFileEnv(extraEnv: Record<string, string> = {}): Promise<FileEnv> {
+/**
+ * Starts an aio-ops server on a free port with its own data dir. The agent is not started: call
+ * `agent.start()` (the real `aio-ops agent`, or the fake agent with `fakeAgent: true`).
+ */
+export async function startServer({ env: extraEnv = {}, fakeAgent = false }: StartServerOptions = {}): Promise<FileEnv> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aio-e2e-'));
   const dataDir = path.join(root, 'data');
   await fs.mkdir(dataDir);
@@ -150,13 +163,14 @@ async function startFileEnv(extraEnv: Record<string, string> = {}): Promise<File
     agent: {
       async start() {
         if (agent) return;
-        agent = await startAgent(env);
+        agent = await startAgent(env, { fake: fakeAgent });
       },
       async stop() {
         await agent?.stop();
         agent = null;
       }
     },
+    fakeAgent: fakeAgent ? fakeAgentControl(env.AIO_OPS_AGENT_SOCKET) : null,
     teardown
   };
 }
@@ -172,7 +186,7 @@ interface Registry {
    * tests of the file share it, whatever their `serverEnv`). With `isolated` the test gets an
    * environment of its own, torn down by `release` when the test ends.
    */
-  forFile(info: TestInfo, serverEnv: Record<string, string>, isolated: boolean): Promise<FileEnv>;
+  forFile(info: TestInfo, serverEnv: Record<string, string>, isolated: boolean, fakeAgent: boolean): Promise<FileEnv>;
   release(info: TestInfo): Promise<void>;
 }
 
@@ -180,25 +194,30 @@ export const test = base.extend<
   {
     server: Server;
     agent: Agent;
+    /** Scenario control of the fake agent; needs `useFakeAgent`. */
+    fakeAgent: FakeAgentControl;
     baseURL: string;
     thirdPartyGuard: void;
     /** Extra `AIO_OPS_*` variables for this file's server (first test of the file wins). */
     serverEnv: Record<string, string>;
+    /** Run the fake agent (crates/test-support) in place of the real one, for this file's server (first test of the file wins). */
+    useFakeAgent: boolean;
     /** A fresh server for this test alone: for tests that complete setup or otherwise spend state. */
     isolated: boolean;
   },
   { registry: Registry }
 >({
   serverEnv: [{}, { option: true }],
+  useFakeAgent: [false, { option: true }],
   isolated: [false, { option: true }],
   registry: [
     async ({}, use) => {
       const envs = new Map<string, FileEnv>();
       const alone = new Map<string, FileEnv>();
       await use({
-        async forFile(info, serverEnv, isolated) {
+        async forFile(info, serverEnv, isolated, fakeAgent) {
           if (isolated) {
-            const own = alone.get(info.testId) ?? (await startFileEnv(serverEnv));
+            const own = alone.get(info.testId) ?? (await startServer({ env: serverEnv, fakeAgent }));
             alone.set(info.testId, own);
             return own;
           }
@@ -208,7 +227,7 @@ export const test = base.extend<
             envs.delete(file);
             await old.teardown();
           }
-          const created = await startFileEnv(serverEnv);
+          const created = await startServer({ env: serverEnv, fakeAgent });
           envs.set(info.file, created);
           return created;
         },
@@ -222,12 +241,17 @@ export const test = base.extend<
     },
     { scope: 'worker' }
   ],
-  server: async ({ registry, serverEnv, isolated }, use, info) => {
-    await use((await registry.forFile(info, serverEnv, isolated)).server);
+  server: async ({ registry, serverEnv, isolated, useFakeAgent }, use, info) => {
+    await use((await registry.forFile(info, serverEnv, isolated, useFakeAgent)).server);
     if (isolated) await registry.release(info);
   },
-  agent: async ({ registry, serverEnv, isolated }, use, info) => {
-    await use((await registry.forFile(info, serverEnv, isolated)).agent);
+  agent: async ({ registry, serverEnv, isolated, useFakeAgent }, use, info) => {
+    await use((await registry.forFile(info, serverEnv, isolated, useFakeAgent)).agent);
+  },
+  fakeAgent: async ({ registry, serverEnv, isolated, useFakeAgent }, use, info) => {
+    const control = (await registry.forFile(info, serverEnv, isolated, useFakeAgent)).fakeAgent;
+    if (!control) throw new Error('fakeAgent needs test.use({ useFakeAgent: true })');
+    await use(control);
   },
   baseURL: async ({ server }, use) => {
     await use(server.url);

@@ -328,6 +328,7 @@ dependencies = [
  "aio-ops-observe-api",
  "aio-ops-proto",
  "aio-ops-secrets",
+ "aio-ops-test-support",
  "aio-ops-web-embed",
  "anyhow",
  "async-trait",
@@ -349,6 +350,18 @@ dependencies = [
  "utoipa",
  "webauthn-authenticator-rs",
  "webauthn-rs-proto",
+]
+
+[[package]]
+name = "aio-ops-test-support"
+version = "0.0.2"
+dependencies = [
+ "aio-ops-proto",
+ "aio-ops-server",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
