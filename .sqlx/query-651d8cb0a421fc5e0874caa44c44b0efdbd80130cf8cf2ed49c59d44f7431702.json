@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT owner_kind AS \"owner_kind!\", owner_id AS \"owner_id!\", field AS \"field!\",\n                  version AS \"version!: i64\", created_at\n           FROM sealed_secrets\n           WHERE owner_kind IS NOT NULL AND owner_id IS NOT NULL AND field IS NOT NULL\n             AND version IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "owner_kind!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sealed_secrets",
+            "name": "owner_kind"
+          }
+        }
+      },
+      {
+        "name": "owner_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sealed_secrets",
+            "name": "owner_id"
+          }
+        }
+      },
+      {
+        "name": "field!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sealed_secrets",
+            "name": "field"
+          }
+        }
+      },
+      {
+        "name": "version!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sealed_secrets",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sealed_secrets",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "651d8cb0a421fc5e0874caa44c44b0efdbd80130cf8cf2ed49c59d44f7431702"
+}

@@ -1,12 +1,109 @@
 // Owned by M3 vault (contracts §h). Other lanes: do not edit.
-//! The vault lane's startup hook and background tasks (contracts §d.4). None yet.
+//! The vault lane's startup hook and background tasks (contracts §d.4).
+
+use std::path::Path;
+use std::sync::{Arc, Weak};
+
+use aio_ops_hub::Hub;
+use aio_ops_observe_api::Severity;
+use aio_ops_secrets::{SecretError, VaultEvent};
+use aio_ops_vault::store::VaultStore;
+use aio_ops_vault::unlock::{UnlockKeyError, load_unlock_key};
+use serde_json::json;
 
 use crate::AppState;
 
-/// Runs once before the listener binds.
-pub async fn startup(_: &AppState) -> anyhow::Result<()> {
+/// Event kind sent while the Vault is sealed (`kinds::vault`).
+const SEALED: &str = "vault.sealed";
+
+/// Runs once before the listener binds:
+/// 1. turns core dumps off (a refusal is logged, never fatal);
+/// 2. loads the unlock key; a refused key is logged by its reason (never its
+///    bytes) and the Vault starts as if none were given;
+/// 3. starts the store (keyring, stub rewrap, redaction feed);
+/// 4. sends `vault.sealed` when sealed, and hooks later `Sealed` events to the
+///    hub's event sink.
+///
+/// Only a database failure while starting the store fails startup.
+pub async fn startup(state: &AppState) -> anyhow::Result<()> {
+    if let Err(e) = aio_ops_vault::sys::disable_core_dumps() {
+        tracing::warn!(error = %e, "could not turn core dumps off");
+    }
+    let creds = std::env::var_os("CREDENTIALS_DIRECTORY");
+    let uk = match load_unlock_key(&state.config, creds.as_deref().map(Path::new)) {
+        Ok(uk) => uk,
+        Err(e) => {
+            tracing::warn!(
+                reason = reason_of(&e),
+                error = %e,
+                "the vault unlock key was refused; starting without it"
+            );
+            None
+        }
+    };
+    let store = &state.vault.store;
+    match store.start(uk).await {
+        Ok(report) => {
+            tracing::info!(
+                state = ?report.state,
+                initialized = report.initialized,
+                migrated = report.migrated,
+                reason = report.reason,
+                "vault started"
+            );
+            if let Some(reason) = report.reason {
+                emit_sealed(&state.hub, Some(reason)).await;
+            }
+        }
+        Err(SecretError::Db(e)) => anyhow::bail!("vault start: database: {e}"),
+        Err(e) => tracing::warn!(error = %e, "vault start failed; it stays as it is"),
+    }
+    install_hook(store, &state.hub);
     Ok(())
 }
 
-/// Starts the lane's background tasks.
+/// Starts the lane's background tasks. None yet.
 pub fn spawn(_: &AppState) {}
+
+/// The variant name of `e` (`TooOpen`, `InsideDataDir`, …): a stable reason to
+/// log next to the message. Built from `Debug`, which holds the path only.
+fn reason_of(e: &UnlockKeyError) -> String {
+    format!("{e:?}")
+        .chars()
+        .take_while(char::is_ascii_alphanumeric)
+        .collect()
+}
+
+/// `reason` is one of the store's `REASON_*` codes (`null` if unknown).
+async fn emit_sealed(hub: &Hub, reason: Option<&str>) {
+    hub.events()
+        .emit(
+            SEALED,
+            "vault",
+            Severity::Critical,
+            json!({ "reason": reason }),
+        )
+        .await;
+}
+
+/// Forwards each later `Sealed` to `hub.events()`, resolved when it fires.
+/// Weak handles: the hub and `AppState` own the store, so strong ones would
+/// make a cycle.
+fn install_hook(store: &Arc<VaultStore>, hub: &Arc<Hub>) {
+    let hub: Weak<Hub> = Arc::downgrade(hub);
+    let weak_store: Weak<VaultStore> = Arc::downgrade(store);
+    store.emit_hook(Arc::new(move |e| {
+        if e != VaultEvent::Sealed {
+            return;
+        }
+        let (Some(hub), Some(store)) = (hub.upgrade(), weak_store.upgrade()) else {
+            return;
+        };
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            tracing::warn!("vault sealed outside the runtime; event not sent");
+            return;
+        };
+        let reason = store.sealed_reason();
+        rt.spawn(async move { emit_sealed(&hub, reason).await });
+    }));
+}

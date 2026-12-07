@@ -10,4 +10,6 @@ pub mod keyring;
 pub mod kit;
 pub mod repo;
 pub mod store;
+pub mod sys;
+pub mod system_list;
 pub mod unlock;
