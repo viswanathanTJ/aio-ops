@@ -66,6 +66,13 @@ describe('i18n', () => {
       });
     }
 
+    it('access_keys_present', () => {
+      expect(en['access.setup.done.ip']).toContain('{ip}');
+      expect(en['access.passkey.detail.NotAllowedError']).toBe(
+        'Cancelled, or no passkey for this site on this device. Try another way, or a passkey from another device.'
+      );
+    });
+
     it('en/core.ts equals the v0.0.1 en object', () => {
       // nav.dashboard may be relabelled by M1 (contracts §h); it must still exist.
       expect(core).toHaveProperty('nav.dashboard');
