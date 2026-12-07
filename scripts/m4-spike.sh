@@ -210,7 +210,7 @@ interop() {
 
 remote() {
   secrets
-  local sport=${M4_SPIKE_SFTP_PORT:-39322} dport=${M4_SPIKE_DAV_PORT:-39380} home=$RUN/sshhome
+  local sport=${M4_SPIKE_SFTP_PORT:-39322} dport=${M4_SPIKE_DAV_PORT:-39380}
   [[ -s $RUN/sftp-key ]] || ssh-keygen -q -t ed25519 -N '' -C aio-m4a-spike -f "$RUN/sftp-key"
   chmod 644 "$RUN/sftp-key.pub"
   mkdir -p "$RUN/dav-config"
@@ -221,27 +221,24 @@ remote() {
     chmod 644 "$RUN/dav-config/htpasswd"
   fi
   compose --profile remote up -d sftp webdav
-  # opendal's sftp cannot name a known_hosts file, and ssh reads ~/.ssh from
-  # the passwd entry, not $HOME. A PATH shim adds UserKnownHostsFile; checking
-  # stays strict.
-  mkdir -p "$home/.ssh" "$home/bin"; chmod 700 "$home/.ssh"
-  printf '#!/bin/sh\nexec %s -o UserKnownHostsFile=%s "$@"\n' "$(command -v ssh)" "$home/.ssh/known_hosts" \
-    > "$home/bin/ssh"
-  chmod 755 "$home/bin/ssh"
+  # The engine trusts the server only through the stored host key line
+  # (`<keytype> <base64>`); roundtrip_sftp re-runs itself with the per-job
+  # ssh environment (ssh_env), which writes known_hosts and a strict config.
   local ok=
   for _ in $(seq 30); do
-    ssh-keyscan -p "$sport" -t ed25519 127.0.0.1 > "$home/.ssh/known_hosts" 2>/dev/null \
-      && [[ -s $home/.ssh/known_hosts ]] && { ok=1; break; }
+    ssh-keyscan -p "$sport" -t ed25519 127.0.0.1 2>/dev/null | awk '!/^#/ && NF >= 3 { print $2, $3; exit }' \
+      > "$RUN/sftp-host-key" && [[ -s $RUN/sftp-host-key ]] && { ok=1; break; }
     sleep 1
   done
   [[ -n $ok ]] || { echo "m4-spike: sftp did not start" >&2; exit 1; }
   BIN=${BIN:-$(test_bin)}
   mkdir -p "$RUN/tmp"
-  # Small built-in fixture: the G1 tree over SFTP exceeds sshd MaxStartups
-  # (opendal pools up to 64 ssh connections); see the task-1 report.
+  # Small built-in fixture (the engine caps SFTP at 4 concurrent
+  # operations; the G1 tree is not re-measured over SFTP here).
   unset M4_SPIKE_FIXTURE
   run_one roundtrip_sftp M4_SPIKE_SCRATCH="$RUN/tmp" M4_SPIKE_PASSWORD_FILE="$RUN/password" \
-    PATH="$home/bin:$PATH" M4_SPIKE_SFTP="ssh://spike@127.0.0.1:$sport" M4_SPIKE_SFTP_KEY="$RUN/sftp-key"
+    M4_SPIKE_SFTP="127.0.0.1:$sport" M4_SPIKE_SFTP_KEY="$RUN/sftp-key" \
+    M4_SPIKE_SFTP_HOST_KEY="$RUN/sftp-host-key"
   run_one roundtrip_webdav M4_SPIKE_SCRATCH="$RUN/tmp" M4_SPIKE_PASSWORD_FILE="$RUN/password" \
     M4_SPIKE_WEBDAV="http://127.0.0.1:$dport" M4_SPIKE_WEBDAV_PASS_FILE="$RUN/dav-pass"
 }
