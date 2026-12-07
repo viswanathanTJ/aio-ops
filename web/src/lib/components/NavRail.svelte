@@ -253,8 +253,10 @@
       box-shadow: var(--shadow);
       transition: transform var(--dur-3) var(--ease-emph);
     }
+    /* The open drawer's close button sits at the panel's top-left (8px + 48px), so the logo
+       starts to its right on the same row instead of underneath it. */
     .logo {
-      margin: 0 0 12px 4px;
+      margin: 0 0 12px 52px;
     }
     a {
       flex-direction: row;
