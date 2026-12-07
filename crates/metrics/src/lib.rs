@@ -3,6 +3,9 @@
 
 pub mod chunk;
 pub mod key;
+pub mod query;
+pub mod retention;
+pub mod rollup;
 pub mod store;
 
 pub use chunk::{Agg, ChunkError};
