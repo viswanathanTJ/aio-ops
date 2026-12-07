@@ -4,7 +4,7 @@
 #
 # Usage: scripts/m4-spike.sh <step>...
 #   up        start the test S3 server (deploy/test/m4/spike/compose.yaml)
-#   fixture   generate the 1 GB / 200 k-file fixture (once)
+#   fixture   generate the >= 1 GiB unique / 200 k-file fixture (once)
 #   test      G1 + G4 + G7: spike tests on the fixture, fs and S3, under
 #             /usr/bin/time -v (one test per process)
 #   interop   G2: restic reads, checks and restores our fs and S3 repos;
@@ -29,7 +29,7 @@ SCRATCH=${M4_SPIKE_SCRATCH:-/data/v2k-ops-m4a-scratch}
 RUN=$SCRATCH/run
 FIXTURE=${M4_SPIKE_FIXTURE:-$SCRATCH/fixture}
 FILES=${M4_SPIKE_FILES:-200000}
-BIG_MB=${M4_SPIKE_BIG_MB:-500}
+BIG_MB=${M4_SPIKE_BIG_MB:-600}
 SMALL_MAX=${M4_SPIKE_SMALL_MAX:-5200}
 S3_PORT=${M4_SPIKE_S3_PORT:-39333}
 BUCKET=aio-m4a-spike
@@ -81,25 +81,27 @@ fixture() {
   python3 -I - "$FIXTURE" "$FILES" "$BIG_MB" "$SMALL_MAX" <<'PY'
 import os, random, sys
 root, files, big_mb, small_max = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+# Every byte comes fresh from os.urandom, so no chunk repeats and dedup
+# cannot shrink the backup below the fixture size. Sizes are seeded.
 rnd = random.Random(4)
-pool = os.urandom(64 << 20)  # random, so dedup cannot shortcut the run
+total = 0
+d = os.path.join(root, "big")
+os.makedirs(d, exist_ok=True)
 for i in range(10):
-    d = os.path.join(root, "big")
-    os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, f"blob{i}.bin"), "wb") as f:
         left = big_mb // 10 << 20
         while left:
             n = min(left, 8 << 20)
-            off = rnd.randrange(0, len(pool) - n)
-            f.write(pool[off:off + n]); left -= n
+            f.write(os.urandom(n)); left -= n; total += n
 for i in range(files - 10):
     d = os.path.join(root, f"d{i % 200:03d}", f"e{(i // 200) % 10}")
     if i < 2000:
         os.makedirs(d, exist_ok=True)
     n = rnd.randrange(0, small_max)
-    off = rnd.randrange(0, len(pool) - n)
     with open(os.path.join(d, f"f{i}.dat"), "wb") as f:
-        f.write(pool[off:off + n])
+        f.write(os.urandom(n)); total += n
+if total < 1 << 30:
+    sys.exit(f"fixture too small: {total} unique bytes < 1 GiB")
 PY
   touch "$FIXTURE/.complete"
   log "fixture: $(find "$FIXTURE" -type f | wc -l) files, $(du -sb "$FIXTURE" | cut -f1) bytes"
@@ -256,18 +258,34 @@ size() {
   stat -c '%s %n' "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/aio-ops"
 }
 
-deny() { cargo deny check || echo "G5: cargo deny reported findings (see above)"; }
+deny() {
+  if ! cargo deny check; then
+    echo "G5: cargo deny reported findings (see above)" >&2
+    return 1
+  fi
+}
 
 tree() {
   cargo build --locked -p aio-ops-backup-engine
   cargo tree -e features -p aio-ops-backup-engine > "$SCRATCH/tree-features.txt"
+  local bad=0 c out rc lst
   for c in rustic_backend aws-lc-rs aws-lc-sys openssl-sys native-tls; do
-    if cargo tree --locked -i "$c" >/dev/null 2>&1; then echo "G6: $c PRESENT"; else echo "G6: $c absent"; fi
+    # cargo tree -i exits 101 with "did not match any packages" when the
+    # crate is not in the lock; any other failure is a real error.
+    rc=0
+    out=$(cargo tree --locked -i "$c" 2>&1) || rc=$?
+    if [[ $rc -eq 0 ]]; then
+      echo "G6: $c PRESENT" >&2; bad=1
+    elif grep -q 'did not match any packages' <<<"$out"; then
+      echo "G6: $c absent"
+    else
+      printf '%s\n' "$out" >&2; echo "G6: cargo tree failed for $c" >&2; return 1
+    fi
   done
-  local c
+  [[ $bad -eq 0 ]] || return 1
+  lst=$(cargo tree --locked -p aio-ops-backup-engine -e normal --prefix none)
   for c in rustls reqwest ring; do
-    echo "G6: $c versions: $(cargo tree --locked -p aio-ops-backup-engine -e normal --prefix none \
-      | awk -v c="$c" '$1 == c {print $2}' | sort -u | tr '\n' ' ')"
+    echo "G6: $c versions: $(awk -v c="$c" '$1 == c {print $2}' <<<"$lst" | sort -u | tr '\n' ' ')"
   done
 }
 
