@@ -53,6 +53,7 @@ pub struct EnvSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AppKind {
     Registry,
     ComposeAdopted,
@@ -71,6 +72,7 @@ pub struct AppEnv {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DataMountKind {
     Volume,
     Bind,
@@ -86,6 +88,7 @@ pub struct DataMount {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AppEnvKind {
     Compose,
     Native,

@@ -14,7 +14,9 @@
 # Lane crates are classified by `[package.metadata.aio-ops] lane = "..."` in
 # their manifest. A workspace crate with no lane that is not in the explicit
 # foundation / interface / application lists below is an error (rule 4), so a
-# new crate cannot slip past the checks unclassified.
+# new crate cannot slip past the checks unclassified. Rule 4 also rejects a
+# lane value outside the closed set m1, m2, m3, m4 (contracts §g.3) and access
+# (the M0d lane), so a typo cannot create a lane of its own.
 #
 # Usage: scripts/check-crate-layers.sh [METADATA.json]
 # With no argument it runs `cargo metadata`; the argument is for the self-test
@@ -67,6 +69,9 @@ jq -r '
       # Rule 4
       [$ws | to_entries[] | select($class[.key] == "unclassified")
         | "rule 4 (workspace crate has no [package.metadata.aio-ops] lane and is not a listed foundation, interface or application crate): \(.value.name)"],
+      [$ws | to_entries[] | (.value.lane | tostring) as $lane | select(.value.lane != null
+          and ((["m1", "m2", "m3", "m4", "access"] | index($lane)) == null))
+        | "rule 4 (lane must be one of m1, m2, m3, m4, access): \(.value.name) has unknown lane \"\(.value.lane)\""],
       # Rule 3
       ( ($ws | to_entries | map(select(.value.name == "aio-ops-agent") | .key) | first) as $root
         | if $root == null then []

@@ -54,6 +54,7 @@ pub enum OwnerKind {
     BackupRepoKey,
     /// M4e per-install OAuth apps, owner_id = provider (gdrive|dropbox|onedrive),
     /// fields client_id|client_secret.
+    #[serde(rename = "backup_oauth_app")]
     BackupOAuthApp,
     /// M3d, owner_id = connector id, fields token | app_private_key | webhook_secret | client_secret.
     Connector,
@@ -76,7 +77,7 @@ impl OwnerKind {
             Self::BackupDestination => "backup_destination",
             Self::BackupDbCredential => "backup_db_credential",
             Self::BackupRepoKey => "backup_repo_key",
-            Self::BackupOAuthApp => "backup_o_auth_app",
+            Self::BackupOAuthApp => "backup_oauth_app",
             Self::Connector => "connector",
             Self::Registry => "registry",
             Self::DeployHook => "deploy_hook",

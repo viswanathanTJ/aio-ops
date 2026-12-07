@@ -18,6 +18,7 @@ workspace = true
 e2e-test-hooks = []
 
 [dependencies]
+aio-ops-access-api = { path = "../access-api" }
 aio-ops-apps-api = { path = "../apps-api" }
 aio-ops-audit = { path = "../audit" }
 aio-ops-auth = { path = "../auth" }
@@ -46,7 +47,6 @@ tower = "0.5.3"
 tracing = "0.1.44"
 utoipa = "6.0.0"
 # >>> M0d deps (lane-owned block; single-lane deps only)
-aio-ops-access-api = { path = "../access-api" }
 # <<< M0d deps
 # >>> M1 deps (lane-owned block; single-lane deps only)
 # <<< M1 deps

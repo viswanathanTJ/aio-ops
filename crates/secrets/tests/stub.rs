@@ -153,7 +153,7 @@ fn owner_kind_strings_are_stable() {
         (OwnerKind::BackupDestination, "backup_destination"),
         (OwnerKind::BackupDbCredential, "backup_db_credential"),
         (OwnerKind::BackupRepoKey, "backup_repo_key"),
-        (OwnerKind::BackupOAuthApp, "backup_o_auth_app"),
+        (OwnerKind::BackupOAuthApp, "backup_oauth_app"),
         (OwnerKind::Connector, "connector"),
         (OwnerKind::Registry, "registry"),
         (OwnerKind::DeployHook, "deploy_hook"),
@@ -166,6 +166,11 @@ fn owner_kind_strings_are_stable() {
             serde_json::to_value(kind).unwrap(),
             s,
             "serde matches as_str"
+        );
+        assert_eq!(
+            serde_json::from_value::<OwnerKind>(serde_json::Value::from(s)).unwrap(),
+            kind,
+            "the stored form parses back"
         );
     }
 }

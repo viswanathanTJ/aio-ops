@@ -35,6 +35,8 @@ expect_bad bad-agent-direct.json "aio-ops-agent -> aio-ops-db"
 expect_bad bad-agent-transitive.json "aio-ops-agent -> aio-ops-auth"
 
 expect_bad bad-unclassified.json "aio-ops-mystery"
+# Lane values are a closed set (contracts §g.3 plus the access lane).
+expect_bad bad-unknown-lane.json "aio-ops-deploy has unknown lane \"deploy\""
 expect_bad bad-interface-to-agent.json "aio-ops-hub -> aio-ops-agent"
 expect_bad bad-interface-to-webembed.json "aio-ops-hub -> aio-ops-web-embed"
 expect_bad bad-interface-to-testsupport.json "aio-ops-hub -> aio-ops-test-support"
