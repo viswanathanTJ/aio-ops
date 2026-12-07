@@ -4,6 +4,7 @@ import { sudoThen } from './owner.ts';
 import type { Server } from './server.ts';
 import { totp } from './totp.ts';
 import { addAuthenticator, type VirtualAuthenticator } from './webauthn.ts';
+import { navTo } from './helpers.ts';
 
 /** Everything about an accepted invite that a later test may need. */
 export interface Invitee {
@@ -27,7 +28,7 @@ export const displayNameOf = (username: string) => `${username} Tester`;
  */
 export async function createInvite(page: Page, role: 'operator' | 'viewer', email?: string): Promise<string> {
   if (new URL(page.url()).pathname !== '/users') {
-    await page.getByRole('navigation', { name: en['nav.label'] }).getByRole('link', { name: en['nav.users'] }).click();
+    await navTo(page, en['nav.users']);
     await page.waitForURL((url) => url.pathname === '/users');
   }
   await page.getByRole('button', { name: en['invite.open'] }).click();

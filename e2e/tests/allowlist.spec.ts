@@ -2,6 +2,7 @@ import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { en } from '../../web/src/lib/i18n/en.ts';
 import { confirmSudo, ensureOwner, signIn } from '../fixtures/owner.ts';
 import { collectCspViolations, expect, expectNoThirdPartyRequests, test } from '../fixtures/server.ts';
+import { navTo } from '../fixtures/helpers.ts';
 
 // Both tests change the allowlist (and the first spends the sudo window): own server each.
 test.use({ isolated: true });
@@ -23,7 +24,7 @@ async function openBlocked(context: BrowserContext) {
 
 test('whole-panel allowlist blocks an unlisted IP and exempts /hooks', async ({ page, server, browser }) => {
   await signIn(page, await ensureOwner(page, server));
-  await page.getByRole('navigation', { name: en['nav.label'] }).getByRole('link', { name: en['nav.security'] }).click();
+  await navTo(page, en['nav.security']);
   await page.getByLabel(en['security.allowlist.cidr']).fill('127.0.0.1');
   await page.getByRole('button', { name: en['security.allowlist.add'] }).click();
   await confirmSudo(page);

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { en } from '../../web/src/lib/i18n/en.ts';
 
 const armedChecks = new Map<string, Array<() => void>>();
 
@@ -107,4 +108,15 @@ export async function collectCspViolations(
     }
   });
   return { all: () => [...found], unexpectedInlineStyles: () => [...styled] };
+}
+
+/**
+ * Clicks a link in the main navigation. Up to 900 px wide the links live in a drawer behind the
+ * "Menu" button inside the navigation landmark, so this opens the drawer first when it is closed.
+ */
+export async function navTo(page: Page, name: string): Promise<void> {
+  const nav = page.getByRole('navigation', { name: en['nav.label'] });
+  const menu = nav.getByRole('button', { name: en['access.shell.menu'] });
+  if ((await menu.isVisible()) && (await menu.getAttribute('aria-expanded')) !== 'true') await menu.click();
+  await nav.getByRole('link', { name }).click();
 }

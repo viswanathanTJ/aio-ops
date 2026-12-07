@@ -3,6 +3,7 @@ import { en } from '../../web/src/lib/i18n/en.ts';
 import { acceptInvite, createInvite, displayNameOf } from '../fixtures/invite.ts';
 import { ensureOwner, OWNER_DISPLAY_NAME, signIn, sudoThen, sudoUntil } from '../fixtures/owner.ts';
 import { expect, test } from '../fixtures/server.ts';
+import { navTo } from '../fixtures/helpers.ts';
 
 // Roles, sessions and removals are account state: each test gets its own server.
 test.use({ isolated: true });
@@ -21,7 +22,7 @@ const reloadUsers = async (page: Page) => {
   await expect(page.getByRole('heading', { name: new RegExp(`^${en['users.members.title']}`) })).toBeVisible();
 };
 const openUsers = async (page: Page) => {
-  await page.getByRole('navigation', { name: en['nav.label'] }).getByRole('link', { name: en['nav.users'] }).click();
+  await navTo(page, en['nav.users']);
   await expect(page.getByRole('heading', { name: new RegExp(`^${en['users.members.title']}`) })).toBeVisible();
 };
 
