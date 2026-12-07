@@ -1,0 +1,45 @@
+# Test-only stack for the M4a engine spike, driven by scripts/m4-spike.sh.
+# Never deployed. S3 is SeaweedFS: the MinIO images on docker.io and quay.io
+# refuse anonymous pulls as of 2026-12-07 (see ADR 0010).
+# M4_SPIKE_DIR holds the run-time credentials, password and repos.
+name: aio-m4a-spike
+
+services:
+  s3:
+    image: docker.io/chrislusf/seaweedfs:3.97@sha256:5a93d0bb57a8bed169ce3b60219f5e9a8b94e57035e636dd768f8afdea6d9b19
+    container_name: aio-m4a-spike-s3
+    command:
+      - server
+      - -dir=/data
+      - -s3
+      - -s3.port=8333
+      - -s3.config=/config/s3.json
+      - -master.volumeSizeLimitMB=1024
+      - -volume.max=0
+      - -volume.concurrentDownloadLimitMB=4096
+      - -volume.concurrentUploadLimitMB=4096
+    ports:
+      - "127.0.0.1:${M4_SPIKE_S3_PORT:-39333}:8333"
+    volumes:
+      - ${M4_SPIKE_DIR:?}/s3-config:/config:ro,z
+      - s3data:/data
+
+  restic:
+    image: docker.io/restic/restic:0.17.3@sha256:80361423ec2beca5646ff0a94aed3f28ac9ad7a6742fb24f66e617359b9754ce
+    container_name: aio-m4a-spike-restic
+    profiles: ["tools"]
+    environment:
+      RESTIC_PASSWORD_FILE: /work/password
+      AWS_SHARED_CREDENTIALS_FILE: /work/aws-credentials
+      RESTIC_CACHE_DIR: /work/restic-cache
+    volumes:
+      - ${M4_SPIKE_DIR:?}:/work:z
+      - ${M4_SPIKE_FIXTURE:?}:/src:ro,z
+
+volumes:
+  s3data:
+    name: aio-m4a-spike-s3data
+
+networks:
+  default:
+    name: aio-m4a-spike-net
