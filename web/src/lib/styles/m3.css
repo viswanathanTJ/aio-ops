@@ -529,6 +529,11 @@ dialog.modal .actions {
   :root .icon-btn.sm {
     min-width: 44px;
   }
+  /* Text-style buttons in table cells (e.g. the live-sessions count on /users). */
+  :root:root:root main button.link {
+    min-height: 44px;
+    min-width: 44px;
+  }
   :root:root:root select,
   :root:root:root .input,
   :root:root:root input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='color']),
