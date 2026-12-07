@@ -14,7 +14,7 @@ use webauthn_rs::{
     prelude::{
         AuthenticationResult, CreationChallengeResponse, DiscoverableAuthentication, Passkey,
         PasskeyAuthentication, PasskeyRegistration, PublicKeyCredential,
-        RegisterPublicKeyCredential, RequestChallengeResponse,
+        RegisterPublicKeyCredential, RequestChallengeResponse, WebauthnError,
     },
 };
 use webauthn_rs_proto::ResidentKeyRequirement;
@@ -40,6 +40,30 @@ pub struct PasskeyInfo {
 
 fn webauthn_err(e: impl std::fmt::Display) -> AuthError {
     AuthError::Webauthn(e.to_string())
+}
+
+/// The bare variant name of a webauthn-rs error: its `Debug` text up to the
+/// first `(` or `{`. Payloads and `Display` strings can echo browser input,
+/// so they are never logged.
+fn variant_name(e: &WebauthnError) -> String {
+    let debug = format!("{e:?}");
+    let end = debug.find(['(', '{']).unwrap_or(debug.len());
+    debug[..end].trim().to_owned()
+}
+
+/// Logs a rejected ceremony by operation and variant name only: never the
+/// credential, client data, challenge or user handle.
+fn log_webauthn(op: &'static str, e: &WebauthnError) {
+    tracing::warn!(target: "aio_ops::webauthn", op, variant = %variant_name(e), "passkey check failed");
+}
+
+/// Drops the transports hint from every allowed credential, so the browser
+/// offers every transport (hybrid, security key, a third-party provider)
+/// rather than only the one recorded at registration.
+pub(crate) fn strip_transports(rcr: &mut RequestChallengeResponse) {
+    for c in &mut rcr.public_key.allow_credentials {
+        c.transports = None;
+    }
 }
 
 fn to_state<T: Serialize>(state: &T) -> Result<Value, AuthError> {
@@ -257,7 +281,10 @@ impl PasskeyService {
         let passkey = self
             .wa
             .finish_passkey_registration(cred, &state)
-            .map_err(|_| AuthError::Mismatch)?;
+            .map_err(|e| {
+                log_webauthn("verify_registration", &e);
+                AuthError::Mismatch
+            })?;
         Ok(VerifiedRegistration(passkey))
     }
 
@@ -392,7 +419,10 @@ impl PasskeyService {
             let result = self
                 .wa
                 .finish_passkey_authentication(cred, &state)
-                .map_err(|_| AuthError::Mismatch)?;
+                .map_err(|e| {
+                    log_webauthn("finish_authentication", &e);
+                    AuthError::Mismatch
+                })?;
             let stored = stored_by_credential(&mut db, &user_id, result.cred_id())
                 .await?
                 .ok_or(AuthError::Mismatch)?;
@@ -405,7 +435,10 @@ impl PasskeyService {
             let (handle, credential_id) = self
                 .wa
                 .identify_discoverable_authentication(cred)
-                .map_err(|_| AuthError::Mismatch)?;
+                .map_err(|e| {
+                    log_webauthn("finish_authentication", &e);
+                    AuthError::Mismatch
+                })?;
             let user_id = users::id_from_handle(handle);
             let stored = stored_by_credential(&mut db, &user_id, credential_id)
                 .await?
@@ -413,7 +446,10 @@ impl PasskeyService {
             let result = self
                 .wa
                 .finish_discoverable_authentication_v2(cred, state, &stored.passkey)
-                .map_err(|_| AuthError::Mismatch)?;
+                .map_err(|e| {
+                    log_webauthn("finish_authentication", &e);
+                    AuthError::Mismatch
+                })?;
             (user_id, stored, result)
         } else {
             return Err(AuthError::Mismatch);
@@ -443,10 +479,12 @@ impl PasskeyService {
         if keys.is_empty() {
             return Err(AuthError::NotFound);
         }
-        let (rcr, state) = self
+        let (mut rcr, state) = self
             .wa
             .start_passkey_authentication(&keys)
             .map_err(webauthn_err)?;
+        // A transports filter would hide hybrid and third-party providers.
+        strip_transports(&mut rcr);
         let id = challenges::put(
             &mut db,
             ChallengeKind::PasskeyReauth,
@@ -480,7 +518,10 @@ impl PasskeyService {
         let result = self
             .wa
             .finish_passkey_authentication(cred, &state)
-            .map_err(|_| AuthError::Mismatch)?;
+            .map_err(|e| {
+                log_webauthn("finish_reauth", &e);
+                AuthError::Mismatch
+            })?;
         let mut stored = stored_by_credential(&mut db, user_id, result.cred_id())
             .await?
             .ok_or(AuthError::Mismatch)?;
