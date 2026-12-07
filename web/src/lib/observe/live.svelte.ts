@@ -5,7 +5,7 @@
  * poll; on return to visible it ticks once and resumes. With no pointer, key, wheel or touch input
  * for `idleMs` it pauses (`paused = true`) and stays paused, even across visibility changes, until
  * `resume()`. A tick that is still running when the next one is due is skipped, and a failing tick
- * is swallowed (callers render their own error state). Callers pass `{ background: true }` to the
+ * is swallowed, as is one that throws synchronously (callers render their own error state). Callers pass `{ background: true }` to the
  * api functions inside `tick`, so polling never extends the session.
  */
 
@@ -43,7 +43,15 @@ export function createLive(tick: () => Promise<void>, opts: LiveOptions = {}): L
   function run(): void {
     if (inflight || stopped) return;
     inflight = true;
-    tick()
+    // A tick that throws synchronously or returns a non-promise must not leave `inflight` stuck.
+    let result: unknown;
+    try {
+      result = tick();
+    } catch {
+      inflight = false;
+      return;
+    }
+    Promise.resolve(result)
       .catch(() => {})
       .finally(() => {
         inflight = false;

@@ -3,7 +3,7 @@ import { flushSync } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearSession } from '#lib/auth/session.svelte.ts';
 import { getEvents, getSeries, getSummary, putRetention } from './api.ts';
-import { ago, bytes, bytesOf, duration, pct, rate } from './format.ts';
+import { ago, byUnit, bytes, bytesOf, duration, pct, rate } from './format.ts';
 import { createLive } from './live.svelte.ts';
 import LivePaused from './LivePaused.svelte';
 import MetricTile from './MetricTile.svelte';
@@ -167,6 +167,23 @@ describe('live polling', () => {
     expect(tick).toHaveBeenCalledTimes(3);
     live.stop();
   });
+  it('live_poll_survives_a_sync_throw_or_non_promise_tick', async () => {
+    vi.useFakeTimers();
+    const tick = vi
+      .fn<() => Promise<void>>()
+      .mockImplementationOnce(() => {
+        throw new Error('sync boom');
+      })
+      .mockImplementationOnce(() => undefined as unknown as Promise<void>)
+      .mockImplementation(async () => {});
+    const live = createLive(tick, { doc: fakeDoc().doc, win: fakeWin() });
+    expect(tick).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(tick).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(tick).toHaveBeenCalledTimes(3);
+    live.stop();
+  });
 });
 
 describe('observe api', () => {
@@ -203,6 +220,35 @@ describe('format', () => {
     expect(ago(0, 7200)).toBe('2 h ago');
     expect(ago(0, 90_000)).toBe('1 day ago');
     expect(ago(0, 3 * 86_400)).toBe('3 days ago');
+  });
+});
+
+describe('format carry and guards', () => {
+  it('format_carries_to_the_next_unit_when_rounding_reaches_it', () => {
+    expect(bytes(1023.6 * 1024)).toBe('1 MB');
+    expect(bytes(1023.4 * 1024)).toBe('1,023 KB');
+    expect(bytes(1023.96)).toBe('1 KB');
+    expect(rate(1023.6 * 1024)).toBe('1 MB/s');
+    expect(bytesOf(512 * 1024 ** 2, 1023.7 * 1024 ** 2)).toBe('0.5 / 1 GB');
+    expect(duration(3599)).toBe('1 h');
+    expect(duration(3570)).toBe('1 h');
+    expect(duration(86_399)).toBe('1 day');
+    expect(duration(59.4 * 86_400)).toBe('59 days');
+    expect(duration(59.6 * 86_400)).toBe('~2 mo');
+  });
+
+  it('format_guards_non_finite_input', () => {
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(bytes(bad)).toBe('—');
+      expect(rate(bad)).toBe('—');
+      expect(pct(bad)).toBe('—');
+      expect(duration(bad)).toBe('—');
+      expect(ago(bad, 100)).toBe('—');
+      expect(byUnit(bad, 'pct')).toBe('—');
+      expect(bytesOf(bad, 8)).toBe('—');
+      expect(bytesOf(1, bad)).toBe('—');
+    }
+    expect(bytesOf(0, 0)).toBe('0 / 0 B');
   });
 });
 

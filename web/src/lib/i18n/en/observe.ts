@@ -60,6 +60,7 @@ export const observe = {
   'observe.overview.reboot': 'reboot required',
   'observe.overview.resources': 'Resources',
   'observe.overview.unavailable': 'Unavailable',
+  'observe.overview.up': 'up {when}',
 
   // Overview tiles
   'observe.tile.cpu': 'CPU',

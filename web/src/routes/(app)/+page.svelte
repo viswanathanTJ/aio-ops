@@ -6,12 +6,20 @@
   import { formatUptime } from '#lib/format.ts';
   import { health, loadHealth } from '#lib/health.svelte.ts';
   import { t } from '#lib/i18n/en.ts';
+  import { getSeries, getSummary, type MetricsSummary, type Range, type SeriesResponse } from '#lib/observe/api.ts';
+  import { createLive, type Live } from '#lib/observe/live.svelte.ts';
+  import LivePaused from '#lib/observe/LivePaused.svelte';
+  import Greeting from '#lib/observe/overview/Greeting.svelte';
+  import HostResources from '#lib/observe/overview/HostResources.svelte';
+  import RecentActivity from '#lib/observe/overview/RecentActivity.svelte';
+  import Tiles from '#lib/observe/overview/Tiles.svelte';
   import { onMount } from 'svelte';
 
   let host = $state<HostInfo | null>(null);
   let hostFailed = $state(false);
 
   const agent = $derived(health.value?.agent);
+  const role = $derived(session.value?.user.role);
 
   onMount(loadHealth);
 
@@ -35,18 +43,92 @@
       cancelled = true;
     };
   });
+
+  // The M0 banner chain's final `{:else if host}` branch, as one predicate: the Host card shows
+  // exactly when no banner does and the host facts have loaded. It renders lower on the page.
+  const showHost = $derived(!health.unreachable && health.value !== null && agent === 'up' && !hostFailed);
+
+  // Observe data. Each call is wrapped on its own: a failure keeps the last good value and shows a
+  // muted "Unavailable" only when there is nothing to show (never role="alert" on this page).
+  const RES_KEYS = ['host.cpu.total', 'host.mem.used_pct'];
+  const SPARK_KEYS = ['host.cpu.total', 'host.net.'];
+
+  let summary = $state<MetricsSummary | null>(null);
+  let summaryFailed = $state(false);
+  let resources = $state<SeriesResponse | null>(null);
+  let resourcesFailed = $state(false);
+  let sparks = $state<SeriesResponse | null>(null);
+  let range = $state<Range>('24h'); // the default range; `requested` below starts equal
+  let live = $state<Live | null>(null);
+
+  async function loadSummary(): Promise<void> {
+    try {
+      summary = await getSummary({ background: true });
+      summaryFailed = false;
+    } catch {
+      summaryFailed = true;
+    }
+  }
+
+  async function loadSparks(): Promise<void> {
+    try {
+      sparks = await getSeries(SPARK_KEYS, '1h', { background: true });
+    } catch {
+      // The tiles render without sparklines.
+    }
+  }
+
+  /** `background` from the poll; a range change by the user is a foreground request. */
+  async function loadResources(r: Range, background: boolean): Promise<void> {
+    try {
+      const res = await getSeries(RES_KEYS, r, background ? { background: true } : undefined);
+      if (r !== range) return; // the range changed while this was in flight
+      resources = res;
+      resourcesFailed = false;
+    } catch {
+      if (r === range) resourcesFailed = true;
+    }
+  }
+
+  async function tick(): Promise<void> {
+    await Promise.all([loadSummary(), loadSparks(), loadResources(range, true)]);
+  }
+
+  onMount(() => {
+    const l = createLive(tick);
+    live = l;
+    return () => l.stop();
+  });
+
+  // The poll loads the first range; only a later change by the user requests here.
+  let requested: Range = '24h';
+  $effect(() => {
+    const r = range;
+    if (r === requested) return;
+    requested = r;
+    void loadResources(r, false);
+  });
+
+  /** Per-index sum of the avg column of every matching series; null where none has a value. */
+  function valuesOf(s: SeriesResponse | null, match: (key: string) => boolean): (number | null)[] {
+    const hits = s?.series.filter((x) => match(x.key)) ?? [];
+    if (!hits.length) return [];
+    const len = Math.max(...hits.map((h) => h.points.length));
+    return Array.from({ length: len }, (_, i) => {
+      let sum: number | null = null;
+      for (const h of hits) {
+        const v = h.points[i]?.[1];
+        if (typeof v === 'number' && Number.isFinite(v)) sum = (sum ?? 0) + v;
+      }
+      return sum;
+    });
+  }
+  const isNetRate = (k: string) => k.startsWith('host.net.') && (k.endsWith('.rx_bps') || k.endsWith('.tx_bps'));
+  const cpuSpark = $derived(valuesOf(sparks, (k) => k === 'host.cpu.total'));
+  const netSpark = $derived(valuesOf(sparks, isNetRate));
 </script>
 
-<Slot surface="dashboard-top" ctx={{ role: session.value?.user.role }} />
-
-<section class="card elev">
-  <div class="card-head">
-    <h2>{t('app.name')}</h2>
-    {#if health.value}
-      <span class="tag mono">{t('app.version', { version: health.value.version })}</span>
-    {/if}
-  </div>
-</section>
+<Slot surface="dashboard-top" ctx={{ role }} />
 
 {#if health.unreachable}
   <Banner kind="error" message={t('dashboard.unreachable')} />
@@ -56,7 +138,17 @@
   <Banner kind="error" message={t('dashboard.agentMismatch')} />
 {:else if agent !== 'up' || hostFailed}
   <Banner kind="error" message={t('dashboard.agentDown')} />
-{:else if host}
+{/if}
+
+<Greeting facts={summary?.facts ?? null} failed={summaryFailed} />
+
+{#if live}<LivePaused {live} />{/if}
+
+<Tiles {summary} failed={summaryFailed} {cpuSpark} {netSpark} />
+
+<HostResources series={resources} failed={resourcesFailed} bind:range />
+
+{#if showHost && host}
   <section class="card" aria-labelledby="host-title">
     <div class="card-head"><h2 id="host-title">{t('dashboard.host.title')}</h2></div>
     <dl class="facts">
@@ -73,3 +165,7 @@
     </dl>
   </section>
 {/if}
+
+<RecentActivity />
+
+<Slot surface="dashboard" ctx={{ role }} />

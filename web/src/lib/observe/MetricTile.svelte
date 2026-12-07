@@ -13,6 +13,8 @@
     sub?: string;
     spark?: (number | null)[];
     href?: RouteId;
+    /** A short warning shown in the tile (e.g. "Near full"); also tints the tile. */
+    warn?: string;
   } = $props();
 </script>
 
@@ -20,15 +22,16 @@
   <div class="label"><Icon name={p.icon} />{p.label}</div>
   <div class="value">{p.value}</div>
   {#if p.sub}<div class="sub">{p.sub}</div>{/if}
+  {#if p.warn}<div class="warn-note"><Icon name="warning" />{p.warn}</div>{/if}
   {#if p.spark && p.spark.length > 1}
     <div class="spark"><Sparkline values={p.spark} label={t('observe.chart.spark', { label: p.label })} /></div>
   {/if}
 {/snippet}
 
 {#if p.href}
-  <a class="tile link" href={resolve(p.href)}>{@render body()}</a>
+  <a class="tile link" class:warn={!!p.warn} href={resolve(p.href)}>{@render body()}</a>
 {:else}
-  <div class="tile">{@render body()}</div>
+  <div class="tile" class:warn={!!p.warn}>{@render body()}</div>
 {/if}
 
 <style>
@@ -43,6 +46,20 @@
     border: 1px solid var(--b-line);
     color: var(--b-ink);
     text-decoration: none;
+  }
+  .tile.warn {
+    border-color: var(--b-warn);
+  }
+  .warn-note {
+    display: flex;
+    align-items: center;
+    gap: var(--b-s1);
+    font-size: var(--b-t-xs);
+    font-weight: 500;
+    color: var(--b-warn);
+  }
+  .warn-note :global(.ms) {
+    font-size: 16px;
   }
   .link:hover {
     border-color: var(--b-accent);
