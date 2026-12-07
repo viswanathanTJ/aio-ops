@@ -30,6 +30,9 @@ pub enum KeyringError {
     /// There is no Vault to operate on.
     #[error("the vault is not set up")]
     NotSetUp,
+    /// The Vault has no recovery slot (no kit was ever generated).
+    #[error("the vault has no recovery kit")]
+    NoRecoveryKit,
     /// A keyring row is missing or malformed.
     #[error("the vault keyring is damaged")]
     Corrupt,
@@ -40,10 +43,8 @@ pub enum KeyringError {
 
 /// The unwrapped MK and SK. Zeroized on drop; never `Clone` or `Serialize`.
 pub struct Keys {
-    /// ULID of the master key.
-    pub mk_id: String,
-    /// ULID of the system key.
-    pub sk_id: String,
+    mk_id: String,
+    sk_id: String,
     mk: Key32,
     sk: Key32,
 }
@@ -58,6 +59,18 @@ impl std::fmt::Debug for Keys {
 }
 
 impl Keys {
+    /// ULID of the master key.
+    #[must_use]
+    pub fn mk_id(&self) -> &str {
+        &self.mk_id
+    }
+
+    /// ULID of the system key.
+    #[must_use]
+    pub fn sk_id(&self) -> &str {
+        &self.sk_id
+    }
+
     /// Project-value KEK derived from the MK.
     #[must_use]
     pub fn kek(&self) -> Key32 {
@@ -94,22 +107,9 @@ impl Keys {
     }
 }
 
-fn wrap(
-    parent: &Key32,
-    slot: Slot,
-    kind: KeyKindTag,
-    key_id: &str,
-    key: &Key32,
-) -> (Vec<u8>, String, KeyKindTag) {
-    (
-        seal(
-            parent,
-            &aad::slot(slot.as_str(), key_id).expect("slot names and key ids are ULIDs"),
-            key.expose(),
-        ),
-        key_id.to_owned(),
-        kind,
-    )
+fn wrap(parent: &Key32, slot: Slot, key_id: &str, key: &Key32) -> Result<Vec<u8>, KeyringError> {
+    let aad = aad::slot(slot.as_str(), key_id).map_err(|_| KeyringError::Corrupt)?;
+    Ok(seal(parent, &aad, key.expose()))
 }
 
 async fn put_pair(
@@ -119,12 +119,13 @@ async fn put_pair(
     keys: &Keys,
     now: i64,
     by: &str,
-) -> Result<(), sqlx::Error> {
-    for (key, id, kind) in [
-        wrap(parent, slot, KeyKindTag::Mk, &keys.mk_id, &keys.mk),
-        wrap(parent, slot, KeyKindTag::Sk, &keys.sk_id, &keys.sk),
+) -> Result<(), KeyringError> {
+    for (kind, id, key) in [
+        (KeyKindTag::Mk, &keys.mk_id, &keys.mk),
+        (KeyKindTag::Sk, &keys.sk_id, &keys.sk),
     ] {
-        slots::put(db, slot, kind, &id, &key, by, now).await?;
+        let wrapped = wrap(parent, slot, id, key)?;
+        slots::put(db, slot, kind, id, &wrapped, by, now).await?;
     }
     Ok(())
 }
@@ -136,12 +137,11 @@ async fn unwrap(
     slot: Slot,
     parent: &Key32,
     wrong: fn() -> KeyringError,
+    missing: fn() -> KeyringError,
 ) -> Result<Keys, KeyringError> {
     let mut out = Vec::with_capacity(2);
     for (kind, id) in [(KeyKindTag::Mk, &row.mk_id), (KeyKindTag::Sk, &row.sk_id)] {
-        let entry = slots::get(db, slot, kind)
-            .await?
-            .ok_or(KeyringError::Corrupt)?;
+        let entry = slots::get(db, slot, kind).await?.ok_or_else(missing)?;
         if entry.key_id != *id {
             return Err(KeyringError::Corrupt);
         }
@@ -208,9 +208,16 @@ pub async fn load(db: &mut SqliteConnection, uk: &Key32) -> Result<Option<Keys>,
     let Some(row) = meta::get(db).await? else {
         return Ok(None);
     };
-    unwrap(db, &row, Slot::Unlock, uk, || KeyringError::WrongUnlockKey)
-        .await
-        .map(Some)
+    unwrap(
+        db,
+        &row,
+        Slot::Unlock,
+        uk,
+        || KeyringError::WrongUnlockKey,
+        || KeyringError::Corrupt,
+    )
+    .await
+    .map(Some)
 }
 
 /// Wraps MK and SK under the recovery key and marks the Vault `ready`.
@@ -233,8 +240,9 @@ pub async fn add_recovery(
 /// Opens the recovery slots with `rk` and rewraps the unlock slots under `new_uk`.
 ///
 /// # Errors
-/// [`KeyringError::NotSetUp`] without a meta row; [`KeyringError::WrongRecoveryKey`]
-/// when `rk` does not open the recovery slots.
+/// [`KeyringError::NotSetUp`] without a meta row; [`KeyringError::NoRecoveryKit`]
+/// without a recovery slot; [`KeyringError::WrongRecoveryKey`] when `rk` does not
+/// open it.
 pub async fn recover(
     db: &mut SqliteConnection,
     rk: &Key32,
@@ -243,9 +251,14 @@ pub async fn recover(
     by: &str,
 ) -> Result<Keys, KeyringError> {
     let row = meta::get(db).await?.ok_or(KeyringError::NotSetUp)?;
-    let keys = unwrap(db, &row, Slot::Recovery, rk, || {
-        KeyringError::WrongRecoveryKey
-    })
+    let keys = unwrap(
+        db,
+        &row,
+        Slot::Recovery,
+        rk,
+        || KeyringError::WrongRecoveryKey,
+        || KeyringError::NoRecoveryKit,
+    )
     .await?;
     put_pair(db, Slot::Unlock, new_uk, &keys, now, by).await?;
     Ok(keys)

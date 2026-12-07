@@ -27,8 +27,8 @@ async fn init_then_load_returns_same_keys() {
     let made = keyring::init(&mut c, &uk, 100, "system").await.unwrap();
     let loaded = keyring::load(&mut c, &uk).await.unwrap().unwrap();
     assert_eq!(made.verifier(), loaded.verifier());
-    assert_eq!(made.mk_id, loaded.mk_id);
-    assert_eq!(made.sk_id, loaded.sk_id);
+    assert_eq!(made.mk_id(), loaded.mk_id());
+    assert_eq!(made.sk_id(), loaded.sk_id());
     assert_eq!(made.skek().expose(), loaded.skek().expose());
     assert!(matches!(
         keyring::init(&mut c, &uk, 101, "system").await,
@@ -84,6 +84,19 @@ async fn recover_without_vault_is_not_set_up() {
     ));
 }
 
+#[tokio::test]
+async fn recover_without_recovery_slot_is_no_recovery_kit() {
+    let (_d, pool) = db().await;
+    let mut c = pool.acquire().await.unwrap();
+    keyring::init(&mut c, &Key32::random(), 1, "x")
+        .await
+        .unwrap();
+    assert!(matches!(
+        keyring::recover(&mut c, &Key32::random(), &Key32::random(), 2, "x").await,
+        Err(KeyringError::NoRecoveryKit)
+    ));
+}
+
 #[test]
 fn kit_roundtrip_and_formatting() {
     let rk = Key32::random();
@@ -99,11 +112,26 @@ fn kit_roundtrip_and_formatting() {
 fn kit_checksum_detects_typo() {
     let rk = Key32::random();
     let kit = encode_kit(&rk);
-    // Change one body character to a different alphabet character.
-    let mut chars: Vec<char> = kit.chars().collect();
-    chars[0] = if chars[0] == 'A' { 'B' } else { 'A' };
-    let typo: String = chars.into_iter().collect();
-    assert_eq!(decode_kit(&typo).unwrap_err(), KitError::Checksum);
+    let flat: Vec<char> = kit.chars().filter(|c| *c != '-').collect();
+    let (mut total, mut caught) = (0u32, 0u32);
+    // A 10-bit checksum can collide for a given substitution (about 1 in 1024), so
+    // each one must be rejected or decode to a different key, and nearly all rejected.
+    for pos in [0usize, 7, 25, 51, 52, 53] {
+        for sub in "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".chars() {
+            if sub == flat[pos] {
+                continue;
+            }
+            let mut v = flat.clone();
+            v[pos] = sub;
+            let typo: String = v.into_iter().collect();
+            total += 1;
+            match decode_kit(&typo) {
+                Err(KitError::Checksum | KitError::Format) => caught += 1,
+                Ok(k) => assert_ne!(k.expose(), rk.expose()),
+            }
+        }
+    }
+    assert!(caught * 100 > total * 95, "{caught}/{total}");
     assert_eq!(decode_kit("").unwrap_err(), KitError::Format);
     assert_eq!(
         decode_kit(&kit.replace('-', "")[1..]).unwrap_err(),
@@ -111,6 +139,11 @@ fn kit_checksum_detects_typo() {
     );
     assert_eq!(
         decode_kit(&format!("{}!", *kit)).unwrap_err(),
+        KitError::Format
+    );
+    // Too long is refused as Format.
+    assert_eq!(
+        decode_kit(&format!("{}AAAA", *kit)).unwrap_err(),
         KitError::Format
     );
 }
@@ -140,6 +173,17 @@ fn write_key(path: &Path, bytes: &[u8], mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
+/// Neither the hex nor any 8-byte window of `key` (raw or lossy) appears in `shown`.
+fn assert_no_key_bytes(shown: &str, key: &[u8; 32]) {
+    let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+    assert!(!shown.contains(&hex));
+    for w in key.windows(8) {
+        let h: String = w.iter().map(|b| format!("{b:02x}")).collect();
+        assert!(!shown.to_lowercase().contains(&h));
+        assert!(!shown.contains(String::from_utf8_lossy(w).as_ref()));
+    }
+}
+
 #[test]
 fn unlock_key_refusals() {
     let root = tempfile::tempdir().unwrap();
@@ -165,22 +209,27 @@ fn unlock_key_refusals() {
         Err(UnlockKeyError::InsideDataDir { .. })
     ));
 
-    // Group/other-accessible modes.
+    // Group/other-accessible modes; the message never carries the key bytes.
     for mode in [0o644, 0o640, 0o604] {
         let loose = other.join("loose");
         write_key(&loose, good.expose(), mode);
-        assert!(matches!(
-            load_unlock_key(&cfg(&data, Some(&loose)), None),
-            Err(UnlockKeyError::TooOpen { .. })
-        ));
+        let err = load_unlock_key(&cfg(&data, Some(&loose)), None).unwrap_err();
+        assert!(matches!(err, UnlockKeyError::TooOpen { .. }));
+        assert_no_key_bytes(&format!("{err:?} {err}"), good.expose());
     }
+
+    // Not a regular file.
+    let err = load_unlock_key(&cfg(&data, Some(&other)), None).unwrap_err();
+    assert!(matches!(err, UnlockKeyError::NotAFile { .. }));
 
     // Wrong sizes.
     for len in [0usize, 31, 33, 64] {
         let f = other.join("size");
-        write_key(&f, &vec![7u8; len], 0o600);
+        let bytes: Vec<u8> = good.expose().iter().copied().cycle().take(len).collect();
+        write_key(&f, &bytes, 0o600);
         let err = load_unlock_key(&cfg(&data, Some(&f)), None).unwrap_err();
         assert!(matches!(err, UnlockKeyError::WrongSize { .. }), "{len}");
+        assert_no_key_bytes(&format!("{err:?} {err}"), good.expose());
     }
 
     // Missing file is an I/O error, and messages never carry key bytes.

@@ -51,12 +51,15 @@ pub fn encode_kit(rk: &Key32) -> Zeroizing<String> {
 ///
 /// # Errors
 /// [`KitError::Format`] for a wrong length or alphabet, [`KitError::Checksum`] when
-/// the checksum fails.
+/// the checksum fails. Typos are caught with probability about 1023/1024.
 pub fn decode_kit(s: &str) -> Result<Key32, KitError> {
     let mut flat = Zeroizing::new(String::with_capacity(KIT_CHARS));
     for c in s.chars() {
         if c == '-' || c.is_whitespace() {
             continue;
+        }
+        if flat.len() == KIT_CHARS {
+            return Err(KitError::Format);
         }
         flat.push(c.to_ascii_uppercase());
     }

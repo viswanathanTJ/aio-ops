@@ -38,6 +38,12 @@ pub enum UnlockKeyError {
         /// Offending path.
         path: PathBuf,
     },
+    /// The path is not a regular file (a FIFO, device or directory).
+    #[error("the unlock key file {path} is not a regular file")]
+    NotAFile {
+        /// Offending path.
+        path: PathBuf,
+    },
     /// The file is not exactly 32 bytes.
     #[error("the unlock key file {path} must be exactly 32 bytes")]
     WrongSize {
@@ -88,20 +94,36 @@ pub fn load_unlock_key(
     let Some(path) = cfg.vault.unlock_key_file.as_deref() else {
         return Ok(None);
     };
-    let file = File::open(path).map_err(|e| io_err(path, &e))?;
-    let meta = file.metadata().map_err(|e| io_err(path, &e))?;
-    if meta.permissions().mode() & 0o077 != 0 {
-        return Err(UnlockKeyError::TooOpen {
+    // Resolve first, refuse a location inside the data directory, then open the
+    // resolved path so a later swap of the configured path cannot redirect us.
+    let real = path.canonicalize().map_err(|e| io_err(path, &e))?;
+    let data = match cfg.data_dir.canonicalize() {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => cfg.data_dir.clone(),
+        Err(e) => return Err(io_err(&cfg.data_dir, &e)),
+    };
+    if real.starts_with(&data) {
+        return Err(UnlockKeyError::InsideDataDir {
             path: path.to_owned(),
         });
     }
-    let real = path.canonicalize().map_err(|e| io_err(path, &e))?;
-    let data = cfg
-        .data_dir
-        .canonicalize()
-        .unwrap_or_else(|_| cfg.data_dir.clone());
-    if real.starts_with(&data) {
-        return Err(UnlockKeyError::InsideDataDir {
+    // Checked before opening: opening a FIFO can block, and std offers no O_NONBLOCK
+    // without libc or unsafe. The descriptor is checked again below.
+    let pre = std::fs::metadata(&real).map_err(|e| io_err(path, &e))?;
+    if !pre.is_file() {
+        return Err(UnlockKeyError::NotAFile {
+            path: path.to_owned(),
+        });
+    }
+    let file = File::open(&real).map_err(|e| io_err(path, &e))?;
+    let meta = file.metadata().map_err(|e| io_err(path, &e))?;
+    if !meta.is_file() {
+        return Err(UnlockKeyError::NotAFile {
+            path: path.to_owned(),
+        });
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        return Err(UnlockKeyError::TooOpen {
             path: path.to_owned(),
         });
     }
