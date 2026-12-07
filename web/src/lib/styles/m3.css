@@ -471,6 +471,8 @@ dialog.modal .actions {
     max-width: 100%;
     max-height: calc(100dvh - var(--kb, 0px));
     margin: auto 0 0;
+    /* Lift the sheet above the on-screen keyboard so its sticky actions stay reachable. */
+    margin-bottom: var(--kb, 0px);
     padding-left: max(16px, env(safe-area-inset-left));
     padding-right: max(16px, env(safe-area-inset-right));
     overflow: auto;
@@ -516,7 +518,8 @@ dialog.modal .actions {
   :root .btn,
   :root .icon-btn,
   :root .icon-btn.sm,
-  :root .chip,
+  :root button.chip,
+  :root a.chip,
   :root a.tag,
   :root button.tag,
   :root [role='tab'],

@@ -4,7 +4,7 @@
   import '#lib/styles/m3.css';
   import '#lib/styles/brand.css';
   import '#lib/styles/motion.css';
-  import { Toaster } from '#lib/brand/index.ts';
+  import Toaster from '#lib/brand/Toaster.svelte';
   import { installKeyboardOffset } from '#lib/brand/keyboard.ts';
   import { onMount } from 'svelte';
   import type { Snippet } from 'svelte';
