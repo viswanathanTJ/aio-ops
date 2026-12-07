@@ -5,8 +5,11 @@
 //!
 //! Safety against the target's existing contents: every path is resolved
 //! from a directory fd one component at a time with `O_NOFOLLOW`, so a
-//! symlink already in the target is never followed (the restore fails
-//! instead). Symlinks from the snapshot are recreated as symlinks; devices,
+//! symlink already in the target is never followed (where the snapshot
+//! needs a directory, the restore fails). Files are written to a fresh
+//! `O_EXCL` temp file and renamed over the final name, so an existing
+//! fifo, hard link, symlink or file there is replaced, never written
+//! through. Symlinks from the snapshot are recreated as symlinks; devices,
 //! fifos and sockets are skipped and listed in the report. Metadata is set
 //! by fd: owner (only when running as root), then mode (chown clears
 //! setuid), then times.
@@ -267,17 +270,57 @@ fn restore_file(
     watch: &dyn Watch,
 ) -> Result<(), EngineError> {
     let comps = components(rel)?;
-    let open = || -> std::io::Result<OwnedFd> {
-        let (dir, name) = parent(root, &comps)?;
-        Ok(rustix::fs::openat(
-            &dir,
-            name,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::from_raw_mode(0o600),
-        )?)
-    };
-    let fd = open().map_err(|e| ioerr("creating", rel, e))?;
-    let mut f = File::from(fd);
+    let (dir, name) = parent(root, &comps).map_err(|e| ioerr("opening the parent of", rel, e))?;
+    // A fresh temp file (O_EXCL, never an existing inode), renamed over the
+    // final name: whatever was there (fifo, hard link, symlink, file) is
+    // replaced, never opened or written through.
+    let tmp = temp_name().map_err(|e| ioerr("naming a temp file for", rel, e))?;
+    let fd = rustix::fs::openat(
+        &dir,
+        tmp.as_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o600),
+    )
+    .map_err(|e| ioerr("creating", rel, e.into()))?;
+    let res = write_and_rename(
+        repo,
+        File::from(fd),
+        &dir,
+        &tmp,
+        name,
+        rel,
+        node,
+        as_root,
+        watch,
+    );
+    if res.is_err() {
+        let _ = rustix::fs::unlinkat(&dir, tmp.as_str(), AtFlags::empty());
+    }
+    res?;
+    watch.add(1, 0);
+    Ok(())
+}
+
+/// `.aio-restore-<random>.tmp`.
+fn temp_name() -> std::io::Result<String> {
+    let mut b = [0u8; 12];
+    getrandom::fill(&mut b).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    Ok(format!(".aio-restore-{hex}.tmp"))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_and_rename(
+    repo: &Repository<impl IndexedFull>,
+    mut f: File,
+    dir: &OwnedFd,
+    tmp: &str,
+    name: &OsStr,
+    rel: &Path,
+    node: &Node,
+    as_root: bool,
+    watch: &dyn Watch,
+) -> Result<(), EngineError> {
     {
         let mut w = std::io::BufWriter::with_capacity(
             1 << 16,
@@ -295,7 +338,8 @@ fn restore_file(
         w.flush().map_err(|e| ioerr("writing", rel, e))?;
     }
     set_meta_fd(&f, &node.meta, as_root).map_err(|e| ioerr("setting metadata of", rel, e))?;
-    watch.add(1, 0);
+    drop(f);
+    rustix::fs::renameat(dir, tmp, dir, name).map_err(|e| ioerr("replacing", rel, e.into()))?;
     Ok(())
 }
 
