@@ -109,6 +109,35 @@ pub enum Destination {
     Webdav(WebdavSettings),
 }
 
+/// Limits the calling thread, and every thread it starts afterwards, to at
+/// most `max` of the CPUs it may use now (sched_setaffinity). rustic_core
+/// sizes its pariter pools from `std::thread::available_parallelism()`, which
+/// reads this mask, so the worker calls this first, before any runtime or pool
+/// exists. Needs no cgroup delegation. Returns the CPUs kept (>= 1).
+///
+/// # Errors
+/// If the affinity mask cannot be read or set.
+pub fn cap_cpus(max: usize) -> nix::Result<usize> {
+    use nix::{
+        sched::{CpuSet, sched_getaffinity, sched_setaffinity},
+        unistd::Pid,
+    };
+    let current = sched_getaffinity(Pid::from_raw(0))?;
+    let mut set = CpuSet::new();
+    let mut kept = 0;
+    for cpu in 0..CpuSet::count() {
+        if kept >= max.max(1) {
+            break;
+        }
+        if current.is_set(cpu)? {
+            set.set(cpu)?;
+            kept += 1;
+        }
+    }
+    sched_setaffinity(Pid::from_raw(0), &set)?;
+    Ok(kept)
+}
+
 fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
@@ -447,6 +476,15 @@ impl Engine {
             backends: RepositoryBackends::new(be, None),
             opts: RepositoryOptions::default().cache_dir(cache_dir),
         })
+    }
+
+    /// An engine over any rustic_core backend (tests wrap ours).
+    #[must_use]
+    pub fn from_backend(be: Arc<dyn WriteBackend>, cache_dir: PathBuf) -> Self {
+        Self {
+            backends: RepositoryBackends::new(be, None),
+            opts: RepositoryOptions::default().cache_dir(cache_dir),
+        }
     }
 
     fn repo(&self) -> RusticResult<Repository<()>> {

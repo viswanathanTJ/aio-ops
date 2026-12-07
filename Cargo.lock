@@ -235,6 +235,7 @@ name = "aio-ops-backup-engine"
 version = "0.0.2"
 dependencies = [
  "bytes",
+ "nix",
  "opendal",
  "opendal-http-transport-reqwest",
  "reqwest",
