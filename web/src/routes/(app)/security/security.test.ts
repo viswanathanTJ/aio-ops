@@ -5,7 +5,6 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 import { goto } from '$app/navigation';
 import { clearSession, session } from '#lib/auth/session.svelte.ts';
-import { banners } from '#lib/banners.svelte.ts';
 import { en } from '#lib/i18n/en.ts';
 import Page from './+page.svelte';
 
@@ -41,7 +40,6 @@ describe('security page', () => {
     vi.resetAllMocks();
     vi.stubGlobal('fetch', fetchMock);
     clearSession();
-    banners.allowlistEmpty = false;
   });
 
   it('warns when the address it sees is the reverse proxy', async () => {
@@ -100,7 +98,6 @@ describe('security page', () => {
       confirm_self_block: true
     });
     expect(await screen.findByText('198.51.100.0/24', { selector: '.mono' })).toBeVisible();
-    expect(banners.allowlistEmpty).toBe(false);
   });
 
   it('a duplicate-range 409 shows the plain error, not the typed confirm', async () => {

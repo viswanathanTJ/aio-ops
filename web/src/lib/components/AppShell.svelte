@@ -1,7 +1,6 @@
 <script lang="ts">
   import type { AgentStatus } from '#lib/api/client.ts';
-  import { session } from '#lib/auth/session.svelte.ts';
-  import { banners, dismissRecoveryBanner, loadRecoveryBanner, refreshAllowlistBanner } from '#lib/banners.svelte.ts';
+  import { banners, dismissRecoveryBanner, loadRecoveryBanner } from '#lib/banners.svelte.ts';
   import { t } from '#lib/i18n/en.ts';
   import type { Snippet } from 'svelte';
   import { onMount } from 'svelte';
@@ -16,11 +15,8 @@
     children
   }: { title: string; agentStatus?: AgentStatus | null; children: Snippet } = $props();
 
-  const isOwner = $derived(session.value?.user.role === 'owner');
-
   onMount(() => {
     loadRecoveryBanner();
-    if (isOwner) void refreshAllowlistBanner();
   });
 </script>
 
@@ -29,13 +25,6 @@
   <div class="main">
     <TopBar {title} {agentStatus} />
     <main class="content" use:autoStackTables>
-      {#if isOwner && banners.allowlistEmpty}
-        <Banner
-          kind="warning"
-          message={t('banner.noAllowlist')}
-          link={{ href: '/(app)/security', label: t('banner.noAllowlist.link') }}
-        />
-      {/if}
       {#if banners.recoveryLeft !== null}
         <Banner
           kind="info"

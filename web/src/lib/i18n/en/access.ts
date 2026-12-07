@@ -6,6 +6,7 @@ export const access = {
   'access.brand.copyFailed': "Couldn't copy. Select the text and copy it manually.",
   'access.brand.optional': '(optional)',
   'access.shell.menu': 'Menu',
+  'access.setup.title': 'Set up',
   'access.setup.welcome.title': 'Welcome to AIO Ops',
   'access.setup.welcome.sub': 'Your server, in one calm place.',
   'access.setup.welcome.cta': 'Get started',
@@ -16,6 +17,7 @@ export const access = {
   'access.setup.account.username': 'Username',
   'access.setup.account.email': 'Email',
   'access.setup.account.optional': '(optional)',
+  'access.setup.account.emailPlaceholder': 'you@example.com',
   'access.setup.continue': 'Continue',
   'access.setup.back': 'Back',
   'access.setup.passkey.title': 'Create your passkey',
@@ -23,6 +25,7 @@ export const access = {
   'access.setup.passkey.cta': 'Create passkey',
   'access.setup.passkey.waiting': 'Waiting for your device',
   'access.setup.passkey.created': 'Passkey created',
+  'access.setup.passkey.retry': 'Try again',
   'access.setup.passkey.cancelled':
     'Cancelled. Nothing was saved. Try again, or use another browser or a security key.',
   'access.setup.recovery.title': 'Save your recovery codes',
