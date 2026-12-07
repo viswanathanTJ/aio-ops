@@ -555,11 +555,10 @@ fn snapshot_blocking(
         Some(p) => opts.parent_opts.parents = vec![p.id.to_hex().to_string()],
         None => opts.parent_opts.force = true,
     }
-    // Override globs: a bare glob whitelists, `!glob` excludes.
     opts.excludes = Excludes::default().globs(
         req.excludes
             .iter()
-            .map(|g| format!("!{g}"))
+            .map(|g| exclude_glob(g))
             .collect::<Vec<_>>(),
     );
     let src = Watched {
@@ -586,6 +585,17 @@ fn snapshot_blocking(
         };
     }
     Ok(SnapshotOutcome::Saved(info(&snap)))
+}
+
+/// An exclude pattern as an ignore-override glob (a bare glob whitelists,
+/// `!glob` excludes). The walk sees absolute paths, so a relative pattern
+/// with a slash would match nothing; like restic, it matches at any depth.
+fn exclude_glob(pattern: &str) -> String {
+    if pattern.contains('/') && !pattern.starts_with('/') && !pattern.starts_with("**/") {
+        format!("!**/{pattern}")
+    } else {
+        format!("!{pattern}")
+    }
 }
 
 fn forget_blocking(
@@ -785,5 +795,18 @@ impl RepoEngine for RusticEngine {
     async fn repo_id(&self, repo: &RepoHandle) -> Result<String, EngineError> {
         let inner = repo.inner.clone();
         blocking(move || Ok(inner.repo()?.config().id.to_hex().to_string())).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exclude_glob;
+
+    #[test]
+    fn exclude_globs() {
+        assert_eq!(exclude_glob("*.log"), "!*.log");
+        assert_eq!(exclude_glob("cache/tmp"), "!**/cache/tmp");
+        assert_eq!(exclude_glob("/srv/app/tmp"), "!/srv/app/tmp");
+        assert_eq!(exclude_glob("**/node_modules"), "!**/node_modules");
     }
 }

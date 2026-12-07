@@ -330,9 +330,18 @@ fn owner(meta: &Metadata) -> Option<(Uid, Gid)> {
 }
 
 fn times(meta: &Metadata) -> Option<Timestamps> {
-    let ts = |t: &rustic_core::jiff::Timestamp| Timespec {
-        tv_sec: t.as_second(),
-        tv_nsec: t.subsec_nanosecond().into(),
+    // jiff gives a negative sub-second part before 1970; timespec needs
+    // 0 <= tv_nsec < 1e9.
+    let ts = |t: &rustic_core::jiff::Timestamp| {
+        let (mut sec, mut nsec) = (t.as_second(), i64::from(t.subsec_nanosecond()));
+        if nsec < 0 {
+            sec -= 1;
+            nsec += 1_000_000_000;
+        }
+        Timespec {
+            tv_sec: sec,
+            tv_nsec: nsec,
+        }
     };
     let m = meta.mtime.as_ref()?;
     Some(Timestamps {
@@ -386,6 +395,19 @@ mod tests {
         assert_eq!(unix_mode((1 << 22) | (1 << 20) | 0o700), 0o3700);
         // Type bits (dir) are dropped.
         assert_eq!(unix_mode((1 << 31) | 0o750), 0o750);
+    }
+
+    #[test]
+    fn pre_1970_times_are_valid_timespecs() {
+        let at = |s, n| Metadata {
+            mtime: Some(rustic_core::jiff::Timestamp::new(s, n).unwrap()),
+            ..Metadata::default()
+        };
+        let t = times(&at(-10, -250_000_000)).unwrap().last_modification;
+        assert_eq!((t.tv_sec, t.tv_nsec), (-11, 750_000_000));
+        let meta = at(5, 1);
+        let t = times(&meta).unwrap().last_access;
+        assert_eq!((t.tv_sec, t.tv_nsec), (5, 1));
     }
 
     #[test]
