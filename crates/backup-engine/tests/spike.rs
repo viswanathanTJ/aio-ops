@@ -17,24 +17,254 @@
 //!   secret): enables `roundtrip_s3`.
 //! - `M4_SPIKE_RESTIC_REPO` + `M4_SPIKE_RESTIC_SOURCE`: a repo written by
 //!   upstream `restic` from that source tree; enables `read_restic_repo`.
+//! - `M4_SPIKE_SFTP=host:port`, `M4_SPIKE_SFTP_KEY` (private key file),
+//!   `M4_SPIKE_SFTP_HOST_KEY` (file holding `<keytype> <base64>`): enables
+//!   `roundtrip_sftp`, which re-runs itself in a child with the ssh
+//!   environment from `ssh_env`.
+//! - `M4_SPIKE_WEBDAV=http://host:port`, `M4_SPIKE_WEBDAV_PASS_FILE`:
+//!   enables `roundtrip_webdav`.
+//!
+//! Since Task 2 the engine calls below are a thin test-local wrapper over
+//! `rustic_core` and the crate's `operator`/`backend`; Task 3's
+//! `RepoEngine` is the shipped API.
 
 use std::{
-    fs,
+    ffi::OsStr,
+    fs::{self, File},
     io::{Read, Write},
+    iter::{Once, once},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{
+        Arc,
+        atomic::{AtomicI64, AtomicUsize, Ordering},
+    },
 };
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicI64, AtomicUsize, Ordering},
+use aio_ops_backup_engine::{
+    DestinationConfig, backend, operator, restore::restore_streaming, ssh_cleanup, ssh_env,
 };
-
-use aio_ops_backup_engine::spike::{self, Destination, Engine, OpendalBackend, S3Settings};
+use aio_ops_proto::secret::SecretString;
 use rustic_core::{
-    BytesList, ErrorKind, FileType, Id, KeepOptions, ReadBackend, RusticError, RusticResult,
-    WriteBackend, jiff,
+    BackupOptions, BytesList, CheckOptions, ConfigOptions, Credentials, ErrorKind, FileType, Id,
+    KeepOptions, KeyOptions, LocalDestination, LsOptions, NoProgressBars, OpenStatus, PathList,
+    ReadBackend, ReadSource, ReadSourceEntry, Repository, RepositoryBackends, RepositoryOptions,
+    RestoreOptions, RusticError, RusticResult, SnapshotOptions, WriteBackend, jiff,
+    repofile::{KeyId, Metadata, Node, NodeType, SnapshotFile, SnapshotId},
 };
+
+type Repo = Repository<OpenStatus>;
+
+/// The spike's engine calls, over one backend (test-only wrapper).
+struct Engine {
+    backends: RepositoryBackends,
+    opts: RepositoryOptions,
+}
+
+impl Engine {
+    fn new(dest: &DestinationConfig, cache_dir: PathBuf) -> RusticResult<Self> {
+        let op = operator(dest, &cache_dir)
+            .map_err(|e| RusticError::with_source(ErrorKind::Backend, "operator", e))?;
+        let be =
+            backend(op).map_err(|e| RusticError::with_source(ErrorKind::Backend, "backend", e))?;
+        Ok(Self::from_backend(be, cache_dir))
+    }
+
+    fn from_backend(be: Arc<dyn WriteBackend>, cache_dir: PathBuf) -> Self {
+        Self {
+            backends: RepositoryBackends::new(be, None),
+            opts: RepositoryOptions::default().cache_dir(cache_dir),
+        }
+    }
+
+    fn repo(&self) -> RusticResult<Repository<()>> {
+        Repository::new_with_progress(&self.opts, &self.backends, NoProgressBars)
+    }
+
+    fn init(&self, password: &str) -> RusticResult<Repo> {
+        self.repo()?.init(
+            &Credentials::password(password),
+            &KeyOptions::default().hostname(Some("aio-ops".to_string())),
+            &ConfigOptions::default(),
+        )
+    }
+
+    fn open(&self, password: &str) -> RusticResult<Repo> {
+        self.repo()?.open(&Credentials::password(password))
+    }
+
+    fn snapshot(tag: &str) -> RusticResult<SnapshotFile> {
+        let mut o = SnapshotOptions::default().add_tags(tag)?;
+        o.host = Some("aio-ops".to_string());
+        o.to_snapshot()
+    }
+
+    fn backup_path(
+        &self,
+        repo: Repo,
+        src: &Path,
+        tag: &str,
+        skip_if_unchanged: bool,
+    ) -> RusticResult<SnapshotFile> {
+        let paths = PathList::from_string(src.to_str().unwrap())?
+            .sanitize()
+            .map_err(|e| RusticError::with_source(ErrorKind::InvalidInput, "path", e))?;
+        let mut opts = BackupOptions::default();
+        opts.parent_opts.skip_if_unchanged = skip_if_unchanged;
+        repo.to_indexed_ids()?
+            .backup(&opts, &paths, Self::snapshot(tag)?)
+    }
+
+    fn backup_file(
+        &self,
+        repo: Repo,
+        file: File,
+        as_path: &Path,
+        tag: &str,
+    ) -> RusticResult<SnapshotFile> {
+        let src = FileSource::new(file, as_path)?;
+        repo.to_indexed_ids()?.archive(
+            &BackupOptions::default(),
+            &src,
+            Self::snapshot(tag)?,
+            &[as_path.to_path_buf()],
+        )
+    }
+
+    fn is_saved(&self, snap: &SnapshotFile) -> bool {
+        snap.id != SnapshotId::default()
+    }
+
+    fn snapshots(&self, repo: &Repo) -> RusticResult<Vec<SnapshotFile>> {
+        repo.get_all_snapshots()
+    }
+
+    fn save_snapshots(&self, repo: &Repo, snaps: Vec<SnapshotFile>) -> RusticResult<()> {
+        repo.save_snapshots(snaps)
+    }
+
+    fn delete_snapshots(&self, repo: &Repo, ids: &[SnapshotId]) -> RusticResult<()> {
+        repo.delete_snapshots(ids)
+    }
+
+    fn forget(&self, repo: &Repo, keep: &KeepOptions, now: &jiff::Zoned) -> RusticResult<usize> {
+        let ids: Vec<_> = keep
+            .apply(repo.get_all_snapshots()?, now)?
+            .into_iter()
+            .filter(|s| !s.keep)
+            .map(|s| s.snapshot.id)
+            .collect();
+        repo.delete_snapshots(&ids)?;
+        Ok(ids.len())
+    }
+
+    fn check(&self, repo: &Repo) -> RusticResult<()> {
+        repo.check(CheckOptions::default())?.is_ok()
+    }
+
+    fn current_key(&self, repo: &Repo) -> Option<KeyId> {
+        *repo.key_id()
+    }
+
+    fn keys(&self, repo: &Repo) -> RusticResult<Vec<KeyId>> {
+        Ok(repo.list::<KeyId>()?.collect())
+    }
+
+    fn add_key(&self, repo: &Repo, password: &str) -> RusticResult<KeyId> {
+        repo.add_key(
+            password,
+            &KeyOptions::default().hostname(Some("aio-ops".to_string())),
+        )
+    }
+
+    fn remove_key(&self, repo: &Repo, id: &KeyId) -> RusticResult<()> {
+        repo.delete_key(id)
+    }
+
+    fn restore_streaming(
+        &self,
+        repo: Repo,
+        snap: &SnapshotFile,
+        dest: &Path,
+        workers: usize,
+    ) -> RusticResult<()> {
+        restore_streaming(repo, snap, dest, workers)
+    }
+
+    /// rustic_core's own restore: only to prove it panics on backend
+    /// errors (ruling R-RESTORE: the engine never calls it).
+    fn restore_snapshot(&self, repo: Repo, snap: &SnapshotFile, dest: &Path) -> RusticResult<()> {
+        let repo = repo.to_indexed()?;
+        let node = repo.node_from_snapshot_and_path(snap, "")?;
+        let ls = repo.ls(&node, &LsOptions::default())?;
+        let dest = format!("{}/", dest.display());
+        let dest = LocalDestination::new(&dest, true, !node.is_dir())?;
+        let opts = RestoreOptions::default();
+        let plan = repo.prepare_restore(&opts, ls.clone(), &dest, false)?;
+        repo.restore(plan, &opts, ls, &dest)
+    }
+}
+
+/// One already-open file backed up under a chosen snapshot path.
+#[derive(Debug)]
+struct FileSource {
+    file: File,
+    path: PathBuf,
+    meta: Metadata,
+}
+
+impl FileSource {
+    fn new(file: File, path: &Path) -> RusticResult<Self> {
+        let m = file
+            .metadata()
+            .map_err(|e| RusticError::with_source(ErrorKind::InputOutput, "metadata", e))?;
+        let meta = Metadata {
+            mode: Some(0o600),
+            mtime: m
+                .modified()
+                .ok()
+                .and_then(|t| jiff::Timestamp::try_from(t).ok()),
+            size: m.len(),
+            ..Default::default()
+        };
+        Ok(Self {
+            file,
+            path: path.to_path_buf(),
+            meta,
+        })
+    }
+}
+
+impl ReadSource for FileSource {
+    type Open = File;
+    type Iter = Once<RusticResult<ReadSourceEntry<File>>>;
+
+    fn size(&self) -> RusticResult<Option<u64>> {
+        Ok(Some(self.meta.size))
+    }
+
+    fn entries(&self) -> Self::Iter {
+        let name = self.path.file_name().unwrap_or(OsStr::new("file"));
+        once(
+            self.file
+                .try_clone()
+                .map(|f| ReadSourceEntry {
+                    path: self.path.clone(),
+                    node: Node::new_node(name, NodeType::File, self.meta.clone()),
+                    open: Some(f),
+                })
+                .map_err(|e| RusticError::with_source(ErrorKind::InputOutput, "dup", e)),
+        )
+    }
+}
+
+/// The path of `src` inside a restored snapshot root.
+fn snapshot_rel_path(src: &Path) -> PathBuf {
+    src.strip_prefix("/").unwrap_or(src).to_path_buf()
+}
+
+fn local(root: PathBuf) -> DestinationConfig {
+    DestinationConfig::Local { path: root }
+}
 
 fn scratch() -> PathBuf {
     std::env::var_os("M4_SPIKE_SCRATCH").map_or_else(std::env::temp_dir, PathBuf::from)
@@ -49,7 +279,7 @@ fn tempdir() -> tempfile::TempDir {
         .expect("tempdir")
 }
 
-/// A password built at run time, never a literal.
+/// A random password built at run time, never a literal.
 fn password() -> String {
     if let Some(p) = std::env::var_os("M4_SPIKE_PASSWORD_FILE") {
         return fs::read_to_string(p)
@@ -57,15 +287,9 @@ fn password() -> String {
             .trim_end()
             .to_string();
     }
-    let n = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    format!(
-        "{:x}{:x}",
-        n,
-        u128::from(std::process::id()) * 0x9e37_79b9_7f4a_7c15
-    )
+    let mut raw = [0u8; 16];
+    getrandom::fill(&mut raw).unwrap();
+    raw.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Deterministic pseudo-random bytes (xorshift64*), so dedup cannot hide work.
@@ -176,14 +400,14 @@ fn reset_peak_rss() {
     let _ = fs::write("/proc/self/clear_refs", "5");
 }
 
-fn roundtrip(dest: &Destination, tmp: &Path) {
+fn roundtrip(dest: &DestinationConfig, tmp: &Path) {
+    roundtrip_with_cache(dest, tmp, &tmp.join("cache"));
+}
+
+fn roundtrip_with_cache(dest: &DestinationConfig, tmp: &Path, cache: &Path) {
     let src = source_tree(tmp);
     let pass = password();
-    if let Ok(n) = std::env::var("M4_SPIKE_CAP_CPUS") {
-        let kept = spike::cap_cpus(n.parse().expect("M4_SPIKE_CAP_CPUS")).expect("cap cpus");
-        eprintln!("cap_cpus: {kept} CPUs");
-    }
-    let engine = Engine::new(dest, tmp.join("cache")).expect("backend");
+    let engine = Engine::new(dest, cache.to_path_buf()).expect("backend");
 
     // M4_SPIKE_ONLY=backup|check|restore runs one worker operation per
     // process (the worker runs one per unit), for the G4 measurement.
@@ -198,7 +422,7 @@ fn roundtrip(dest: &Destination, tmp: &Path) {
             engine
                 .restore_streaming(repo, &snaps[0], &out, 4)
                 .expect("restore");
-            assert_same_tree(&src, &out.join(spike::snapshot_rel_path(&src)));
+            assert_same_tree(&src, &out.join(snapshot_rel_path(&src)));
         }
         eprintln!("phase {only}: peak RSS {} kB", peak_rss_kb());
         return;
@@ -233,7 +457,7 @@ fn roundtrip(dest: &Destination, tmp: &Path) {
             .expect("restore");
     }
     eprintln!("phase restore: peak RSS {} kB", peak_rss_kb());
-    assert_same_tree(&src, &out.join(spike::snapshot_rel_path(&src)));
+    assert_same_tree(&src, &out.join(snapshot_rel_path(&src)));
 }
 
 #[test]
@@ -241,7 +465,7 @@ fn roundtrip_fs() {
     let tmp = tempdir();
     let repo_dir = std::env::var_os("M4_SPIKE_KEEP_FS_REPO")
         .map_or_else(|| tmp.path().join("repo"), PathBuf::from);
-    roundtrip(&Destination::Fs { root: repo_dir }, tmp.path());
+    roundtrip(&local(repo_dir), tmp.path());
 }
 
 #[test]
@@ -253,32 +477,58 @@ fn roundtrip_s3() {
     let creds =
         fs::read_to_string(std::env::var("M4_SPIKE_S3_CREDS_FILE").expect("creds file")).unwrap();
     let mut lines = creds.lines();
-    let s3 = S3Settings {
-        endpoint,
+    let s3 = DestinationConfig::S3 {
+        endpoint: endpoint.parse().expect("endpoint URL"),
         bucket: std::env::var("M4_SPIKE_S3_BUCKET").expect("bucket"),
         region: "us-east-1".into(),
-        root: std::env::var("M4_SPIKE_S3_ROOT").unwrap_or_else(|_| "/spike".into()),
-        access_key_id: lines.next().expect("key id").into(),
-        secret_access_key: lines.next().expect("secret").into(),
+        prefix: std::env::var("M4_SPIKE_S3_ROOT").unwrap_or_else(|_| "spike".into()),
+        access_key: SecretString::from(lines.next().expect("key id")),
+        secret_key: SecretString::from(lines.next().expect("secret")),
     };
     let tmp = tempdir();
-    roundtrip(&Destination::S3(s3), tmp.path());
+    roundtrip(&s3, tmp.path());
 }
 
 #[test]
 fn roundtrip_sftp() {
-    let Ok(endpoint) = std::env::var("M4_SPIKE_SFTP") else {
+    let Ok(target) = std::env::var("M4_SPIKE_SFTP") else {
         eprintln!("roundtrip_sftp: skipped (M4_SPIKE_SFTP not set)");
         return;
     };
-    let sftp = spike::SftpSettings {
-        endpoint,
+    let Some(cache) = std::env::var_os("M4_SPIKE_SSH_CHILD") else {
+        // SFTP needs PATH and XDG_STATE_HOME set when the process starts:
+        // re-run this test in a child with them. The cache stays short (the
+        // ssh control socket lives under it).
+        let cache = tempfile::Builder::new().prefix("m4s-").tempdir().unwrap();
+        let env = ssh_env(cache.path()).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "roundtrip_sftp",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .envs(env.vars)
+            .env("M4_SPIKE_SSH_CHILD", cache.path())
+            .status()
+            .unwrap();
+        assert!(status.success(), "roundtrip_sftp child failed");
+        return;
+    };
+    let cache = PathBuf::from(cache);
+    let (host, port) = target.rsplit_once(':').expect("host:port");
+    let read = |var: &str| fs::read_to_string(std::env::var(var).expect(var)).unwrap();
+    let sftp = DestinationConfig::Sftp {
+        host: host.into(),
+        port: port.parse().unwrap(),
         user: "spike".into(),
-        key_path: std::env::var("M4_SPIKE_SFTP_KEY").expect("key path"),
         root: format!("/upload/repo-{}", std::process::id()),
+        private_key: SecretString::from(read("M4_SPIKE_SFTP_KEY")),
+        host_key: read("M4_SPIKE_SFTP_HOST_KEY").trim().to_string(),
     };
     let tmp = tempdir();
-    roundtrip(&Destination::Sftp(sftp), tmp.path());
+    roundtrip_with_cache(&sftp, tmp.path(), &cache);
+    ssh_cleanup(&cache).unwrap();
 }
 
 #[test]
@@ -289,14 +539,14 @@ fn roundtrip_webdav() {
     };
     let pass =
         fs::read_to_string(std::env::var("M4_SPIKE_WEBDAV_PASS_FILE").expect("pass file")).unwrap();
-    let dav = spike::WebdavSettings {
-        endpoint,
-        username: "spike".into(),
-        password: pass.trim_end().into(),
+    let dav = DestinationConfig::WebDav {
+        endpoint: endpoint.parse().expect("endpoint URL"),
+        user: "spike".into(),
+        password: SecretString::from(pass.trim_end()),
         root: format!("/repo-{}", std::process::id()),
     };
     let tmp = tempdir();
-    roundtrip(&Destination::Webdav(dav), tmp.path());
+    roundtrip(&dav, tmp.path());
 }
 
 #[test]
@@ -305,13 +555,7 @@ fn unchanged_tree_not_saved() {
     let src = tmp.path().join("src");
     small_fixture(&src);
     let pass = password();
-    let engine = Engine::new(
-        &Destination::Fs {
-            root: tmp.path().join("repo"),
-        },
-        tmp.path().join("cache"),
-    )
-    .unwrap();
+    let engine = Engine::new(&local(tmp.path().join("repo")), tmp.path().join("cache")).unwrap();
     let repo = engine.init(&pass).unwrap();
 
     let first = engine.backup_path(repo, &src, "plan:a", true).unwrap();
@@ -357,13 +601,7 @@ fn forget_custom_policy() {
     let src = tmp.path().join("src");
     small_fixture(&src);
     let pass = password();
-    let engine = Engine::new(
-        &Destination::Fs {
-            root: tmp.path().join("repo"),
-        },
-        tmp.path().join("cache"),
-    )
-    .unwrap();
+    let engine = Engine::new(&local(tmp.path().join("repo")), tmp.path().join("cache")).unwrap();
     let repo = engine.init(&pass).unwrap();
     let base = engine.backup_path(repo, &src, "plan:f", false).unwrap();
 
@@ -418,13 +656,7 @@ fn key_add_then_remove_old() {
     let tmp = tempdir();
     let old = password();
     let new = format!("{}-rotated", password());
-    let engine = Engine::new(
-        &Destination::Fs {
-            root: tmp.path().join("repo"),
-        },
-        tmp.path().join("cache"),
-    )
-    .unwrap();
+    let engine = Engine::new(&local(tmp.path().join("repo")), tmp.path().join("cache")).unwrap();
     let repo = engine.init(&old).unwrap();
     let old_id = engine.current_key(&repo).expect("key id");
     let new_id = engine.add_key(&repo, &new).unwrap();
@@ -453,13 +685,7 @@ fn file_source_not_stdin() {
         .collect();
     fs::write(&dump, &body).unwrap();
     let pass = password();
-    let engine = Engine::new(
-        &Destination::Fs {
-            root: tmp.path().join("repo"),
-        },
-        tmp.path().join("cache"),
-    )
-    .unwrap();
+    let engine = Engine::new(&local(tmp.path().join("repo")), tmp.path().join("cache")).unwrap();
     let repo = engine.init(&pass).unwrap();
 
     // The worker hands over an open file, never stdin.
@@ -486,13 +712,7 @@ fn read_restic_repo() {
         return;
     };
     let tmp = tempdir();
-    let engine = Engine::new(
-        &Destination::Fs {
-            root: repo_dir.into(),
-        },
-        tmp.path().join("cache"),
-    )
-    .unwrap();
+    let engine = Engine::new(&local(repo_dir.into()), tmp.path().join("cache")).unwrap();
     let repo = engine.open(&password()).expect("open restic repo");
     let snaps = engine.snapshots(&repo).unwrap();
     assert_eq!(snaps.len(), 1, "restic wrote one snapshot");
@@ -603,14 +823,12 @@ fn flaky_setup(tmp: &Path, reads: bool) -> (Engine, Engine, Arc<AtomicI64>, Stri
     let src = tmp.join("src");
     small_fixture(&src);
     let pass = password();
-    let dest = Destination::Fs {
-        root: tmp.join("repo"),
-    };
+    let dest = local(tmp.join("repo"));
     let good = Engine::new(&dest, tmp.join("cache")).unwrap();
     let budget = Arc::new(AtomicI64::new(i64::MAX));
     let flaky = Engine::from_backend(
         Arc::new(Flaky {
-            inner: Arc::new(OpendalBackend::new(&dest).unwrap()),
+            inner: backend(operator(&dest, &tmp.join("cache-op")).unwrap()).unwrap(),
             budget: budget.clone(),
             reads,
         }),
