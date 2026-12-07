@@ -44,8 +44,8 @@
   {#if series}
     <AreaChart series={lines} unit="pct" height={220} />
     <div class="legend">
-      <span class="key"><i class="dot accent"></i>{t('observe.chart.cpuPct')}</span>
-      <span class="key"><i class="dot alt"></i>{t('observe.chart.memPct')}</span>
+      <span class="key"><i class="swatch accent"></i>{t('observe.chart.cpuPct')}</span>
+      <span class="key"><i class="swatch alt"></i>{t('observe.chart.memPct')}</span>
       <span class="muted res-note">{caption}</span>
     </div>
   {:else if failed}
@@ -76,15 +76,15 @@
     align-items: center;
     gap: var(--b-s2);
   }
-  .dot {
+  .swatch {
     width: 8px;
     height: 8px;
     border-radius: 50%;
   }
-  .dot.accent {
+  .swatch.accent {
     background: var(--b-accent);
   }
-  .dot.alt {
+  .swatch.alt {
     background: var(--b-ink-2);
   }
   .res-note {

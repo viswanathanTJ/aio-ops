@@ -18,7 +18,8 @@
 
   const parts = $derived.by(() => {
     const f = p.facts;
-    if (!f) return [];
+    // Before the first host facts the server reports zeros; show nothing rather than "0 vCPU".
+    if (!f || f.cpus <= 0) return [];
     const out = [t('observe.overview.vcpu', { n: f.cpus }), bytes(f.mem_total), t('observe.overview.up', { when: duration(f.uptime_s) })];
     out.push(f.users === 1 ? t('observe.overview.user') : t('observe.overview.users', { n: f.users }));
     const u = f.updates_pending;
@@ -32,7 +33,7 @@
 <div class="greet">
   <div class="who">
     <h2 class="hello">{hello}</h2>
-    {#if p.facts}
+    {#if p.facts && parts.length}
       <p class="line muted">
         <span>{parts.join(' · ')}</span>
         {#if p.facts.reboot_required}<Chip>{t('observe.overview.reboot')}</Chip>{/if}

@@ -56,6 +56,8 @@
   let summary = $state<MetricsSummary | null>(null);
   let summaryFailed = $state(false);
   let resources = $state<SeriesResponse | null>(null);
+  /** The range `resources` was loaded for. */
+  let resourcesRange: Range | null = null;
   let resourcesFailed = $state(false);
   let sparks = $state<SeriesResponse | null>(null);
   let range = $state<Range>('24h'); // the default range; `requested` below starts equal
@@ -84,9 +86,13 @@
       const res = await getSeries(RES_KEYS, r, background ? { background: true } : undefined);
       if (r !== range) return; // the range changed while this was in flight
       resources = res;
+      resourcesRange = r;
       resourcesFailed = false;
     } catch {
-      if (r === range) resourcesFailed = true;
+      if (r !== range) return;
+      resourcesFailed = true;
+      // Never leave another range's data under the selected range.
+      if (resourcesRange !== r) resources = null;
     }
   }
 

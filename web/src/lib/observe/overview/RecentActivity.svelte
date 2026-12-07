@@ -128,7 +128,6 @@
     display: inline-flex;
     align-items: center;
     min-height: 44px;
-    color: var(--b-accent);
   }
   .list {
     list-style: none;

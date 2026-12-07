@@ -133,6 +133,22 @@ describe('overview page', () => {
     expect(within(region).getByRole('radio', { name: '30d' })).toHaveAttribute('aria-checked', 'true');
   });
 
+  it('host_resources_failed_range_change_drops_the_old_chart', async () => {
+    render(Page);
+    const region = await screen.findByRole('region', { name: 'Resources' });
+    expect(await within(region).findByText('1 min')).toBeVisible();
+    vi.mocked(getSeries).mockImplementation(async (keys, range) => {
+      if (range === '30d') throw new Error('offline');
+      return series(keys, RES[range]);
+    });
+    within(region).getByRole('radio', { name: '30d' }).click();
+    flushSync();
+    expect(await within(region).findByText('Unavailable')).toHaveClass('muted');
+    expect(within(region).queryByText('1 min')).toBeNull();
+    expect(region.querySelector('svg')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('recent_activity_merges_events_and_audit_newest_first', async () => {
     vi.mocked(getEvents).mockResolvedValue({
       items: [
@@ -229,6 +245,13 @@ describe('greeting', () => {
     expect(screen.getByText('reboot required')).toBeVisible();
     expect(screen.getByText('Refreshes every 10 s while this tab is visible')).toBeVisible();
     expect(container.innerHTML).not.toContain('style=');
+  });
+
+  it('greeting_hides_zero_facts_before_the_first_sample', () => {
+    const facts = { cpus: 0, mem_total: 0, uptime_s: 0, users: 0, updates_pending: null, reboot_required: false };
+    const { container } = render(Greeting, { facts, failed: false, now: morning });
+    expect(screen.getByText('Good morning')).toBeVisible();
+    expect(container.textContent).not.toContain('0 vCPU');
   });
 
   it('greeting_shows_unavailable_when_the_summary_failed', () => {
