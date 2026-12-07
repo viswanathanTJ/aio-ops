@@ -85,7 +85,7 @@
     aria-label={t('access.shell.menu')}
     onclick={toggle}
   >
-    <Icon name="menu" />
+    {#if drawer.open}<Icon name="close" />{:else}<Icon name="menu" />{/if}
   </button>
   <!-- Pointer-only affordance: Esc and the links close the drawer for keyboard users. -->
   <div class="scrim" aria-hidden="true" onclick={() => close(true)}></div>
@@ -200,6 +200,12 @@
     }
     .hamburger:hover {
       background: var(--surface-c-highest);
+    }
+    /* Open: the hamburger (now a close button) sits above the scrim and panel, so it is never
+       focusable while covered (WCAG 2.2 SC 2.4.11). */
+    .rail.open .hamburger {
+      position: relative;
+      z-index: 3;
     }
     .scrim {
       display: block;

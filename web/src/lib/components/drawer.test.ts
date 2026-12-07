@@ -68,6 +68,17 @@ describe('mobile navigation drawer', () => {
     expect(nav).not.toHaveClass('open');
   });
 
+  it('open_hamburger_shows_close_icon_and_keeps_its_name', async () => {
+    const { hamburger } = setup();
+    expect(hamburger.querySelector('.ms')).toHaveTextContent('menu');
+    await fireEvent.click(hamburger);
+    expect(hamburger).toHaveAttribute('aria-expanded', 'true');
+    expect(hamburger).toHaveAccessibleName(en['access.shell.menu']);
+    expect(hamburger.querySelector('.ms')).toHaveTextContent('close');
+    await fireEvent.click(hamburger);
+    expect(hamburger.querySelector('.ms')).toHaveTextContent('menu');
+  });
+
   it('closed_drawer_is_inert_and_hidden', async () => {
     const { hamburger, nav, panel } = setup();
     expect(panel).toHaveAttribute('inert');

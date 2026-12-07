@@ -28,6 +28,19 @@ for (const device of ['Pixel 7', 'iPhone 14'] as PhoneName[]) {
       await expect(burger).toHaveAttribute('aria-expanded', 'true');
       await expect(page.locator('nav.rail.open')).toHaveCount(1);
       await expect(panel).toBeVisible();
+      // Open, the hamburger becomes a close button that sits above the panel and scrim, so focusing
+      // it with Shift+Tab never lands on a covered control (WCAG 2.2 SC 2.4.11).
+      await expect(burger).toHaveAccessibleName(en['access.shell.menu']);
+      await expect(burger.locator('.ms')).toHaveText('close');
+      await expect
+        .poll(async () => (await panel.boundingBox())?.x ?? -999, { timeout: 3000 })
+        .toBeGreaterThanOrEqual(0);
+      const topmost = await burger.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return hit !== null && el.contains(hit);
+      });
+      expect(topmost, 'hamburger is the topmost element at its centre while the drawer is open').toBe(true);
 
       // Esc closes and refocuses the hamburger.
       await page.keyboard.press('Escape');
@@ -103,7 +116,7 @@ for (const device of ['Pixel 7', 'iPhone 14'] as PhoneName[]) {
       // A minimum per scope, so the test cannot pass by measuring nothing. /users has the seeded
       // owner's row actions on top of the page buttons.
       // The dashboard has no controls in main while the agent is down, so '/' needs none.
-      const minMain: Record<string, number> = { '/': 0, '/users': 2, '/security': 1, '/account': 1 };
+      const minMain: Record<string, number> = { '/': 0, '/users': 2, '/security': 1, '/account': 1, '/audit': 1 };
       for (const route of ROUTES) {
         await page.goto(route);
         await expect(nav(page)).toBeVisible();
