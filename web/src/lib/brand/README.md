@@ -29,7 +29,7 @@ Functions and actions:
 - `stackTable(table: HTMLTableElement)` action: `use:stackTable`.
 - `autoStackTables(root: HTMLElement)` action. AppShell applies it to `<main>`.
 - `copyId(el: HTMLElement, value?: string)` action: `use:copyId={value}`.
-- `installKeyboardOffset(win: Window = window): () => void` (sets `--kb` on `<html>` while the on-screen keyboard is open; returns the uninstall function).
+- `installKeyboardOffset(win: Window = window): () => void`, imported from `#lib/brand/keyboard.ts` and not re-exported by `index.ts` (sets `--kb` on `<html>` while the on-screen keyboard is open; returns the uninstall function).
 - `brandIcons`: list of `{ icon: string }` literals that keep prop-only icons in the font subset.
 
 Drawer (`lib/components/drawer.svelte.ts`):
