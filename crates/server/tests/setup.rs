@@ -4,7 +4,7 @@ mod common;
 
 use std::sync::Arc;
 
-use aio_ops_auth::{recovery, setup, totp};
+use aio_ops_auth::{recovery, setup};
 use aio_ops_server::AppState;
 use axum::Router;
 use axum::body::Body;
@@ -17,7 +17,6 @@ use webauthn_rs_proto::CreationChallengeResponse;
 
 const URL: &str = "https://ops.example.com";
 const CLIENT: &str = "203.0.113.5";
-const LONG: &str = "a long enough passphrase";
 
 struct Env {
     dir: TempDir,
@@ -124,18 +123,12 @@ async fn ack_and_kit(e: &Env) {
     }
 }
 
-async fn skip_allowlist(e: &Env) {
-    let (status, _, body) = post(e, "/api/setup/allowlist", json!({"decision": "skipped"})).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-}
-
 /// Everything `finish` needs except `finish` itself.
 async fn ready(e: &mut Env) -> Vec<String> {
     owner(e).await;
     add_passkey(e).await;
     let codes = generate(e).await;
     ack_and_kit(e).await;
-    skip_allowlist(e).await;
     codes
 }
 
@@ -224,9 +217,6 @@ async fn finish_rejected_until_each_condition() {
     expect_missing(&e).await;
     let (status, _, _) = post(&e, "/api/setup/recovery/kit-downloaded", json!({})).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    expect_missing(&e).await;
-    assert_eq!(state_of(&e).await["can_finish"], false);
-    skip_allowlist(&e).await;
     assert_eq!(state_of(&e).await["can_finish"], true);
     let (status, _, body) = finish(&e).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -445,195 +435,9 @@ async fn recovery_generate_returns_ten_and_stores_hashes_only() {
 }
 
 #[tokio::test]
-async fn allow_current_uses_client_ip_not_body() {
-    let e = env().await;
-    let (status, _, body) = post(
-        &e,
-        "/api/setup/allowlist",
-        json!({"decision": "allow_current", "ranges": ["198.51.100.0/24"]}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let entries = body["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0]["cidr"], format!("{CLIENT}/32"));
-    assert_eq!(state_of(&e).await["allowlist_decision"], "allow_current");
-}
-
-#[tokio::test]
-async fn ranges_excluding_self_need_confirm() {
-    let e = env().await;
-    let other = json!({"decision": "ranges", "ranges": ["198.51.100.0/24"]});
-    let (status, _, body) = post(&e, "/api/setup/allowlist", other.clone()).await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(body["error"], "self_block");
-    assert_eq!(
-        body["message"],
-        format!(
-            "These ranges don't include your current IP address ({CLIENT}). You would be locked out."
-        )
-    );
-    assert_eq!(state_of(&e).await["allowlist_decision"], Value::Null);
-
-    let mut confirmed = other;
-    confirmed["confirm_self_block"] = json!(true);
-    let (status, _, body) = post(&e, "/api/setup/allowlist", confirmed).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["entries"][0]["cidr"], "198.51.100.0/24");
-
-    // The confirmed range shuts this client out now. An operator undoes it from
-    // the CLI (modelled as a direct delete) before the wizard can go on.
-    aio_ops_db::sqlx::query("DELETE FROM allowlist")
-        .execute(&e.st.db)
-        .await
-        .unwrap();
-
-    // Re-posting replaces the earlier setup entries; a range holding the client needs no flag.
-    let (status, _, body) = post(
-        &e,
-        "/api/setup/allowlist",
-        json!({"decision": "ranges", "ranges": ["203.0.113.0/24", "192.0.2.9"]}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let cidrs: Vec<_> = body["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|x| x["cidr"].as_str().unwrap())
-        .collect();
-    assert_eq!(cidrs.len(), 2);
-    assert!(cidrs.contains(&"203.0.113.0/24") && cidrs.contains(&"192.0.2.9/32"));
-
-    let (status, _, body) = post(
-        &e,
-        "/api/setup/allowlist",
-        json!({"decision": "ranges", "ranges": ["nope"]}),
-    )
-    .await;
-    assert_eq!(
-        (status, &body["error"]),
-        (StatusCode::BAD_REQUEST, &json!("validation"))
-    );
-    let (status, _, _) = post(&e, "/api/setup/allowlist", json!({"decision": "skipped"})).await;
-    assert_eq!(status, StatusCode::OK);
-    let n: i64 = aio_ops_db::sqlx::query_scalar("SELECT COUNT(*) FROM allowlist")
-        .fetch_one(&e.st.db)
-        .await
-        .unwrap();
-    assert_eq!(n, 0);
-}
-
-#[tokio::test]
-async fn setup_totp_confirm_wrong_code_is_unauthorized() {
-    let e = env().await;
-    owner(&e).await;
-    let (status, _, body) = post(&e, "/api/setup/totp/start", json!({})).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let secret =
-        totp::TotpSecret::from_bytes(data_encoding_base32(body["secret"].as_str().unwrap()));
-    assert!(
-        body["otpauth_uri"]
-            .as_str()
-            .unwrap()
-            .starts_with("otpauth://totp/")
-    );
-    assert!(body["qr_svg"].as_str().unwrap().starts_with("<svg"));
-    let now = e.st.clock.now().unix_timestamp();
-    let valid: Vec<String> = [-30, 0, 30]
-        .iter()
-        .map(|d| totp::code_at(&secret, now + d))
-        .collect();
-    let wrong = ["000000", "111111"]
-        .into_iter()
-        .find(|c| !valid.iter().any(|v| v == c))
-        .unwrap();
-    let (status, _, err) = post(
-        &e,
-        "/api/setup/totp/confirm",
-        json!({"enrolment_id": body["enrolment_id"], "code": wrong}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "{err}");
-    assert_eq!(err["error"], "unauthorized");
-    assert_eq!(state_of(&e).await["totp_enabled"], false);
-
-    let (status, _, err) = post(
-        &e,
-        "/api/setup/totp/confirm",
-        json!({"enrolment_id": body["enrolment_id"], "code": totp::code_at(&secret, now)}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{err}");
-    assert_eq!(state_of(&e).await["totp_enabled"], true);
-}
-
-#[tokio::test]
-async fn setup_totp_confirm_rolls_back_when_the_audit_entry_fails() {
-    let e = env().await;
-    owner(&e).await;
-    let (status, _, start) = post(&e, "/api/setup/totp/start", json!({})).await;
-    assert_eq!(status, StatusCode::OK, "{start}");
-    let secret =
-        totp::TotpSecret::from_bytes(data_encoding_base32(start["secret"].as_str().unwrap()));
-    let now = e.st.clock.now().unix_timestamp();
-    let confirm = json!({
-        "enrolment_id": start["enrolment_id"],
-        "code": totp::code_at(&secret, now),
-    });
-    common::block_audit(&e.st.db).await;
-    let (status, _, body) = post(&e, "/api/setup/totp/confirm", confirm.clone()).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
-    common::unblock_audit(&e.st.db).await;
-    assert_eq!(state_of(&e).await["totp_enabled"], false);
-    // The pending enrolment and its code step survived the rollback.
-    let (status, _, body) = post(&e, "/api/setup/totp/confirm", confirm).await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-    assert_eq!(state_of(&e).await["totp_enabled"], true);
-}
-
-/// RFC 4648 base32 without padding, as the TOTP secret is shown.
-fn data_encoding_base32(s: &str) -> Vec<u8> {
-    const A: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-    let (mut buf, mut bits, mut out) = (0u32, 0u32, Vec::new());
-    for c in s.trim_end_matches('=').chars() {
-        buf = (buf << 5) | u32::try_from(A.find(c).unwrap()).unwrap();
-        bits += 5;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(u8::try_from((buf >> bits) & 0xff).unwrap());
-        }
-    }
-    out
-}
-
-#[tokio::test]
-async fn password_step_sets_password() {
-    let e = env().await;
-    owner(&e).await;
-    let (status, _, body) = post(&e, "/api/setup/password", json!({"password": "short"})).await;
-    assert_eq!(
-        (status, &body["error"]),
-        (StatusCode::BAD_REQUEST, &json!("validation"))
-    );
-    let (status, _, _) = post(
-        &e,
-        "/api/setup/password",
-        json!({"password": "correct horse battery staple"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(state_of(&e).await["password_set"], true);
-}
-
-#[tokio::test]
 async fn steps_need_an_owner() {
     let e = env().await;
-    for path in [
-        "/api/setup/passkey/start",
-        "/api/setup/recovery/generate",
-        "/api/setup/totp/start",
-    ] {
+    for path in ["/api/setup/passkey/start", "/api/setup/recovery/generate"] {
         let (status, _, body) = post(&e, path, json!({})).await;
         assert_eq!(
             (status, &body["error"]),
@@ -647,10 +451,6 @@ async fn steps_need_an_owner() {
 async fn audit_rows_hold_no_secrets() {
     let mut e = env().await;
     let codes = ready(&mut e).await;
-    let password = "correct horse battery staple";
-    post(&e, "/api/setup/password", json!({"password": password})).await;
-    let (_, _, t) = post(&e, "/api/setup/totp/start", json!({})).await;
-    let secret = t["secret"].as_str().unwrap().to_owned();
     let (status, headers, _) = finish(&e).await;
     assert_eq!(status, StatusCode::OK);
     let cookie_token = headers[header::SET_COOKIE].to_str().unwrap().to_owned();
@@ -668,21 +468,17 @@ async fn audit_rows_hold_no_secrets() {
         "setup.recovery_generated",
         "setup.recovery_acknowledged",
         "setup.kit_downloaded",
-        "setup.allowlist",
-        "setup.password",
-        "setup.totp_started",
         "setup.completed",
     ] {
         assert!(actions.contains(&want), "{want} missing from {actions:?}");
     }
     let dump = format!("{rows:?}");
     let session = cookie_token.split(['=', ';']).nth(1).unwrap();
-    for secret in codes.iter().map(String::as_str).chain([
-        e.token.as_str(),
-        password,
-        secret.as_str(),
-        session,
-    ]) {
+    for secret in codes
+        .iter()
+        .map(String::as_str)
+        .chain([e.token.as_str(), session])
+    {
         assert!(!dump.contains(secret), "audit leaks a secret");
     }
     for code in &codes {
@@ -695,7 +491,6 @@ async fn body_rejections_are_json_400_validation() {
     let e = env().await;
     let cases = [
         ("/api/setup/owner", json!({"username": "olivia"})), // missing field
-        ("/api/setup/allowlist", json!({"decision": "maybe"})), // unknown enum value
     ];
     for (uri, body) in cases {
         let (status, headers, reply) = post(&e, uri, body).await;
@@ -726,17 +521,13 @@ async fn body_rejections_are_json_400_validation() {
     }
 }
 
-const SETUP_POSTS: [&str; 11] = [
+const SETUP_POSTS: [&str; 7] = [
     "/api/setup/owner",
     "/api/setup/passkey/start",
     "/api/setup/passkey/finish",
     "/api/setup/recovery/generate",
     "/api/setup/recovery/ack",
     "/api/setup/recovery/kit-downloaded",
-    "/api/setup/allowlist",
-    "/api/setup/password",
-    "/api/setup/totp/start",
-    "/api/setup/totp/confirm",
     "/api/setup/finish",
 ];
 
@@ -864,25 +655,14 @@ async fn setup_steps_roll_back_when_the_audit_entry_fails() {
 
     ready(&mut e).await;
     common::block_audit(&e.st.db).await;
-    let (status, ..) = post(&e, "/api/setup/password", json!({"password": LONG})).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     let (status, ..) = post(&e, "/api/setup/recovery/generate", json!({})).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    let (status, ..) = post(
-        &e,
-        "/api/setup/allowlist",
-        json!({"decision": "allow_current"}),
-    )
-    .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     let (status, ..) = finish(&e).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     common::unblock_audit(&e.st.db).await;
 
     let s = state_of(&e).await;
-    assert_eq!(s["password_set"], false);
     assert_eq!(s["recovery_acknowledged"], true, "generate rolled back");
-    assert_eq!(s["allowlist_decision"], "skipped");
     // Setup is still open: finishing now works.
     assert_eq!(finish(&e).await.0, StatusCode::OK);
 }

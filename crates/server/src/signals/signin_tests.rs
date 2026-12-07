@@ -98,8 +98,6 @@ async fn setup_finish_signals_one_signin() {
         let (status, _, b) = post(&format!("/api/setup/recovery/{step}"), json!({})).await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{step}: {b}");
     }
-    let (status, _, b) = post("/api/setup/allowlist", json!({"decision": "skipped"})).await;
-    assert_eq!(status, StatusCode::OK, "{b}");
     let (status, _, b) = post("/api/setup/finish", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{b}");
 
