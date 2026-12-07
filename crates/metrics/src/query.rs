@@ -3,6 +3,7 @@
 use crate::{
     chunk::{RAW_SLOTS, RAW_STEP_S, chunk_start, unpack_aggs, unpack_raw},
     key::SeriesKey,
+    retention::Retention,
     rollup::{HOURS_PER_DAY, MINUTES_PER_HOUR},
     store::{MetricsStore, SeriesRow, StoreError},
 };
@@ -39,6 +40,21 @@ pub fn pick(range_s: i64) -> Resolution {
     } else {
         Resolution::H1
     }
+}
+
+/// [`pick`], then coarser while the chosen resolution is not kept for the
+/// whole range under `r` (raw for `raw_h` hours, 1m for `m1_d` days), so a
+/// short retention gives a complete coarser chart instead of a partial one.
+pub fn pick_within(range_s: i64, r: Retention) -> Resolution {
+    let r = r.clamped();
+    let mut res = pick(range_s);
+    if res == Resolution::Raw && i64::from(r.raw_h) * HOUR_S < range_s {
+        res = Resolution::M1;
+    }
+    if res == Resolution::M1 && i64::from(r.m1_d) * DAY_S < range_s {
+        res = Resolution::H1;
+    }
+    res
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -86,7 +102,17 @@ impl MetricsStore {
         from: i64,
         to: i64,
     ) -> Result<Vec<(SeriesRow, Resolution, Vec<Point>)>, StoreError> {
-        let res = pick(to - from);
+        self.series_at(keys, pick(to - from), from, to).await
+    }
+
+    /// Like [`series`](Self::series) at a resolution chosen by the caller.
+    pub async fn series_at(
+        &self,
+        keys: &[SeriesKey],
+        res: Resolution,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<(SeriesRow, Resolution, Vec<Point>)>, StoreError> {
         let mut out = Vec::with_capacity(keys.len());
         for key in keys {
             let row: Option<SeriesRow> = sqlx::query_as(

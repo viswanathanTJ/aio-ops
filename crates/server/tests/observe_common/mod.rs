@@ -70,3 +70,29 @@ pub async fn env(dir: &Path) -> Env {
         .expect("startup");
     e
 }
+
+/// An `acct::Env` (router, accounts, sessions) whose state has the fake
+/// agent running and every lane's startup done, so `metrics.db` is open.
+pub struct ApiEnv {
+    pub e: common::acct::Env,
+    pub agent: FakeAgentHandle,
+}
+
+pub async fn api_env() -> ApiEnv {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = FakeClock::new();
+    let cfg = common::config(dir.path(), URL);
+    let agent = FakeAgent::start(&cfg.agent_socket);
+    let st = common::state_with_config(cfg, clock.clone()).await;
+    aio_ops_server::tasks::startup(&st).await.expect("startup");
+    let app = common::app(st.clone(), common::peer(common::acct::CLIENT));
+    ApiEnv {
+        e: common::acct::Env {
+            _dir: dir,
+            st,
+            app,
+            clock,
+        },
+        agent,
+    }
+}

@@ -1,7 +1,7 @@
 use aio_ops_metrics::{
     Agg, Kind, MetricsStore, SeriesKey,
     chunk::{pack_aggs, pack_raw},
-    query::{Point, Resolution, downsample, full_in, month_bytes, pick},
+    query::{Point, Resolution, downsample, full_in, month_bytes, pick, pick_within},
     retention::Retention,
     rollup::{hour_from_minutes, minute_aggs},
 };
@@ -363,4 +363,67 @@ async fn rollup_hour_waits_for_a_concurrent_writer() {
         .await
         .unwrap();
     assert!(out[0].2.iter().any(|p| p.avg == Some(4.0)));
+}
+
+#[tokio::test]
+async fn series_at_reads_the_requested_resolution() {
+    let (_d, _p, store) = open().await;
+    let id = store
+        .ensure_series(&key("host.mem.used_pct"), Kind::Gauge, "pct", T0)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut raw = [f32::NAN; 60];
+    raw[0] = 5.0;
+    store.upsert_raw(&[(id, T0 + 600, raw)]).await.unwrap();
+    store
+        .upsert_1m(&[(id, T0 + 600 - 600, vec![agg(7.0); 60])])
+        .await
+        .unwrap();
+    // A 10 minute window would pick raw; ask for 1m explicitly.
+    let out = store
+        .series_at(
+            &[key("host.mem.used_pct")],
+            Resolution::M1,
+            T0 + 600,
+            T0 + 1200,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out[0].1, Resolution::M1);
+    assert_eq!((out[0].2[0].ts, out[0].2[0].avg), (T0 + 600, Some(7.0)));
+    assert_eq!(out[0].2.len(), 11, "60 s steps over [600, 1200]");
+}
+
+#[test]
+fn pick_within_falls_back_when_retention_is_shorter() {
+    let d = Retention::default();
+    assert_eq!(pick_within(3600, d), Resolution::Raw);
+    assert_eq!(
+        pick_within(6 * 3600, Retention { raw_h: 6, ..d }),
+        Resolution::Raw
+    );
+    assert_eq!(
+        pick_within(6 * 3600, Retention { raw_h: 5, ..d }),
+        Resolution::M1
+    );
+    assert_eq!(pick_within(7 * DAY, d), Resolution::M1);
+    assert_eq!(
+        pick_within(7 * DAY, Retention { m1_d: 6, ..d }),
+        Resolution::H1
+    );
+    // Raw too short and 1m too short: falls through both.
+    assert_eq!(
+        pick_within(
+            6 * 3600,
+            Retention {
+                raw_h: 1,
+                m1_d: 1,
+                ..d
+            }
+        ),
+        Resolution::M1,
+        "6 h fits in 1 day of 1m"
+    );
+    assert_eq!(pick_within(30 * DAY, d), Resolution::H1);
 }

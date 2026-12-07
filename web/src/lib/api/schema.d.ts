@@ -756,6 +756,77 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/metrics/disks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The mounts of the last `DiskUsage` answer with their forecast. */
+        get: operations["disks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/metrics/series": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Chart series over a fixed range, at most 720 points each. */
+        get: operations["series"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/metrics/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The dashboard tiles. Values older than 3 sample intervals are null. */
+        get: operations["summary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/metrics/top": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Container and unit series (spec §8.2) ranked by `by`: `cpu_pct`, `mem`,
+         *     or `rx_bps + tx_bps`.
+         */
+        get: operations["top"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/session": {
         parameters: {
             query?: never;
@@ -794,6 +865,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The metrics retention windows. Any signed-in role. */
+        get: operations["get_metrics"];
+        /**
+         * Replaces the retention windows. Owner with sudo. An unchanged body
+         *     writes nothing and is not audited.
+         */
+        put: operations["put_metrics"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/setup/allowlist": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Records the allowlist decision. Posting again replaces the earlier setup entries. */
+        post: operations["set_allowlist"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/setup/finish": {
         parameters: {
             query?: never;
@@ -803,12 +912,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Ends setup and signs the owner in. Exactly one concurrent caller succeeds.
-         *     Unless the request came through a proxy that hid the visitor's address, the
-         *     address is saved in `settings['access.setup_ip']` for when the IP layer is
-         *     turned on; no allowlist row is written and the layer stays off (spec §6).
-         */
+        /** Ends setup and signs the owner in. Exactly one concurrent caller succeeds. */
         post: operations["finish"];
         delete?: never;
         options?: never;
@@ -861,6 +965,23 @@ export interface paths {
         put?: never;
         /** Starts registering a passkey for the owner. */
         post: operations["passkey_start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/setup/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sets the owner's password (the optional second sign-in method). */
+        post: operations["set_password"];
         delete?: never;
         options?: never;
         head?: never;
@@ -932,6 +1053,40 @@ export interface paths {
         get: operations["get_state"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/setup/totp/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirms the authenticator app with a code. */
+        post: operations["totp_confirm"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/setup/totp/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Starts an authenticator-app enrolment for the owner. */
+        post: operations["totp_start"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1017,6 +1172,20 @@ export interface components {
          * @enum {string}
          */
         AgentStatus: "up" | "down" | "mismatch";
+        AllowlistBody: {
+            /** @description Set after the person has confirmed ranges that exclude their own address. */
+            confirm_self_block?: boolean | null;
+            /**
+             * @description `allow_current`, `ranges` or `skipped`.
+             * @example allow_current
+             */
+            decision: string;
+            /** @description For `ranges`: addresses or CIDR ranges. */
+            ranges?: string[] | null;
+        };
+        AllowlistEntries: {
+            entries: components["schemas"]["EntryView"][];
+        };
         /**
          * @description What the IP allowlist guards.
          * @enum {string}
@@ -1087,6 +1256,67 @@ export interface components {
             totp_enabled: boolean;
             username: string;
         };
+        CpuTile: {
+            /** @description Load averages over 1, 5 and 15 minutes. */
+            load: (number | null)[];
+            /**
+             * Format: float
+             * @description Busy percent of all cores; null when no fresh sample.
+             */
+            total_pct?: number | null;
+        };
+        DiskTile: {
+            /**
+             * Format: int64
+             * @description Seconds until full; null when flat, shrinking or 2 years or more away.
+             */
+            full_in_s?: number | null;
+            /**
+             * Format: double
+             * @description From a fit over 7 days of hourly usage; null with under 12 hours.
+             */
+            growth_bytes_per_week?: number | null;
+            mount: string;
+            /**
+             * Format: int64
+             * @description Bytes.
+             */
+            total: number;
+            /**
+             * Format: int64
+             * @description Bytes.
+             */
+            used: number;
+            /** Format: float */
+            used_pct: number;
+        };
+        DiskView: {
+            fs_type: string;
+            /**
+             * Format: int64
+             * @description Seconds until full; null when unknown, flat, shrinking or 2 years or
+             *     more away.
+             */
+            full_in_s?: number | null;
+            /**
+             * Format: float
+             * @description Null when the filesystem reports no inodes.
+             */
+            inodes_pct?: number | null;
+            mount: string;
+            /**
+             * Format: int64
+             * @description Bytes.
+             */
+            total: number;
+            /**
+             * Format: int64
+             * @description Bytes.
+             */
+            used: number;
+            /** Format: float */
+            used_pct: number;
+        };
         EnrolInfo: {
             /** @description The passkeys registered through this link so far. */
             passkeys: components["schemas"]["PasskeyView"][];
@@ -1111,7 +1341,10 @@ export interface components {
             message: string;
         };
         EventItem: {
-            data: Record<string, never>;
+            /** @description Always a JSON object (`{}` when the stored data is not one). */
+            data: {
+                [key: string]: unknown;
+            };
             /** Format: int64 */
             id: number;
             kind: string;
@@ -1141,6 +1374,28 @@ export interface components {
             status: string;
             /** @description Server version. */
             version: string;
+        };
+        HostFactsView: {
+            /** Format: int32 */
+            cpus: number;
+            /**
+             * Format: int64
+             * @description Bytes.
+             */
+            mem_total: number;
+            reboot_required: boolean;
+            /**
+             * Format: int32
+             * @description Pending package updates; null when unknown.
+             */
+            updates_pending?: number | null;
+            /** Format: int64 */
+            uptime_s: number;
+            /**
+             * Format: int32
+             * @description Logged-in sessions.
+             */
+            users: number;
         };
         /** @description Facts about the host, reported by the agent. */
         HostInfoResponse: {
@@ -1226,6 +1481,58 @@ export interface components {
             totp_enabled: boolean;
             username: string;
         };
+        MemTile: {
+            /**
+             * Format: int64
+             * @description Bytes.
+             */
+            cache?: number | null;
+            /**
+             * Format: int64
+             * @description Bytes.
+             */
+            swap_used?: number | null;
+            /**
+             * Format: int64
+             * @description Bytes; 0 before the first host facts.
+             */
+            total: number;
+            /**
+             * Format: int64
+             * @description Bytes.
+             */
+            used?: number | null;
+        };
+        MetricsSummary: {
+            cpu: components["schemas"]["CpuTile"];
+            disk?: components["schemas"]["DiskTile"] | null;
+            facts: components["schemas"]["HostFactsView"];
+            /** @description The resource guard has slowed sampling to 30 s. */
+            guard_active: boolean;
+            mem: components["schemas"]["MemTile"];
+            net: components["schemas"]["NetTile"];
+            /**
+             * Format: int64
+             * @description Unix seconds of the newest fresh sample shown; the request time when
+             *     none is fresh.
+             */
+            sampled_at: number;
+        };
+        NetTile: {
+            /**
+             * Format: double
+             * @description Bytes in and out since the first of the month (UTC), from finished
+             *     hours only: the current hour is not counted until it is rolled up.
+             */
+            month_bytes: number;
+            /**
+             * Format: float
+             * @description Bytes per second over every interface.
+             */
+            rx_bps?: number | null;
+            /** Format: float */
+            tx_bps?: number | null;
+        };
         OwnerBody: {
             display_name: string;
             email?: string | null;
@@ -1282,6 +1589,9 @@ export interface components {
             last_used_at?: string | null;
             name: string;
         };
+        PasswordBody: {
+            password: string;
+        };
         PasswordChange: {
             /** @description Required when the account already has a password. */
             current_password?: string | null;
@@ -1310,11 +1620,51 @@ export interface components {
             ticket?: string | null;
             username?: string | null;
         };
+        /** @enum {string} */
+        ResolutionName: "raw" | "1m" | "1h";
+        /** @description How long each resolution is kept. */
+        RetentionBody: {
+            /**
+             * Format: int32
+             * @description Days of 1 hour aggregates, 7 to 730.
+             */
+            h1_d: number;
+            /**
+             * Format: int32
+             * @description Days of 1 minute aggregates, 1 to 30.
+             */
+            m1_d: number;
+            /**
+             * Format: int32
+             * @description Hours of 10 s samples, 1 to 72.
+             */
+            raw_h: number;
+        };
         /**
          * @description A role an owner can give.
          * @enum {string}
          */
         RoleName: "owner" | "operator" | "viewer";
+        SeriesOut: {
+            key: string;
+            /**
+             * @description `[ts, avg, max]`, oldest first, on a fixed `step_s` grid; avg and
+             *     max are null where there is no data.
+             */
+            points: (number | null)[][];
+            /** @description `pct`, `load`, `bytes`, `bps` or `celsius`. */
+            unit: string;
+        };
+        SeriesResponse: {
+            resolution: components["schemas"]["ResolutionName"];
+            /** @description Request order; unknown exact keys are left out. */
+            series: components["schemas"]["SeriesOut"][];
+            /**
+             * Format: int64
+             * @description Seconds between points.
+             */
+            step_s: number;
+        };
         SessionInfo: {
             csrf_token: string;
             has_password: boolean;
@@ -1338,27 +1688,24 @@ export interface components {
             last_seen_at: string;
             user_agent?: string | null;
         };
-        /**
-         * @description The owner is signed in; `setup_ip` is the address saved for the IP layer
-         *     (`null` when the request came through a proxy that hid it).
-         */
-        SetupFinished: components["schemas"]["SignedIn"] & {
-            setup_ip: string | null;
-        };
         SetupStateResponse: {
+            /** @description `allow_current`, `ranges` or `skipped`. */
+            allowlist_decision?: string | null;
             can_finish: boolean;
             /** @description The address this request came from, as the server sees it. */
             client_ip: string;
             /**
              * @description True when `client_ip` is loopback or a trusted proxy: the proxy is not
-             *     passing the visitor's address on, so finishing saves no setup IP.
+             *     passing the visitor's address on, so "allow my address" would allow everyone.
              */
             client_ip_is_proxy: boolean;
             kit_downloaded: boolean;
             owner?: components["schemas"]["OwnerInfo"] | null;
             passkeys: components["schemas"]["PasskeyView"][];
+            password_set: boolean;
             recovery_acknowledged: boolean;
             recovery_generated: boolean;
+            totp_enabled: boolean;
         };
         /** @description What a sign-in answers with. */
         SignedIn: {
@@ -1390,6 +1737,21 @@ export interface components {
             method: string;
             /** @description WebAuthn `PublicKeyCredentialRequestOptions`, present for `passkey`. */
             options?: Record<string, never> | null;
+        };
+        TopItem: {
+            /** @description The entity, e.g. `ctr.api` or `unit.nginx`. */
+            key: string;
+            /** @description The name without its prefix. */
+            label: string;
+            /** @description The last 24 h, oldest first, at most 48 points. */
+            trend: (number | null)[];
+            unit: string;
+            /** Format: float */
+            value: number;
+        };
+        TopResponse: {
+            /** @description Highest first, at most 10. */
+            items: components["schemas"]["TopItem"][];
         };
         TotpConfirmBody: {
             code: string;
@@ -1942,7 +2304,7 @@ export interface operations {
                     "application/json": components["schemas"]["SignedIn"];
                 };
             };
-            /** @description `ticket_expired`: a ticket was sent and is unknown, used or past its five minutes. `unauthorized`: unknown account or wrong code (indistinguishable) */
+            /** @description Unknown account, ticket or code (indistinguishable) */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -2091,7 +2453,7 @@ export interface operations {
                     "application/json": components["schemas"]["SignedIn"];
                 };
             };
-            /** @description `ticket_expired`: the ticket is unknown, used or past its five minutes. `unauthorized`: a wrong or used code; the message says how many tries are left */
+            /** @description Unknown or expired ticket, or a wrong or used code */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -3431,6 +3793,153 @@ export interface operations {
             };
         };
     };
+    disks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The mounts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiskView"][];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    series: {
+        parameters: {
+            query: {
+                /**
+                 * @description Comma-separated series keys; a key ending in `.` is a prefix. Must
+                 *     resolve to 1 to 16 series.
+                 */
+                keys: string;
+                /** @description `1h`, `24h`, `7d` or `30d`. */
+                range: string;
+                /** @description Seconds between points; ignored when finer than the stored resolution. */
+                step?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The series */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesResponse"];
+                };
+            };
+            /** @description Bad keys, range or step */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    summary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tiles */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetricsSummary"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    top: {
+        parameters: {
+            query: {
+                /** @description `cpu`, `mem` or `net`. */
+                by: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Top containers and units */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TopResponse"];
+                };
+            };
+            /** @description A bad `by` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     session: {
         parameters: {
             query?: never;
@@ -3549,6 +4058,137 @@ export interface operations {
             };
         };
     };
+    get_metrics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The retention windows */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetentionBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    put_metrics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RetentionBody"];
+            };
+        };
+        responses: {
+            /** @description The stored retention windows */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetentionBody"];
+                };
+            };
+            /** @description A window out of range (the message names it), or a bad body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not an owner (`forbidden`), or sudo needed (`sudo_required`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    set_allowlist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AllowlistBody"];
+            };
+        };
+        responses: {
+            /** @description The allowlist after the change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AllowlistEntries"];
+                };
+            };
+            /** @description Invalid range */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Setup is closed or the token is wrong */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The ranges exclude the caller and were not confirmed (code `self_block`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     finish: {
         parameters: {
             query?: never;
@@ -3564,7 +4204,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SetupFinished"];
+                    "application/json": components["schemas"]["SignedIn"];
                 };
             };
             /** @description Setup is closed or the token is wrong */
@@ -3718,6 +4358,55 @@ export interface operations {
             };
         };
     };
+    set_password: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordBody"];
+            };
+        };
+        responses: {
+            /** @description Password set */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Too short or too long */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Setup is closed or the token is wrong */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No owner yet */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     recovery_ack: {
         parameters: {
             query?: never;
@@ -3848,6 +4537,84 @@ export interface operations {
             };
             /** @description Setup is closed or the token is wrong */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    totp_confirm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TotpConfirmBody"];
+            };
+        };
+        responses: {
+            /** @description Authenticator app enabled */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description That didn't match */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Setup is closed, the token is wrong or the enrolment expired */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    totp_start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The seed, shown once */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotpEnrolment"];
+                };
+            };
+            /** @description Setup is closed or the token is wrong */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No owner yet */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
