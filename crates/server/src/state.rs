@@ -12,11 +12,12 @@ use anyhow::Context;
 
 use crate::AgentClient;
 use crate::middleware::{AuditThrottle, RateLimiter};
+use crate::state_ext::access::AccessExt;
 use crate::state_ext::backup::BackupExt;
 use crate::state_ext::deploy::DeployExt;
 use crate::state_ext::observe::ObserveExt;
 use crate::state_ext::vault::VaultExt;
-use crate::state_ext::{backup, deploy, observe, vault};
+use crate::state_ext::{access, backup, deploy, observe, vault};
 
 /// The M0 services every lane's `install` and `Ext::new` may use (contracts §d.3).
 #[derive(Clone)]
@@ -50,6 +51,7 @@ pub struct AppState {
     pub test_clock: Option<Arc<crate::test_hooks::OffsetClock>>,
     /// The cross-lane service registry, sealed before any lane extension is built.
     pub hub: Arc<Hub>,
+    pub access: Arc<AccessExt>,
     pub observe: Arc<ObserveExt>,
     pub deploy: Arc<DeployExt>,
     pub vault: Arc<VaultExt>,
@@ -84,7 +86,9 @@ impl AppState {
         };
         // 2. The registry.
         let hub = Hub::new();
-        // 3. Each lane sets only its own slots.
+        // 3. Each lane sets only its own slots. Access goes first, so its
+        //    `ip_approvals` slot is set before seal() (contracts §l A1).
+        let a = access::install(&hub, &core).context("cannot install the access module")?;
         let o = observe::install(&hub, &core).context("cannot install the observe module")?;
         let d = deploy::install(&hub, &core).context("cannot install the deploy module")?;
         let v = vault::install(&hub, &core).context("cannot install the vault module")?;
@@ -92,6 +96,7 @@ impl AppState {
         // 4. Stubs fill every slot no lane set.
         hub.seal(Arc::new(LocalSealedStore::new(key.clone(), db.clone())));
         // 5. The lane extensions, on a sealed hub.
+        let access = AccessExt::new(&core, &hub, a).context("cannot start the access module")?;
         let observe = ObserveExt::new(&core, &hub, o).context("cannot start the observe module")?;
         let deploy = DeployExt::new(&core, &hub, d).context("cannot start the deploy module")?;
         let vault = VaultExt::new(&core, &hub, v).context("cannot start the vault module")?;
@@ -112,6 +117,7 @@ impl AppState {
             #[cfg(feature = "e2e-test-hooks")]
             test_clock: None,
             hub,
+            access: Arc::new(access),
             observe: Arc::new(observe),
             deploy: Arc::new(deploy),
             vault: Arc::new(vault),

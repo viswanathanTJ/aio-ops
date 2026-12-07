@@ -2,6 +2,7 @@
 //! Middleware exemptions as predicates (contracts §d.5). Each lane widens an
 //! exemption only in its own file; this module fans the question out.
 
+pub(crate) mod access;
 pub(crate) mod backup;
 pub(crate) mod core;
 pub(crate) mod deploy;
@@ -16,6 +17,7 @@ pub(crate) type RateClass = super::LimitClass;
 /// True when the IP allowlist must not apply to `req`.
 pub(crate) fn allowlist_exempt(req: &Request) -> bool {
     core::allowlist_exempt(req)
+        || access::allowlist_exempt(req)
         || observe::allowlist_exempt(req)
         || deploy::allowlist_exempt(req)
         || vault::allowlist_exempt(req)
@@ -26,6 +28,7 @@ pub(crate) fn allowlist_exempt(req: &Request) -> bool {
 /// non-`/api/` paths are already skipped by the CSRF layer itself.
 pub(crate) fn csrf_exempt(req: &Request) -> bool {
     core::csrf_exempt(req)
+        || access::csrf_exempt(req)
         || observe::csrf_exempt(req)
         || deploy::csrf_exempt(req)
         || vault::csrf_exempt(req)
@@ -36,6 +39,7 @@ pub(crate) fn csrf_exempt(req: &Request) -> bool {
 /// the existing classification.
 pub(crate) fn rate_class(req: &Request) -> Option<RateClass> {
     core::rate_class(req)
+        .or_else(|| access::rate_class(req))
         .or_else(|| observe::rate_class(req))
         .or_else(|| deploy::rate_class(req))
         .or_else(|| vault::rate_class(req))

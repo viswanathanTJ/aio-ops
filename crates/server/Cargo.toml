@@ -46,6 +46,7 @@ tower = "0.5.3"
 tracing = "0.1.44"
 utoipa = "6.0.0"
 # >>> M0d deps (lane-owned block; single-lane deps only)
+aio-ops-access-api = { path = "../access-api" }
 # <<< M0d deps
 # >>> M1 deps (lane-owned block; single-lane deps only)
 # <<< M1 deps
@@ -62,6 +63,7 @@ aio-ops-proto = { path = "../proto" }
 aio-ops-test-support = { path = "../test-support" }
 async-trait.workspace = true
 http-body-util = "0.1.5"
+secrecy.workspace = true
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }
 tower = { version = "0.5.3", features = ["util"] }

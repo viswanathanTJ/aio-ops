@@ -4,6 +4,7 @@ import Slot from '../components/Slot.svelte';
 import Probe from './Probe.test.svelte';
 import type { SlotEntry } from './types';
 import { collect } from './types';
+import { entries as dashboardTop } from './dashboard-top/index.ts';
 
 const mk = (id: string, order: number, visible?: SlotEntry['visible']): SlotEntry => ({
   id,
@@ -51,6 +52,13 @@ vi.mock('./app/index.ts', async () => {
 describe('slot registries', () => {
   it('an empty registry renders nothing', () => {
     const { container } = render(Slot, { surface: 'security', ctx: {} });
+    expect(container.textContent?.trim()).toBe('');
+    expect(container.querySelector('[data-slot]')).toBeNull();
+  });
+
+  it('the dashboard-top surface exists and is empty', () => {
+    expect(dashboardTop).toEqual([]);
+    const { container } = render(Slot, { surface: 'dashboard-top', ctx: { role: 'owner' } });
     expect(container.textContent?.trim()).toBe('');
     expect(container.querySelector('[data-slot]')).toBeNull();
   });

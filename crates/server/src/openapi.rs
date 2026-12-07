@@ -4,7 +4,7 @@
 use utoipa::OpenApi;
 
 use crate::error::ErrorBody;
-use crate::routes::{HealthResponse, HostInfoResponse, backup, deploy, observe, vault};
+use crate::routes::{HealthResponse, HostInfoResponse, access, backup, deploy, observe, vault};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -13,13 +13,6 @@ use crate::routes::{HealthResponse, HostInfoResponse, backup, deploy, observe, v
         crate::routes::host::host,
         crate::routes::session::session,
         crate::routes::session::logout,
-        crate::routes::auth::signin_passkey_start,
-        crate::routes::auth::signin_passkey_finish,
-        crate::routes::auth::signin_password,
-        crate::routes::auth::signin_totp,
-        crate::routes::auth::signin_recovery,
-        crate::routes::sudo::sudo_start,
-        crate::routes::sudo::sudo_finish,
         crate::routes::me::get_me,
         crate::routes::me::list_sessions,
         crate::routes::me::revoke_session,
@@ -33,9 +26,6 @@ use crate::routes::{HealthResponse, HostInfoResponse, backup, deploy, observe, v
         crate::routes::me::me_totp_confirm,
         crate::routes::me::totp_delete,
         crate::routes::me::regenerate_recovery,
-        crate::routes::allowlist::list,
-        crate::routes::allowlist::add,
-        crate::routes::allowlist::remove,
         crate::routes::settings::get_auth,
         crate::routes::settings::put_auth,
         crate::routes::users::list_users,
@@ -60,19 +50,7 @@ use crate::routes::{HealthResponse, HostInfoResponse, backup, deploy, observe, v
         crate::routes::invite::invite_set_password,
         crate::routes::invite::invite_totp_start,
         crate::routes::invite::invite_totp_confirm,
-        crate::routes::invite::invite_finish,
-        crate::routes::setup::get_state,
-        crate::routes::setup::owner,
-        crate::routes::setup::passkey_start,
-        crate::routes::setup::passkey_finish,
-        crate::routes::setup::recovery_generate,
-        crate::routes::setup::recovery_ack,
-        crate::routes::setup::kit_downloaded,
-        crate::routes::setup::set_allowlist,
-        crate::routes::setup::set_password,
-        crate::routes::setup::totp_start,
-        crate::routes::setup::totp_confirm,
-        crate::routes::setup::finish
+        crate::routes::invite::invite_finish
     ),
     components(schemas(
         HealthResponse,
@@ -140,6 +118,7 @@ struct ApiDoc;
 /// The M0 document with every lane's document merged in.
 fn merged() -> utoipa::openapi::OpenApi {
     let mut doc = ApiDoc::openapi();
+    doc.merge(access::AccessApi::openapi());
     doc.merge(observe::ObserveApi::openapi());
     doc.merge(deploy::DeployApi::openapi());
     doc.merge(vault::VaultApi::openapi());
@@ -161,7 +140,8 @@ mod tests {
     use utoipa::OpenApi;
 
     use crate::routes::{
-        backup::BackupApi, deploy::DeployApi, observe::ObserveApi, vault::VaultApi,
+        access::AccessApi, backup::BackupApi, deploy::DeployApi, observe::ObserveApi,
+        vault::VaultApi,
     };
 
     use super::ApiDoc;
@@ -176,6 +156,7 @@ mod tests {
             ("deploy", DeployApi::openapi()),
             ("vault", VaultApi::openapi()),
             ("backup", BackupApi::openapi()),
+            ("access", AccessApi::openapi()),
         ];
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let mut total = 0;

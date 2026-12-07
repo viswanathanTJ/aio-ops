@@ -1,0 +1,19 @@
+[package]
+name = "aio-ops-access"
+description = "Access for AIO Ops: IP policy, approval requests, trusted devices and the setup checklist"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[package.metadata.aio-ops]
+lane = "access"
+
+[lib]
+name = "aio_ops_access"
+
+[lints]
+workspace = true
+
+[dependencies]

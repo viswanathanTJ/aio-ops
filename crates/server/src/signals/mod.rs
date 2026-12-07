@@ -2,6 +2,7 @@
 //! Hook points in M0 code (contracts §d.6). M0 handlers call these, and these
 //! call the lane-owned callbacks, so a lane never edits an M0 handler.
 
+pub(crate) mod access;
 pub(crate) mod observe;
 
 use std::net::IpAddr;

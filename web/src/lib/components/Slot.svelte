@@ -3,11 +3,12 @@
   import { entries as app } from '#lib/slots/app/index.ts';
   import { entries as container } from '#lib/slots/container/index.ts';
   import { entries as dashboard } from '#lib/slots/dashboard/index.ts';
+  import { entries as dashboardTop } from '#lib/slots/dashboard-top/index.ts';
   import { entries as security } from '#lib/slots/security/index.ts';
   import { entries as services } from '#lib/slots/services/index.ts';
   import { collect, type SlotCtx, type SlotEntry } from '#lib/slots/types.ts';
 
-  const registries = { dashboard, container, services, security, app };
+  const registries = { dashboard, 'dashboard-top': dashboardTop, container, services, security, app };
   type Surface = keyof typeof registries;
 
   let { surface, ctx = {} }: { surface: Surface; ctx?: SlotCtx } = $props();

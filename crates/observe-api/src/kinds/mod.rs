@@ -3,6 +3,7 @@
 
 use crate::Severity;
 
+pub mod access;
 pub mod backup;
 pub mod deploy;
 pub mod observe;
@@ -15,7 +16,13 @@ pub struct EventKindDef {
     pub summary: &'static str,
 }
 
-const LANES: [&[EventKindDef]; 4] = [observe::KINDS, deploy::KINDS, vault::KINDS, backup::KINDS];
+const LANES: [&[EventKindDef]; 5] = [
+    observe::KINDS,
+    deploy::KINDS,
+    vault::KINDS,
+    backup::KINDS,
+    access::KINDS,
+];
 
 /// All registered kinds.
 pub fn all() -> impl Iterator<Item = &'static EventKindDef> {

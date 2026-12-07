@@ -28,6 +28,9 @@ expect_bad bad-interface-to-impl.json "aio-ops-secrets -> aio-ops-metrics"
 expect_bad bad-interface-to-server.json "aio-ops-hub -> aio-ops-server"
 expect_bad bad-cross-lane.json "aio-ops-deploy -> aio-ops-metrics"
 expect_bad bad-access-to-lane.json "aio-ops-access -> aio-ops-metrics"
+# The interface crate of a lane is still an interface crate: lane metadata on
+# an `-api` crate does not let it depend on its own implementation crate.
+expect_bad bad-access-api-to-access.json "aio-ops-access-api -> aio-ops-access"
 expect_bad bad-agent-direct.json "aio-ops-agent -> aio-ops-db"
 expect_bad bad-agent-transitive.json "aio-ops-agent -> aio-ops-auth"
 

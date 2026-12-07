@@ -1,6 +1,8 @@
 <script lang="ts">
   import { getHost, type HostInfo } from '#lib/api/client.ts';
+  import { session } from '#lib/auth/session.svelte.ts';
   import Banner from '#lib/components/Banner.svelte';
+  import Slot from '#lib/components/Slot.svelte';
   import { formatUptime } from '#lib/format.ts';
   import { health, loadHealth } from '#lib/health.svelte.ts';
   import { t } from '#lib/i18n/en.ts';
@@ -34,6 +36,8 @@
     };
   });
 </script>
+
+<Slot surface="dashboard-top" ctx={{ role: session.value?.user.role }} />
 
 <section class="card elev">
   <div class="card-head">

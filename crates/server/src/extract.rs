@@ -154,6 +154,7 @@ impl FromRequestParts<AppState> for RequireSudo {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        crate::signals::access::stepup_allowed(parts)?;
         let meta = ReqMeta::from_request_parts(parts, state).await?;
         sensitive_ip_gate(state, &meta).await?;
         let auth = AuthSession::from_request_parts(parts, state).await?;
@@ -179,6 +180,7 @@ impl FromRequestParts<AppState> for RequireSecretsIfVault {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        crate::signals::access::stepup_allowed(parts)?;
         // Sudo first, so the IP gate, session and sudo answers come in the
         // usual order and nobody without sudo learns the vault's state.
         let RequireSudo(auth) = RequireSudo::from_request_parts(parts, state).await?;
@@ -198,6 +200,7 @@ impl FromRequestParts<AppState> for RequireSecrets {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        crate::signals::access::stepup_allowed(parts)?;
         let _auth = AuthSession::from_request_parts(parts, state).await?;
         Err(not_available())
     }
@@ -472,5 +475,56 @@ mod tests {
         assert_eq!(send(listed).await, StatusCode::UNAUTHORIZED);
         assert_eq!(test_hook::blocked_count(blocked), 2, "one call per refusal");
         assert_eq!(test_hook::blocked_count(listed), 0);
+    }
+
+    /// The step-up extractors ask the access lane's network hook before
+    /// anything else (contracts §l A6): a request rejected at each
+    /// extractor's earliest existing step (no client address, no session)
+    /// has still reached `stepup_allowed`.
+    #[tokio::test]
+    async fn stepup_extractors_call_the_access_hook_first() {
+        use axum::extract::FromRequestParts;
+
+        use super::{RequireSecrets, RequireSecretsIfVault, RequireSudo};
+        use crate::signals::access::test_hook as stepup;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            public_url: "https://ops.example.com".parse().unwrap(),
+            data_dir: dir.path().to_owned(),
+            agent_socket: dir.path().join("agent.sock"),
+            ..Config::default()
+        };
+        let db = aio_ops_db::open(&dir.path().join("t.db")).await.unwrap();
+        let key = Arc::new(LocalKey::load_or_create(&dir.path().join("local.key")).unwrap());
+        let state = AppState::new(config, db, key, Arc::new(SystemClock)).unwrap();
+        let parts = |path: &str| Request::get(path).body(()).unwrap().into_parts().0;
+
+        let mut p = parts("/stepup-first/sudo");
+        assert!(
+            RequireSudo::from_request_parts(&mut p, &state)
+                .await
+                .is_err()
+        );
+        let mut p = parts("/stepup-first/secrets");
+        assert!(
+            RequireSecrets::from_request_parts(&mut p, &state)
+                .await
+                .is_err()
+        );
+        let mut p = parts("/stepup-first/secrets-if-vault");
+        assert!(
+            RequireSecretsIfVault::from_request_parts(&mut p, &state)
+                .await
+                .is_err()
+        );
+        for path in [
+            "/stepup-first/sudo",
+            "/stepup-first/secrets",
+            "/stepup-first/secrets-if-vault",
+        ] {
+            assert!(stepup::calls(path) >= 1, "{path} skipped stepup_allowed");
+        }
+        assert_eq!(stepup::calls("/stepup-first/never"), 0);
     }
 }

@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { en, t } from './en';
+import { access } from './en/access';
 import { backup } from './en/backup';
 import { core } from './en/core';
 import { deploy } from './en/deploy';
@@ -48,11 +49,12 @@ describe('i18n', () => {
       observe: [observe, 'observe.'],
       deploy: [deploy, 'deploy.'],
       vault: [vault, 'vault.'],
-      backup: [backup, 'backups.']
+      backup: [backup, 'backups.'],
+      access: [access, 'access.']
     };
 
     it('no key appears in two files', () => {
-      const all = [core, observe, deploy, vault, backup] as Record<string, string>[];
+      const all = [core, observe, deploy, vault, backup, access] as Record<string, string>[];
       const keys = all.flatMap((o) => Object.keys(o));
       expect(keys.filter((k, i) => keys.indexOf(k) !== i)).toEqual([]);
       expect(Object.keys(en).length).toBe(keys.length);

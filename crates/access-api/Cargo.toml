@@ -1,0 +1,27 @@
+[package]
+name = "aio-ops-access-api"
+description = "Access interfaces for AIO Ops: user notification channels and IP approval decisions"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[package.metadata.aio-ops]
+lane = "access"
+
+[lib]
+name = "aio_ops_access_api"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+secrecy.workspace = true
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.21"
+
+[dev-dependencies]
+serde_json = "1.0.154"
+tokio = { version = "1", features = ["rt", "macros"] }

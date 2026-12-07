@@ -75,6 +75,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "aio-ops-access"
+version = "0.0.2"
+
+[[package]]
+name = "aio-ops-access-api"
+version = "0.0.2"
+dependencies = [
+ "async-trait",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "aio-ops-agent"
 version = "0.0.2"
 dependencies = [
@@ -241,6 +257,7 @@ dependencies = [
 name = "aio-ops-hub"
 version = "0.0.2"
 dependencies = [
+ "aio-ops-access-api",
  "aio-ops-apps-api",
  "aio-ops-audit",
  "aio-ops-backup-api",
@@ -249,6 +266,7 @@ dependencies = [
  "aio-ops-observe-api",
  "aio-ops-secrets",
  "async-trait",
+ "secrecy",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
@@ -316,6 +334,7 @@ dependencies = [
 name = "aio-ops-server"
 version = "0.0.2"
 dependencies = [
+ "aio-ops-access-api",
  "aio-ops-agent",
  "aio-ops-apps-api",
  "aio-ops-audit",
@@ -338,6 +357,7 @@ dependencies = [
  "hex",
  "http-body-util",
  "ipnet",
+ "secrecy",
  "serde",
  "serde_json",
  "tempfile",

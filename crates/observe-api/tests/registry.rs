@@ -148,3 +148,34 @@ fn tracing_sink_logs_once() {
     });
     assert_eq!(count.load(Ordering::SeqCst), 1);
 }
+
+/// The access lane's kinds and rule (contracts §l A8) are in the registries,
+/// carry the `access.` prefix and pass the registry checks.
+#[test]
+fn access_kinds_and_rule_are_registered() {
+    let access: Vec<&EventKindDef> = kinds::access::KINDS.iter().collect();
+    assert_eq!(
+        access
+            .iter()
+            .map(|k| (k.kind, k.default_severity))
+            .collect::<Vec<_>>(),
+        [
+            ("access.request_created", Severity::Info),
+            ("access.request_denied", Severity::Warning),
+            ("access.layer_disabled", Severity::Warning),
+        ]
+    );
+    for k in &access {
+        assert!(k.kind.starts_with("access."), "{}", k.kind);
+        assert!(kinds::is_registered(k.kind), "{}", k.kind);
+        assert!(!k.summary.is_empty(), "{}", k.kind);
+    }
+    let rule = rules::all_event_rules()
+        .find(|r| r.builtin_key == "access_layer_disabled")
+        .expect("access_layer_disabled is a built-in rule");
+    assert_eq!(rule.event_kind, "access.layer_disabled");
+    assert_eq!(rule.severity, Severity::Warning);
+    assert_eq!((rule.min_count, rule.window_s), (1, 0), "instant");
+    assert!(!rule.digest_only);
+    assert_eq!(rules::access::RULES.len(), 1);
+}

@@ -32,6 +32,22 @@ async fn app_state_seals_the_hub_with_stubs() {
     let dir = tempfile::tempdir().unwrap();
     let st = common::state(dir.path(), "https://ops.example.com").await;
     assert_eq!(st.hub.secrets().state(), VaultState::NotSetUp);
+    // The access slots (contracts §l A8) hold their stubs.
+    assert!(!st.hub.user_notifier().installed());
+    assert!(!st.hub.user_notifier().any_reachable().await);
+    assert!(matches!(
+        st.hub
+            .ip_approvals()
+            .decide_from_channel(
+                &secrecy::SecretString::from("t"),
+                aio_ops_access_api::Decision::Deny,
+                aio_ops_access_api::ChannelKind::Telegram,
+            )
+            .await,
+        Err(aio_ops_access_api::ApprovalError::Unavailable)
+    ));
+    // The access lane's extension is built.
+    let _: &std::sync::Arc<aio_ops_server::state_ext::access::AccessExt> = &st.access;
 }
 
 /// Counts events on the stub sink's target.

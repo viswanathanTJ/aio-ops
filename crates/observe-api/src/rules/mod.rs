@@ -4,6 +4,7 @@
 use crate::Severity;
 use crate::kinds::{self, EventKindDef};
 
+pub mod access;
 pub mod backup;
 pub mod deploy;
 pub mod observe;
@@ -27,8 +28,13 @@ pub struct BuiltinEventRule {
     pub digest_only: bool,
 }
 
-const LANES: [&[BuiltinEventRule]; 4] =
-    [observe::RULES, deploy::RULES, vault::RULES, backup::RULES];
+const LANES: [&[BuiltinEventRule]; 5] = [
+    observe::RULES,
+    deploy::RULES,
+    vault::RULES,
+    backup::RULES,
+    access::RULES,
+];
 
 pub fn all_event_rules() -> impl Iterator<Item = &'static BuiltinEventRule> {
     LANES.into_iter().flatten()

@@ -8,6 +8,7 @@
 
 use std::sync::{Arc, OnceLock};
 
+use aio_ops_access_api::{IpApprovalActions, NoApprovals, NoChannel, UserNotifier};
 use aio_ops_apps_api::{
     AppInventory, AppRegistry, NullAppInventory, NullAppRegistry, NullWorkloadControl,
     WorkloadControl,
@@ -37,6 +38,8 @@ pub struct Hub {
     app_health: OnceLock<Arc<dyn AppHealth>>,
     backup_trigger: OnceLock<Arc<dyn BackupTrigger>>,
     backup_query: OnceLock<Arc<dyn BackupQuery>>,
+    user_notifier: OnceLock<Arc<dyn UserNotifier>>,
+    ip_approvals: OnceLock<Arc<dyn IpApprovalActions>>,
 }
 
 fn set<T: ?Sized>(slot: &OnceLock<Arc<T>>, v: Arc<T>) -> Result<(), AlreadySet> {
@@ -59,6 +62,8 @@ impl Hub {
             app_health: OnceLock::new(),
             backup_trigger: OnceLock::new(),
             backup_query: OnceLock::new(),
+            user_notifier: OnceLock::new(),
+            ip_approvals: OnceLock::new(),
         })
     }
 
@@ -106,6 +111,14 @@ impl Hub {
     pub fn set_backup_query(&self, v: Arc<dyn BackupQuery>) -> Result<(), AlreadySet> {
         set(&self.backup_query, v)
     }
+    /// Set by M1e (contracts §l A8).
+    pub fn set_user_notifier(&self, v: Arc<dyn UserNotifier>) -> Result<(), AlreadySet> {
+        set(&self.user_notifier, v)
+    }
+    /// Set by M0d in `state_ext::access::install` (contracts §l A8).
+    pub fn set_ip_approvals(&self, v: Arc<dyn IpApprovalActions>) -> Result<(), AlreadySet> {
+        set(&self.ip_approvals, v)
+    }
 
     /// Fills every unset slot with its stub (secrets needs the key and pool, so
     /// it is passed in). A second call changes nothing.
@@ -122,6 +135,8 @@ impl Hub {
         let _ = self.app_health.set(Arc::new(NullAppHealth));
         let _ = self.backup_trigger.set(Arc::new(NullBackupTrigger));
         let _ = self.backup_query.set(Arc::new(NullBackupQuery));
+        let _ = self.user_notifier.set(Arc::new(NoChannel));
+        let _ = self.ip_approvals.set(Arc::new(NoApprovals));
         let _ = self.sealed.set(());
     }
 
@@ -168,5 +183,13 @@ impl Hub {
     #[must_use]
     pub fn backup_query(&self) -> Arc<dyn BackupQuery> {
         self.get(&self.backup_query, "backup_query")
+    }
+    #[must_use]
+    pub fn user_notifier(&self) -> Arc<dyn UserNotifier> {
+        self.get(&self.user_notifier, "user_notifier")
+    }
+    #[must_use]
+    pub fn ip_approvals(&self) -> Arc<dyn IpApprovalActions> {
+        self.get(&self.ip_approvals, "ip_approvals")
     }
 }
