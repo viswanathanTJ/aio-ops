@@ -117,4 +117,17 @@ describe('SudoDialog', () => {
     void requestSudo().catch(() => {});
     expect(await screen.findByRole('alert')).toHaveTextContent(en['error.unauthorized']);
   });
+
+  it('names the browser reason when the passkey prompt is rejected', async () => {
+    const options = { publicKey: { challenge: 'x' } };
+    fetchMock.mockResolvedValueOnce(json(200, { method: 'passkey', challenge_id: 'c', options }));
+    vi.mocked(startAuthentication).mockRejectedValue(new DOMException('x', 'NotAllowedError'));
+    render(SudoDialog);
+    void requestSudo().catch(() => {});
+    await fireEvent.click(await screen.findByRole('button', { name: en['sudo.passkey'] }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(en['access.passkey.detail.NotAllowedError']);
+    expect(alert).toHaveTextContent('Error: NotAllowedError');
+    expect(calls()).toEqual(['POST /api/auth/sudo/start']);
+  });
 });

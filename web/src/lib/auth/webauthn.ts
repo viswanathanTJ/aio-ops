@@ -18,3 +18,52 @@ export function createPasskey(options: Challenge) {
 export function usePasskey(options: Challenge) {
   return startAuthentication({ optionsJSON: publicKey(options) as PublicKeyCredentialRequestOptionsJSON });
 }
+
+export type PasskeyErrorName =
+  | 'NotAllowedError'
+  | 'AbortError'
+  | 'SecurityError'
+  | 'InvalidStateError'
+  | 'NotSupportedError'
+  | 'ConstraintError'
+  | 'UnknownError'
+  | 'Other';
+
+const KNOWN = new Set<string>([
+  'NotAllowedError',
+  'AbortError',
+  'SecurityError',
+  'InvalidStateError',
+  'NotSupportedError',
+  'ConstraintError',
+  'UnknownError'
+]);
+
+const CODES: Record<string, PasskeyErrorName> = {
+  ERROR_CEREMONY_ABORTED: 'AbortError',
+  ERROR_INVALID_DOMAIN: 'SecurityError',
+  ERROR_INVALID_RP_ID: 'SecurityError',
+  ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED: 'InvalidStateError'
+};
+
+const nameOf = (e: unknown): string | undefined => {
+  const n = (e as { name?: unknown } | null | undefined)?.name;
+  return typeof n === 'string' ? n : undefined;
+};
+
+/** The browser's reason for a failed passkey ceremony, as one of the documented WebAuthn error names. */
+export function passkeyErrorName(e: unknown): PasskeyErrorName {
+  // Duck-typed on `cause`/`code` (what WebAuthnError carries) so a mocked module still works.
+  const cause = nameOf((e as { cause?: unknown } | null | undefined)?.cause);
+  if (cause && KNOWN.has(cause)) return cause as PasskeyErrorName;
+  const own = nameOf(e);
+  if (own && KNOWN.has(own)) return own as PasskeyErrorName;
+  const code = (e as { code?: unknown } | null | undefined)?.code;
+  if (typeof code === 'string' && code in CODES) return CODES[code];
+  return 'Other';
+}
+
+/** The name to show the person: the browser's own, even when it is not one of the documented set. */
+export function passkeyRawName(e: unknown): string {
+  return nameOf((e as { cause?: unknown } | null | undefined)?.cause) ?? nameOf(e) ?? 'Other';
+}

@@ -4,6 +4,7 @@
   import type { components } from '#lib/api/client.ts';
   import { registerSudoHandler, setCsrf } from '#lib/auth/session.svelte.ts';
   import { usePasskey } from '#lib/auth/webauthn.ts';
+  import PasskeyError from '#lib/access/PasskeyError.svelte';
   import { t } from '#lib/i18n/en.ts';
   import { onMount } from 'svelte';
   import Banner from './Banner.svelte';
@@ -16,6 +17,8 @@
   let passkeyButton = $state<HTMLButtonElement>();
   let phase = $state<'loading' | 'passkey' | 'password' | 'failed'>('loading');
   let error = $state<string | null>(null);
+  /** A browser rejection of the passkey prompt; server failures stay in `error`. */
+  let passkeyFailure = $state<{ error: unknown } | null>(null);
   let busy = $state(false);
   let password = $state('');
   let code = $state('');
@@ -41,6 +44,7 @@
       settle = { resolve, reject };
       phase = 'loading';
       error = null;
+      passkeyFailure = null;
       busy = false;
       password = '';
       code = '';
@@ -88,13 +92,14 @@
     if (!challenge?.options) return;
     busy = true;
     error = null;
+    passkeyFailure = null;
     try {
       const credential = await usePasskey(challenge.options);
       busy = false;
       await finish({ challenge_id: challenge.challenge_id, credential });
-    } catch {
+    } catch (e) {
       busy = false;
-      error = t('error.passkeyFailed');
+      passkeyFailure = { error: e };
     }
   }
 
@@ -131,6 +136,9 @@
 
   {#if error}
     <Banner kind="error" message={error} />
+  {/if}
+  {#if passkeyFailure}
+    <PasskeyError error={passkeyFailure.error} mode="signin" />
   {/if}
 
   {#if phase === 'passkey'}

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, ApiFailure, type components } from '#lib/api/client.ts';
   import { errorText } from '#lib/api/errors.ts';
+  import PasskeyError from '#lib/access/PasskeyError.svelte';
   import { createPasskey } from '#lib/auth/webauthn.ts';
   import { formatDateTime } from '#lib/format.ts';
   import { t } from '#lib/i18n/en.ts';
@@ -14,19 +15,32 @@
   let { passkeys, onchange }: { passkeys: PasskeyView[]; onchange: () => void } = $props();
 
   let error = $state<string | null>(null);
+  /** A browser rejection of the passkey prompt; server failures stay in `error`. */
+  let passkeyFailure = $state<{ error: unknown } | null>(null);
   let busy = $state(false);
   let renaming = $state<string | null>(null);
   let newName = $state('');
+
+  /** Marks a failure of the browser's passkey prompt, as opposed to a server or network failure. */
+  class BrowserRejection {
+    reason: unknown;
+    constructor(reason: unknown) {
+      this.reason = reason;
+    }
+  }
 
   /** One action: busy while it runs, any failure shown as text, the list reloaded on success. */
   async function run(action: () => Promise<void>) {
     busy = true;
     error = null;
+    passkeyFailure = null;
     try {
       await action();
       onchange();
     } catch (e) {
-      error = e instanceof ApiFailure ? errorText(e) : t('error.passkeyFailed');
+      if (e instanceof BrowserRejection) passkeyFailure = { error: e.reason };
+      else if (e instanceof ApiFailure) error = errorText(e);
+      else error = e instanceof Error && e.message === t('sudo.cancelled') ? e.message : t('error.network');
     } finally {
       busy = false;
     }
@@ -35,7 +49,9 @@
   function add() {
     void run(async () => {
       const start = await api<PasskeyChallenge>('POST', '/api/me/passkeys/start');
-      const credential = await createPasskey(start.options);
+      const credential = await createPasskey(start.options).catch((e: unknown) => {
+        throw new BrowserRejection(e);
+      });
       await api('POST', '/api/me/passkeys/finish', { challenge_id: start.challenge_id, credential });
     });
   }
@@ -66,6 +82,7 @@
   <p class="reminder" role="status">{t('passkeys.reminder')}</p>
 {/if}
 {#if error}<Banner kind="error" message={error} />{/if}
+{#if passkeyFailure}<PasskeyError error={passkeyFailure.error} mode="register" />{/if}
 <ul class="rows" aria-label={t('passkeys.list')}>
   {#each passkeys as p (p.id)}
     <li>
