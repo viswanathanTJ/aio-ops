@@ -274,6 +274,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aio-ops-metrics"
+version = "0.0.2"
+dependencies = [
+ "anyhow",
+ "serde",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "aio-ops-netguard"
 version = "0.0.2"
 dependencies = [
@@ -344,6 +356,7 @@ dependencies = [
  "aio-ops-db",
  "aio-ops-deploy-api",
  "aio-ops-hub",
+ "aio-ops-metrics",
  "aio-ops-observe-api",
  "aio-ops-proto",
  "aio-ops-secrets",
