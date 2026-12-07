@@ -33,6 +33,8 @@ pub struct DbEventSink {
     caps: Mutex<HashMap<String, (i64, u32)>>,
     /// Unregistered kinds already warned about.
     unregistered: Mutex<HashSet<String>>,
+    /// Malformed kinds already warned about (capped at [`CAPS_PRUNE_AT`]).
+    malformed: Mutex<HashSet<String>>,
 }
 
 impl DbEventSink {
@@ -42,6 +44,7 @@ impl DbEventSink {
             clock,
             caps: Mutex::new(HashMap::new()),
             unregistered: Mutex::new(HashSet::new()),
+            malformed: Mutex::new(HashSet::new()),
         }
     }
 
@@ -63,6 +66,14 @@ impl DbEventSink {
         }
     }
 
+    fn warn_malformed_once(&self, kind: &str) {
+        let mut seen = self.malformed.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.len() < CAPS_PRUNE_AT && seen.insert(kind.to_owned()) {
+            let kind = aio_ops_redact::redact_all(kind);
+            tracing::warn!(kind, "event kind is malformed; dropping its events");
+        }
+    }
+
     fn warn_unregistered_once(&self, kind: &str) {
         let first = self
             .unregistered
@@ -75,14 +86,16 @@ impl DbEventSink {
     }
 }
 
-/// Redacts every string in `v`, recursively (object keys are left alone).
+/// Redacts every string in `v` recursively, object keys included.
 fn redact_value(v: Value) -> Value {
     match v {
         Value::String(s) => Value::String(aio_ops_redact::redact_all(&s)),
         Value::Array(a) => Value::Array(a.into_iter().map(redact_value).collect()),
-        Value::Object(o) => {
-            Value::Object(o.into_iter().map(|(k, v)| (k, redact_value(v))).collect())
-        }
+        Value::Object(o) => Value::Object(
+            o.into_iter()
+                .map(|(k, v)| (aio_ops_redact::redact_all(&k), redact_value(v)))
+                .collect(),
+        ),
         other => other,
     }
 }
@@ -90,6 +103,11 @@ fn redact_value(v: Value) -> Value {
 #[aio_ops_observe_api::async_trait]
 impl EventSink for DbEventSink {
     async fn emit(&self, kind: &str, subject: &str, severity_hint: Severity, data: Value) {
+        // Before the cap, so a bad kind never takes a counter slot.
+        if !kinds::is_well_formed(kind) {
+            self.warn_malformed_once(kind);
+            return;
+        }
         if !kinds::is_registered(kind) {
             self.warn_unregistered_once(kind);
         }
@@ -135,5 +153,15 @@ mod tests {
         let out = redact_value(v).to_string();
         assert!(!out.contains("zqzqzqzqzqzq"), "{out}");
         assert!(out.contains("1.5"));
+    }
+
+    #[test]
+    fn redact_value_reaches_object_keys() {
+        let secret = format!("pass{}={}", "word", "zq".repeat(6));
+        let mut m = serde_json::Map::new();
+        m.insert(secret.clone(), serde_json::json!({ secret.clone(): true }));
+        let out = redact_value(Value::Object(m)).to_string();
+        assert!(!out.contains("zqzqzqzqzqzq"), "{out}");
+        assert!(out.contains("true"), "{out}");
     }
 }

@@ -35,7 +35,8 @@ pub struct EventItem {
     pub subject: String,
     /// `info`, `warning` or `critical`.
     pub severity: String,
-    #[schema(value_type = Object)]
+    /// Always a JSON object (`{}` when the stored data is not one).
+    #[schema(value_type = std::collections::HashMap<String, serde_json::Value>)]
     pub data: serde_json::Value,
 }
 
@@ -48,6 +49,14 @@ pub struct EventsPage {
 
 /// `id, ts, kind, subject, severity_hint, data`.
 type EventRow = (i64, i64, String, String, String, String);
+
+/// The stored `data` if it parses to a JSON object, else `{}`.
+fn as_object(data: &str) -> serde_json::Value {
+    match serde_json::from_str(data) {
+        Ok(v @ serde_json::Value::Object(_)) => v,
+        _ => serde_json::json!({}),
+    }
+}
 
 fn query_err(_: QueryRejection) -> ApiError {
     ApiError::validation("A query parameter is not valid.")
@@ -80,17 +89,24 @@ pub(crate) async fn list_events(
         return Err(ApiError::validation("kind is not a valid event kind."));
     }
     // One extra row tells whether another page follows.
-    let rows = aio_ops_db::sqlx::query_as::<_, EventRow>(
+    // Two static statements rather than `?1 IS NULL OR kind = ?1`, so the
+    // planner can use the `events_kind_id` index when a kind is given.
+    let sql = if q.kind.is_some() {
         "SELECT id, ts, kind, subject, severity_hint, data FROM events \
-         WHERE (?1 IS NULL OR kind = ?1) AND (?2 IS NULL OR id < ?2) \
-         ORDER BY id DESC LIMIT ?3",
-    )
-    .bind(q.kind.as_deref())
-    .bind(q.cursor)
-    .bind(i64::from(limit) + 1)
-    .fetch_all(&state.db)
-    .await
-    .map_err(|e| internal(e, "cannot read events"))?;
+         WHERE kind = ?1 AND (?2 IS NULL OR id < ?2) \
+         ORDER BY id DESC LIMIT ?3"
+    } else {
+        "SELECT id, ts, kind, subject, severity_hint, data FROM events \
+         WHERE (?2 IS NULL OR id < ?2) \
+         ORDER BY id DESC LIMIT ?3"
+    };
+    let rows = aio_ops_db::sqlx::query_as::<_, EventRow>(sql)
+        .bind(q.kind.as_deref())
+        .bind(q.cursor)
+        .bind(i64::from(limit) + 1)
+        .fetch_all(&state.db)
+        .await
+        .map_err(|e| internal(e, "cannot read events"))?;
     let more = rows.len() > limit as usize;
     let items: Vec<EventItem> = rows
         .into_iter()
@@ -101,7 +117,7 @@ pub(crate) async fn list_events(
             kind,
             subject,
             severity,
-            data: serde_json::from_str(&data).unwrap_or(serde_json::Value::Null),
+            data: as_object(&data),
         })
         .collect();
     let next_cursor = if more {

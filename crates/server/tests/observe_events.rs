@@ -192,3 +192,63 @@ async fn events_retention_deletes_older_than_30d() {
     assert_eq!(count(&e, "agent.down").await, 0, "31 d old goes");
     assert_eq!(count(&e, "metrics.series_limit").await, 1, "2 d old stays");
 }
+
+#[tokio::test]
+async fn sink_redacts_object_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = env(dir.path()).await;
+    let secret = format!("pass{}={}", "word", "zq".repeat(6));
+    let mut data = serde_json::Map::new();
+    data.insert(secret.clone(), json!({ secret.clone(): 1 }));
+    emit(&e, "agent.down", Value::Object(data)).await;
+    let data: String = aio_ops_db::sqlx::query_scalar("SELECT data FROM events")
+        .fetch_one(&e.state.db)
+        .await
+        .unwrap();
+    assert!(!data.contains("zqzqzqzqzqzq"), "{data}");
+}
+
+#[tokio::test]
+async fn sink_drops_malformed_kinds() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = env(dir.path()).await;
+    for kind in ["..x", "nodot", "Agent.Down"] {
+        emit(&e, kind, json!({})).await;
+        emit(&e, kind, json!({})).await;
+        assert_eq!(count(&e, kind).await, 0, "{kind}");
+    }
+    let total: i64 = aio_ops_db::sqlx::query_scalar("SELECT COUNT(*) FROM events")
+        .fetch_one(&e.state.db)
+        .await
+        .unwrap();
+    assert_eq!(total, 0);
+}
+
+#[tokio::test]
+async fn events_api_data_is_always_an_object() {
+    let e = api_env().await;
+    let o = acct::add(&e, "owner1", true, false, false, false).await;
+    let who = acct::login(&e, &o).await;
+    for data in ["not json", "null", "[1,2]", "{\"ok\":true}"] {
+        aio_ops_db::sqlx::query(
+            "INSERT INTO events (ts, kind, subject, severity_hint, data) \
+             VALUES (1, 'agent.down', 'agent', 'info', ?)",
+        )
+        .bind(data)
+        .execute(&e.st.db)
+        .await
+        .unwrap();
+    }
+    let (st, _, body) = acct::get_as(&e.app, "/api/events", &who).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let datas: Vec<Value> = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["data"].clone())
+        .collect();
+    assert_eq!(
+        datas,
+        [json!({"ok": true}), json!({}), json!({}), json!({})]
+    );
+}
