@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import { t } from "#lib/i18n/en.ts";
 
   const p: {
     id: string;
@@ -71,7 +72,7 @@
 
 <div class="b-field" bind:this={wrap}>
   <label for={p.id}>
-    {p.label}{#if p.optional}&nbsp;<em>(optional)</em>{/if}
+    {p.label}{#if p.optional}&nbsp;<em>{t("access.brand.optional")}</em>{/if}
   </label>
   {@render p.children()}
   {#if p.hint}<div class="b-hint" id="{p.id}-hint">{p.hint}</div>{/if}
@@ -94,7 +95,7 @@
     color: var(--b-ink-3);
     font-weight: 400;
   }
-  .b-field :global(input),
+  .b-field :global(input:not([type="checkbox"]):not([type="radio"])),
   .b-field :global(select),
   .b-field :global(textarea) {
     height: var(--b-h);
@@ -114,19 +115,19 @@
     min-height: var(--b-h);
     padding: var(--b-s3) var(--b-s4);
   }
-  .b-field :global(input:focus),
+  .b-field :global(input:not([type="checkbox"]):not([type="radio"]):focus),
   .b-field :global(select:focus),
   .b-field :global(textarea:focus) {
     border-color: var(--b-accent);
     box-shadow: 0 0 0 4px var(--b-accent-soft);
   }
-  .b-field :global(input:focus-visible),
+  .b-field :global(input:not([type="checkbox"]):not([type="radio"]):focus-visible),
   .b-field :global(select:focus-visible),
   .b-field :global(textarea:focus-visible) {
     outline: 2px solid var(--b-accent);
     outline-offset: 2px;
   }
-  .b-field :global(input[aria-invalid="true"]),
+  .b-field :global(input:not([type="checkbox"]):not([type="radio"])[aria-invalid="true"]),
   .b-field :global(select[aria-invalid="true"]),
   .b-field :global(textarea[aria-invalid="true"]) {
     border-color: var(--b-err);
@@ -146,7 +147,7 @@
     color: var(--b-err);
   }
   @media (max-width: 760px) {
-    .b-field :global(input),
+    .b-field :global(input:not([type="checkbox"]):not([type="radio"])),
     .b-field :global(select) {
       height: 48px;
     }

@@ -108,7 +108,9 @@ export function copyId(el: HTMLElement, value?: string): ActionReturn {
     try {
       await navigator.clipboard.writeText(value ?? text.textContent ?? '');
     } catch {
-      // Clipboard can be denied; the toast below still confirms the tap was handled.
+      // Clipboard denied or unavailable: say so, so the user knows to copy by hand.
+      toast(t('access.brand.copyFailed'));
+      return;
     }
     toast(t('access.brand.copied'));
   };

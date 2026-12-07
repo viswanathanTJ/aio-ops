@@ -3,7 +3,7 @@
 </script>
 
 <dl class="b-kv">
-  {#each p.rows as [k, v, mono] (k)}
+  {#each p.rows as [k, v, mono], i (i)}
     <dt>{k}</dt>
     <dd class:mono>{v}</dd>
   {/each}

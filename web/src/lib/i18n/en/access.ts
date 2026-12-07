@@ -3,5 +3,7 @@
 export const access = {
   'access.brand.copy': 'Copy',
   'access.brand.copied': 'Copied',
+  'access.brand.copyFailed': "Couldn't copy. Select the text and copy it manually.",
+  'access.brand.optional': '(optional)',
   'access.shell.menu': 'Menu',
 } as const;

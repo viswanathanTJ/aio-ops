@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { autoStackTables, copyId, stackTable } from './actions.ts';
 import { toasts } from './toast.svelte.ts';
+import { en } from '#lib/i18n/en.ts';
 
 function make(cls = ''): HTMLTableElement {
   document.body.innerHTML = `<table class="${cls}"><thead><tr>
@@ -92,6 +93,18 @@ describe('copyId', () => {
     await tick();
     expect(writeText).toHaveBeenCalledWith('abc-123');
     expect(toasts.current?.msg).toBe('Copied');
+  });
+
+  it('copy_id_failure_toasts_copy_failed', async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error('denied'));
+    Object.assign(navigator, { clipboard: { writeText } });
+    const el = document.createElement('code');
+    el.textContent = 'abc-123';
+    document.body.append(el);
+    copyId(el);
+    el.querySelector<HTMLButtonElement>('button.copy-id')!.click();
+    await vi.waitFor(() => expect(toasts.current?.msg).toBe(en['access.brand.copyFailed']));
+    expect(writeText).toHaveBeenCalledWith('abc-123');
   });
 
   it('copy_id_destroy_removes_button', () => {

@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CopyLine, OptionGroup, Progress, Toaster } from "./index.ts";
+import { en } from "#lib/i18n/en.ts";
+import { CopyLine, Kv, OptionGroup, Progress, Toaster } from "./index.ts";
 import StepsHarness from "./StepsHarness.test.svelte";
 import { hideToast, toast, toasts } from "./toast.svelte.ts";
 
@@ -92,6 +93,34 @@ describe("brand composites", () => {
     await waitFor(() => {
       expect(screen.getByRole("status")).toHaveTextContent("Copied!");
     });
+  });
+
+  it("copyline_clipboard_failure_toasts_copy_failed", async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error("denied"));
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    render(Toaster);
+    render(CopyLine, { label: "Token", value: "abc123", copiedMsg: "Copied!" });
+    await fireEvent.click(screen.getByRole("button", { name: "Copy Token" }));
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(en["access.brand.copyFailed"]);
+    });
+    expect(screen.getByRole("status")).not.toHaveTextContent("Copied!");
+  });
+
+  it("kv_renders_duplicate_labels", () => {
+    const { container } = render(Kv, {
+      rows: [
+        ["Host", "ops.example.com"],
+        ["Host", "203.0.113.10", true],
+      ],
+    });
+    expect(container.querySelectorAll("dt")).toHaveLength(2);
+    const dds = container.querySelectorAll("dd");
+    expect(dds[1]).toHaveTextContent("203.0.113.10");
+    expect(dds[1]).toHaveClass("mono");
   });
 
   it("toast_action_runs_callback", async () => {

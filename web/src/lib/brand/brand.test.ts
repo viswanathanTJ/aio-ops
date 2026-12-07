@@ -1,6 +1,7 @@
 import { createRawSnippet } from "svelte";
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { describe, expect, it, vi } from "vitest";
+import { en } from "#lib/i18n/en.ts";
 import { Button, Field, Mark, Note } from "./index.ts";
 
 const text = (t: string) =>
@@ -63,6 +64,21 @@ describe("brand primitives", () => {
     expect(el).toHaveAttribute("aria-invalid", "true");
     expect(document.getElementById("email-hint")).toHaveTextContent(
       "We never share it",
+    );
+  });
+
+  it("field_optional_label_uses_i18n", () => {
+    const input = createRawSnippet(() => ({
+      render: () => `<input id="nick" />`,
+    }));
+    const { container } = render(Field, {
+      id: "nick",
+      label: "Nickname",
+      optional: true,
+      children: input,
+    });
+    expect(container.querySelector("label em")).toHaveTextContent(
+      en["access.brand.optional"],
     );
   });
 

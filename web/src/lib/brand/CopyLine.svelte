@@ -14,7 +14,9 @@
     try {
       await navigator.clipboard.writeText(p.value);
     } catch {
-      // Clipboard may be blocked; the confirmation still shows.
+      // Clipboard blocked or unavailable: say so, so the user knows to copy by hand.
+      toast(t("access.brand.copyFailed"));
+      return;
     }
     toast(p.copiedMsg);
   }
