@@ -9,14 +9,16 @@ use utoipa::OpenApi;
         super::status::status,
         super::system::list,
         super::stepup::start,
-        super::stepup::finish
+        super::stepup::finish,
+        super::kit::generate
     ),
     components(schemas(
         super::dto::VaultStatus,
         super::dto::SystemCredential,
         super::dto::SecretsStart,
         super::dto::SecretsFinish,
-        super::dto::SecretsGranted
+        super::dto::SecretsGranted,
+        super::dto::RecoveryKit
     ))
 )]
 pub(crate) struct VaultApi;

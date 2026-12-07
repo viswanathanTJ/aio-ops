@@ -846,3 +846,39 @@ async fn reads_during_rewrap_never_miss() {
         assert_eq!(get(store.as_ref(), r).await, *v);
     }
 }
+
+#[tokio::test]
+async fn mark_ready_moves_only_needs_recovery_kit_to_unlocked() {
+    let env = Env::new().await;
+    // Not set up: nothing to mark.
+    let none = env.store();
+    none.start(None).await.unwrap();
+    assert!(!none.mark_ready());
+    assert_eq!(none.state(), VaultState::NotSetUp);
+
+    let uk = Key32::random();
+    let store = env.store();
+    store
+        .start(Some(Key32::from_slice(uk.expose()).unwrap()))
+        .await
+        .unwrap();
+    let mk_id = store.keys().unwrap().mk_id().to_owned();
+    let mut events = store.subscribe();
+    assert!(store.mark_ready());
+    assert_eq!(store.state(), VaultState::Unlocked);
+    assert_eq!(store.effective_state().await.unwrap(), VaultState::Unlocked);
+    assert_eq!(store.sealed_reason(), None);
+    // Same keys, no new event (start already sent `Unlocked`).
+    assert_eq!(store.keys().unwrap().mk_id(), mk_id);
+    assert!(events.try_recv().is_err());
+    // Already unlocked: a no-op.
+    assert!(!store.mark_ready());
+    assert_eq!(store.state(), VaultState::Unlocked);
+
+    // Sealed: stays sealed.
+    let sealed = env.store();
+    sealed.start(None).await.unwrap();
+    assert!(!sealed.mark_ready());
+    assert_eq!(sealed.state(), VaultState::Sealed);
+    assert!(sealed.keys().is_err());
+}

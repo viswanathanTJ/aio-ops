@@ -56,6 +56,7 @@ aio-ops-redact = { path = "../redact" }
 # <<< M2 deps
 # >>> M3 deps (lane-owned block; single-lane deps only)
 aio-ops-vault = { path = "../vault" }
+zeroize.workspace = true
 # <<< M3 deps
 # >>> M4 deps (lane-owned block; single-lane deps only)
 # <<< M4 deps

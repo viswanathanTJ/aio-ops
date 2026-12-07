@@ -1,6 +1,7 @@
 // Owned by M3 vault (contracts §h). Other lanes: do not edit.
 //! Request and response bodies of the Vault routes, and the Vault's error
-//! answers. None of the bodies can carry a secret value.
+//! answers. None of the bodies can carry a secret value, except
+//! [`RecoveryKit`], the one-time kit download.
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -69,6 +70,23 @@ pub struct SecretsGranted {
     pub csrf_token: Option<String>,
 }
 
+/// The recovery kit, shown once (`Cache-Control: no-store`). Not `Debug`; the
+/// text is wiped when the body has been serialised.
+#[derive(Serialize, ToSchema)]
+pub struct RecoveryKit {
+    /// 54 base32 characters (the key and a 2-character checksum) in
+    /// hyphenated groups of 4. Its only copy: store it in a password manager.
+    pub kit: String,
+    /// When the kit was made (RFC 3339).
+    pub created_at: String,
+}
+
+impl Drop for RecoveryKit {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.kit);
+    }
+}
+
 /// The Vault's error answers (spec §13), built with [`ApiError::new`].
 pub(crate) mod errors {
     use axum::http::StatusCode;
@@ -122,7 +140,6 @@ pub(crate) mod errors {
     }
 
     /// 409: project secrets wait until the recovery kit is downloaded.
-    #[allow(dead_code, reason = "used by the Vault write routes (Tasks 7-11)")]
     pub(crate) fn recovery_kit_required() -> ApiError {
         ApiError::new(
             StatusCode::CONFLICT,

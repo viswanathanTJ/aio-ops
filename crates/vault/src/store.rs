@@ -223,6 +223,20 @@ impl VaultStore {
         }
     }
 
+    /// After the first recovery kit is committed (`vault_meta.state = 'ready'`):
+    /// `NeedsRecoveryKit` with keys loaded becomes `Unlocked`, keeping the same
+    /// keys. Any other state is left alone. No event is sent: `start` already
+    /// sent `Unlocked` for `NeedsRecoveryKit`. Returns whether the state moved.
+    pub fn mark_ready(&self) -> bool {
+        let mut inner = self.write();
+        if inner.state != VaultState::NeedsRecoveryKit || inner.keys.is_none() {
+            return false;
+        }
+        inner.state = VaultState::Unlocked;
+        inner.reason = None;
+        true
+    }
+
     /// Why the Vault is sealed (a `REASON_*` constant), else `None`.
     #[must_use]
     pub fn sealed_reason(&self) -> Option<&'static str> {
