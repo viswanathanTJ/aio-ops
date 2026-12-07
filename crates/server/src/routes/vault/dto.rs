@@ -87,6 +87,101 @@ impl Drop for RecoveryKit {
     }
 }
 
+/// What a Vault project holds keys for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultProjectKind {
+    /// An app on this server.
+    ServerApp,
+    /// An app elsewhere: an Android app, a Vercel site, a PC backend.
+    External,
+}
+
+impl From<aio_ops_vault::model::ProjectKind> for VaultProjectKind {
+    fn from(k: aio_ops_vault::model::ProjectKind) -> Self {
+        use aio_ops_vault::model::ProjectKind;
+        match k {
+            ProjectKind::ServerApp => Self::ServerApp,
+            ProjectKind::External => Self::External,
+        }
+    }
+}
+
+impl From<VaultProjectKind> for aio_ops_vault::model::ProjectKind {
+    fn from(k: VaultProjectKind) -> Self {
+        match k {
+            VaultProjectKind::ServerApp => Self::ServerApp,
+            VaultProjectKind::External => Self::External,
+        }
+    }
+}
+
+/// Who may write where in a project. Sent whole on a change.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectPolicy {
+    /// Environments an Operator may write (with a secrets step-up). Each
+    /// must be one of the project's environments.
+    pub operator_write_envs: Vec<String>,
+    /// The remote CLI also needs sudo for `prod`.
+    pub cli_prod_requires_sudo: bool,
+}
+
+/// A project in the Vault's project list.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProjectSummary {
+    pub slug: String,
+    pub name: String,
+    pub kind: VaultProjectKind,
+    /// Environment slugs in display order; `development` is always there.
+    pub environments: Vec<String>,
+    /// Keys that are not deleted.
+    pub key_count: u32,
+}
+
+/// One project, with its policy.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProjectDetail {
+    pub slug: String,
+    pub name: String,
+    pub kind: VaultProjectKind,
+    /// Environment slugs in display order; `development` is always there.
+    pub environments: Vec<String>,
+    /// Keys that are not deleted.
+    pub key_count: u32,
+    pub policy: ProjectPolicy,
+    /// When the project was created (RFC 3339).
+    pub created_at: String,
+}
+
+/// A new project. It starts with the `development` environment.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewProject {
+    /// `^[a-z0-9][a-z0-9-]{0,62}$`; never changes, and stays taken after the
+    /// project is archived.
+    pub slug: String,
+    /// 1 to 80 characters.
+    pub name: String,
+    pub kind: VaultProjectKind,
+}
+
+/// A change to a project. A policy change also needs sudo.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectChange {
+    pub name: Option<String>,
+    pub policy: Option<ProjectPolicy>,
+}
+
+/// A new environment of a project.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewEnvironment {
+    /// `^[a-z0-9][a-z0-9-]{0,62}$`, not `shared`.
+    pub slug: String,
+}
+
 /// The Vault's error answers (spec §13), built with [`ApiError::new`].
 pub(crate) mod errors {
     use axum::http::StatusCode;

@@ -8,6 +8,7 @@ pub mod feed;
 pub mod flags;
 pub mod keyring;
 pub mod kit;
+pub mod model;
 pub mod repo;
 pub mod store;
 pub mod sys;

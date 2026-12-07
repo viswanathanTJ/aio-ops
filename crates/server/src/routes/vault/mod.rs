@@ -4,13 +4,14 @@
 pub(crate) mod dto;
 mod kit;
 mod openapi;
+mod projects;
 mod status;
 mod stepup;
 mod system;
 
 use aio_ops_secrets::VaultState;
 use axum::Router;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 
 use crate::{ApiError, AppState};
 
@@ -24,6 +25,24 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/auth/secrets/start", post(stepup::start))
         .route("/api/auth/secrets/finish", post(stepup::finish))
         .route("/api/vault/recovery-kit", post(kit::generate))
+        .route(
+            "/api/vault/projects",
+            get(projects::list).post(projects::create),
+        )
+        .route(
+            "/api/vault/projects/{p}",
+            get(projects::get)
+                .patch(projects::update)
+                .delete(projects::archive),
+        )
+        .route(
+            "/api/vault/projects/{p}/environments",
+            post(projects::add_environment),
+        )
+        .route(
+            "/api/vault/projects/{p}/environments/{e}",
+            delete(projects::remove_environment),
+        )
 }
 
 /// The gate every project value write (Tasks 8-11) passes after its
@@ -32,7 +51,6 @@ pub(crate) fn router() -> Router<AppState> {
 ///
 /// # Errors
 /// As above; 500 when the state cannot be read.
-#[allow(dead_code, reason = "used by the Vault write routes (Tasks 8-11)")]
 pub(crate) async fn require_ready(state: &AppState) -> Result<(), ApiError> {
     let s = state
         .vault

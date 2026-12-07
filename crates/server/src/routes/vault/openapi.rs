@@ -10,7 +10,14 @@ use utoipa::OpenApi;
         super::system::list,
         super::stepup::start,
         super::stepup::finish,
-        super::kit::generate
+        super::kit::generate,
+        super::projects::list,
+        super::projects::get,
+        super::projects::create,
+        super::projects::update,
+        super::projects::archive,
+        super::projects::add_environment,
+        super::projects::remove_environment
     ),
     components(schemas(
         super::dto::VaultStatus,
@@ -18,7 +25,14 @@ use utoipa::OpenApi;
         super::dto::SecretsStart,
         super::dto::SecretsFinish,
         super::dto::SecretsGranted,
-        super::dto::RecoveryKit
+        super::dto::RecoveryKit,
+        super::dto::VaultProjectKind,
+        super::dto::ProjectPolicy,
+        super::dto::ProjectSummary,
+        super::dto::ProjectDetail,
+        super::dto::NewProject,
+        super::dto::ProjectChange,
+        super::dto::NewEnvironment
     ))
 )]
 pub(crate) struct VaultApi;

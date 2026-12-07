@@ -87,6 +87,19 @@ pub async fn archive(db: &mut SqliteConnection, id: &str, now: i64) -> Result<()
     Ok(())
 }
 
+/// Live (not deleted) keys in the project.
+pub async fn live_key_count(
+    db: &mut SqliteConnection,
+    project_id: &str,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar!(
+        "SELECT COUNT(*) FROM vault_keys WHERE project_id = ? AND deleted_at IS NULL",
+        project_id
+    )
+    .fetch_one(db)
+    .await
+}
+
 pub mod environments {
     use aio_ops_db::sqlx::{self, SqliteConnection};
 
@@ -123,6 +136,69 @@ pub mod environments {
         )
         .fetch_all(db)
         .await
+    }
+
+    pub async fn by_slug(
+        db: &mut SqliteConnection,
+        project_id: &str,
+        slug: &str,
+    ) -> Result<Option<EnvRow>, sqlx::Error> {
+        sqlx::query_as!(
+            EnvRow,
+            "SELECT id AS \"id!\", project_id, slug, position FROM vault_environments \
+             WHERE project_id = ? AND slug = ?",
+            project_id,
+            slug
+        )
+        .fetch_optional(db)
+        .await
+    }
+
+    /// The position after the project's last environment (0 for the first).
+    pub async fn next_position(
+        db: &mut SqliteConnection,
+        project_id: &str,
+    ) -> Result<i64, sqlx::Error> {
+        sqlx::query_scalar!(
+            "SELECT COALESCE(MAX(position) + 1, 0) AS \"next!: i64\" \
+             FROM vault_environments WHERE project_id = ?",
+            project_id
+        )
+        .fetch_one(db)
+        .await
+    }
+
+    /// Rows that reference an environment and stop its removal.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Dependents {
+        /// `vault_values` rows of any version, tombstones included.
+        pub values: i64,
+        /// `vault_targets` rows.
+        pub targets: i64,
+    }
+
+    impl Dependents {
+        #[must_use]
+        pub fn any(self) -> bool {
+            self.values > 0 || self.targets > 0
+        }
+    }
+
+    pub async fn dependents(
+        db: &mut SqliteConnection,
+        env_id: &str,
+    ) -> Result<Dependents, sqlx::Error> {
+        let values =
+            sqlx::query_scalar!("SELECT COUNT(*) FROM vault_values WHERE env_id = ?", env_id)
+                .fetch_one(&mut *db)
+                .await?;
+        let targets = sqlx::query_scalar!(
+            "SELECT COUNT(*) FROM vault_targets WHERE env_id = ?",
+            env_id
+        )
+        .fetch_one(&mut *db)
+        .await?;
+        Ok(Dependents { values, targets })
     }
 
     pub async fn remove(db: &mut SqliteConnection, id: &str) -> Result<(), sqlx::Error> {

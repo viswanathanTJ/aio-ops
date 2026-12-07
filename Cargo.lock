@@ -421,6 +421,7 @@ dependencies = [
  "hmac",
  "nix",
  "secrecy",
+ "serde",
  "serde_json",
  "sha2",
  "sqlx",
