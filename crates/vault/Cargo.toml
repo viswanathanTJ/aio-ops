@@ -27,6 +27,7 @@ secrecy.workspace = true
 sha2 = "0.11.3"
 sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio", "macros"] }
 tokio = { version = "1", features = ["sync"] }
+thiserror = "2.0.21"
 ulid.workspace = true
 zeroize.workspace = true
 
