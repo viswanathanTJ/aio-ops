@@ -350,12 +350,13 @@ pub(crate) async fn summary(
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct SeriesQuery {
-    /// Comma-separated series keys; a key ending in `.` is a prefix. Must
-    /// resolve to 1 to 16 series.
+    /// Comma-separated series keys; a key ending in `.` is a prefix. At most
+    /// 16 entries, resolving to at most 16 series (possibly none).
     keys: String,
     /// `1h`, `24h`, `7d` or `30d`.
     range: String,
-    /// Seconds between points; ignored when finer than the stored resolution.
+    /// Seconds between points, above 0; ignored when finer than the stored
+    /// resolution.
     step: Option<i64>,
 }
 
@@ -413,18 +414,37 @@ fn range_s(range: &str) -> Option<i64> {
     }
 }
 
+/// Longest `keys` value accepted: 16 keys of up to 256 bytes plus commas.
+const MAX_KEYS_LEN: usize = MAX_SERIES_PER_REQUEST * 257;
+
 /// Expands `keys` (exact keys and `.`-terminated prefixes) in order without
-/// duplicates; 1 to 16 entries.
+/// duplicates: at most 16 series, possibly none. The size of `keys` and the
+/// number of parts are bounded before any read, and each distinct part is
+/// looked up once.
 async fn resolve_keys(store: &MetricsStore, keys: &str) -> Result<Vec<SeriesKey>, ApiError> {
-    let too_many = || ApiError::validation("keys must name 1 to 16 series.");
-    let mut out: Vec<SeriesKey> = Vec::new();
-    let mut seen = HashSet::new();
-    for part in keys.split(',') {
+    if keys.len() > MAX_KEYS_LEN {
+        return Err(ApiError::validation("keys is too long."));
+    }
+    let parts: Vec<&str> = keys.split(',').collect();
+    if parts.len() > MAX_SERIES_PER_REQUEST {
+        return Err(ApiError::validation(
+            "keys may list at most 16 keys or prefixes.",
+        ));
+    }
+    let mut unique: Vec<SeriesKey> = Vec::with_capacity(parts.len());
+    for part in parts {
         let key = SeriesKey::new(part.to_owned())
             .map_err(|_| ApiError::validation("keys holds an empty or invalid series key."))?;
-        let found: Vec<String> = if part.ends_with('.') {
+        if !unique.contains(&key) {
+            unique.push(key);
+        }
+    }
+    let mut out: Vec<SeriesKey> = Vec::new();
+    let mut seen = HashSet::new();
+    for key in unique {
+        let found: Vec<String> = if key.as_str().ends_with('.') {
             store
-                .series_by_prefix(part, MAX_SERIES_PER_REQUEST + 1)
+                .series_by_prefix(key.as_str(), MAX_SERIES_PER_REQUEST + 1)
                 .await
                 .map_err(store_err)?
                 .into_iter()
@@ -438,12 +458,11 @@ async fn resolve_keys(store: &MetricsStore, keys: &str) -> Result<Vec<SeriesKey>
                 out.push(SeriesKey::new(k).map_err(store_err)?);
             }
             if out.len() > MAX_SERIES_PER_REQUEST {
-                return Err(too_many());
+                return Err(ApiError::validation(
+                    "keys must resolve to at most 16 series.",
+                ));
             }
         }
-    }
-    if out.is_empty() {
-        return Err(too_many());
     }
     Ok(out)
 }
@@ -498,6 +517,11 @@ pub(crate) async fn series(
     query: Result<Query<SeriesQuery>, QueryRejection>,
 ) -> Result<Json<SeriesResponse>, ApiError> {
     let Query(q) = query.map_err(query_err)?;
+    if q.step.is_some_and(|s| s <= 0) {
+        return Err(ApiError::validation(
+            "step must be a positive number of seconds.",
+        ));
+    }
     let range = range_s(&q.range)
         .ok_or_else(|| ApiError::validation("range must be 1h, 24h, 7d or 30d."))?;
     let m = &state.observe.metrics;

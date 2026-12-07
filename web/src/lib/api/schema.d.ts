@@ -3826,13 +3826,16 @@ export interface operations {
         parameters: {
             query: {
                 /**
-                 * @description Comma-separated series keys; a key ending in `.` is a prefix. Must
-                 *     resolve to 1 to 16 series.
+                 * @description Comma-separated series keys; a key ending in `.` is a prefix. At most
+                 *     16 entries, resolving to at most 16 series (possibly none).
                  */
                 keys: string;
                 /** @description `1h`, `24h`, `7d` or `30d`. */
                 range: string;
-                /** @description Seconds between points; ignored when finer than the stored resolution. */
+                /**
+                 * @description Seconds between points, above 0; ignored when finer than the stored
+                 *     resolution.
+                 */
                 step?: number;
             };
             header?: never;

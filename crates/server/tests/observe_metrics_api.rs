@@ -631,3 +631,62 @@ async fn all_metrics_reads_need_session() {
         "{st}"
     );
 }
+
+#[tokio::test]
+async fn series_prefix_matching_nothing_is_empty() {
+    let env = api_env().await;
+    let (_o, who) = owner(&env).await;
+    let (st, b) = get(&env, &who, "/api/metrics/series?keys=ctr.&range=1h").await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(b["series"], json!([]));
+    assert_eq!(b["resolution"], "raw");
+}
+
+#[tokio::test]
+async fn series_bounds_keys_before_reading() {
+    let env = api_env().await;
+    let (_o, who) = owner(&env).await;
+    seed_cpu_now(&env).await;
+    let seventeen = vec!["nope."; 17].join(",");
+    // Would dedupe to one known series, but the part count is checked first.
+    let seventeen_exact = vec!["host.cpu.total"; 17].join(",");
+    let long = "a".repeat(16 * 257 + 1);
+    for keys in [seventeen, seventeen_exact, long] {
+        let (st, b) = get(
+            &env,
+            &who,
+            &format!("/api/metrics/series?keys={keys}&range=1h"),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+        assert_eq!(b["error"], "validation");
+        assert!(b["message"].as_str().unwrap().contains("keys"), "{b}");
+    }
+    // 16 identical parts are within the bound and resolve once.
+    let sixteen = vec!["host.cpu.total"; 16].join(",");
+    let (st, b) = get(
+        &env,
+        &who,
+        &format!("/api/metrics/series?keys={sixteen}&range=1h"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(b["series"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn series_rejects_non_positive_step() {
+    let env = api_env().await;
+    let (_o, who) = owner(&env).await;
+    for step in ["0", "-5"] {
+        let (st, b) = get(
+            &env,
+            &who,
+            &format!("/api/metrics/series?keys=host.cpu.total&range=1h&step={step}"),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{step}: {b}");
+        assert_eq!(b["error"], "validation");
+        assert!(b["message"].as_str().unwrap().contains("step"), "{b}");
+    }
+}
