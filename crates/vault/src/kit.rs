@@ -58,7 +58,7 @@ pub fn decode_kit(s: &str) -> Result<Key32, KitError> {
         if c == '-' || c.is_whitespace() {
             continue;
         }
-        if flat.len() == KIT_CHARS {
+        if !c.is_ascii() || flat.len() >= KIT_CHARS {
             return Err(KitError::Format);
         }
         flat.push(c.to_ascii_uppercase());

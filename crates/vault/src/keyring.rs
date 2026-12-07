@@ -141,7 +141,14 @@ async fn unwrap(
 ) -> Result<Keys, KeyringError> {
     let mut out = Vec::with_capacity(2);
     for (kind, id) in [(KeyKindTag::Mk, &row.mk_id), (KeyKindTag::Sk, &row.sk_id)] {
-        let entry = slots::get(db, slot, kind).await?.ok_or_else(missing)?;
+        let entry = slots::get(db, slot, kind).await?.ok_or_else(|| {
+            // Only a slot with neither row is "missing"; half a pair is damage.
+            if matches!(kind, KeyKindTag::Mk) {
+                missing()
+            } else {
+                KeyringError::Corrupt
+            }
+        })?;
         if entry.key_id != *id {
             return Err(KeyringError::Corrupt);
         }

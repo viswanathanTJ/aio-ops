@@ -8,7 +8,7 @@ use std::path::Path;
 use aio_ops_core::{Config, config::VaultConfig};
 use aio_ops_db::sqlx::SqlitePool;
 use aio_ops_vault::crypto::Key32;
-use aio_ops_vault::keyring::{self, KeyringError};
+use aio_ops_vault::keyring::{self, KeyringError, Slot};
 use aio_ops_vault::kit::{KitError, decode_kit, encode_kit};
 use aio_ops_vault::unlock::{UnlockKeyError, load_unlock_key};
 
@@ -97,6 +97,25 @@ async fn recover_without_recovery_slot_is_no_recovery_kit() {
     ));
 }
 
+#[tokio::test]
+async fn half_a_recovery_slot_is_corrupt() {
+    use aio_ops_vault::repo::keyring::{KeyKindTag, delete};
+    let (_d, pool) = db().await;
+    let (uk, rk) = (Key32::random(), Key32::random());
+    let mut c = pool.acquire().await.unwrap();
+    let keys = keyring::init(&mut c, &uk, 1, "x").await.unwrap();
+    keyring::add_recovery(&mut c, &keys, &rk, 2, "x")
+        .await
+        .unwrap();
+    delete(&mut c, Slot::Recovery, KeyKindTag::Sk)
+        .await
+        .unwrap();
+    assert!(matches!(
+        keyring::recover(&mut c, &rk, &Key32::random(), 3, "x").await,
+        Err(KeyringError::Corrupt)
+    ));
+}
+
 #[test]
 fn kit_roundtrip_and_formatting() {
     let rk = Key32::random();
@@ -141,6 +160,14 @@ fn kit_checksum_detects_typo() {
         decode_kit(&format!("{}!", *kit)).unwrap_err(),
         KitError::Format
     );
+    // Non-ASCII input is refused as Format, even after 53 ASCII characters.
+    let flat53: String = kit.replace('-', "").chars().take(53).collect();
+    for tail in ["é", "\u{2019}"] {
+        assert_eq!(
+            decode_kit(&format!("{flat53}{tail}")).unwrap_err(),
+            KitError::Format
+        );
+    }
     // Too long is refused as Format.
     assert_eq!(
         decode_kit(&format!("{}AAAA", *kit)).unwrap_err(),
