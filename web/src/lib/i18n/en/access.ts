@@ -68,6 +68,10 @@ export const access = {
   'access.signin.foot': 'Sign-ins are recorded with device and network.',
   'access.signin.continue': 'Continue',
   'access.signin.back': 'Back',
+  'access.signin.pageTitle': 'Sign in',
+  'access.signin.waiting': 'Waiting for your device',
+  'access.signin.totp.group': '6-digit code',
+  'access.signin.totp.digit': 'Digit {n} of 6',
   'access.passkey.detail.NotAllowedError':
     'Cancelled, or no passkey for this site on this device. Try another way, or a passkey from another device.',
   'access.passkey.detail.AbortError': 'The request was interrupted. Try again.',
