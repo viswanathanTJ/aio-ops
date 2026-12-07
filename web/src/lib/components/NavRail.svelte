@@ -26,6 +26,7 @@
 
   let hamburger = $state<HTMLButtonElement>();
   let panel = $state<HTMLElement>();
+  let navEl = $state<HTMLElement>();
 
   async function toggle() {
     drawer.toggle();
@@ -39,6 +40,15 @@
     if (!drawer.open) return;
     drawer.hide();
     if (restoreFocus) hamburger?.focus();
+  }
+
+  // Focus leaving the open drawer (Tab past the last link, Shift+Tab before the hamburger) closes it,
+  // so focus never lands behind the scrim or panel (WCAG 2.2 SC 2.4.11). A null relatedTarget
+  // (window blur, a click on the non-focusable scrim) is ignored: switching apps must not close it,
+  // and the scrim click closes it itself.
+  function focusout(event: FocusEvent) {
+    const next = event.relatedTarget;
+    if (drawer.open && next instanceof Node && !navEl?.contains(next)) drawer.hide();
   }
 
   function keydown(event: KeyboardEvent) {
@@ -65,7 +75,7 @@
 
 <svelte:window onkeydown={keydown} onpageshow={pageshow} />
 
-<nav class="rail" class:open={drawer.open} aria-label={t('nav.label')}>
+<nav class="rail" class:open={drawer.open} aria-label={t('nav.label')} bind:this={navEl} onfocusout={focusout}>
   <button
     type="button"
     class="hamburger"
@@ -78,8 +88,8 @@
     <Icon name="menu" />
   </button>
   <!-- Pointer-only affordance: Esc and the links close the drawer for keyboard users. -->
-  <div class="scrim" aria-hidden="true" onclick={() => close(false)}></div>
-  <div id="nav" class="panel" bind:this={panel} use:swipeToClose>
+  <div class="scrim" aria-hidden="true" onclick={() => close(true)}></div>
+  <div id="nav" class="panel" bind:this={panel} use:swipeToClose={() => close(true)}>
     <div class="logo" aria-hidden="true"><Icon name="deployed_code" fill /></div>
     {#each items as item (item.href)}
       <a

@@ -23,9 +23,11 @@ export const drawer = {
 const SWIPE_MIN = 60;
 
 /** Closes the drawer after a mostly horizontal drag of more than 60px to the left.
+ *  `onClose` runs instead of `drawer.hide()` when given (NavRail uses it to return focus).
  *  Touch uses touchstart/touchend (pointer events get cancelled when the panel scrolls);
  *  mouse and pen use pointer events. It never writes `node.style` (no drag-follow). */
-export function swipeToClose(node: HTMLElement): ActionReturn {
+export function swipeToClose(node: HTMLElement, onClose?: () => void): ActionReturn<(() => void) | undefined> {
+  let close = onClose ?? (() => drawer.hide());
   let x0: number | null = null;
   let y0 = 0;
 
@@ -38,7 +40,7 @@ export function swipeToClose(node: HTMLElement): ActionReturn {
     const dx = x - x0;
     const dy = y - y0;
     x0 = null;
-    if (dx < -SWIPE_MIN && Math.abs(dy) < Math.abs(dx) / 2) drawer.hide();
+    if (dx < -SWIPE_MIN && Math.abs(dy) < Math.abs(dx) / 2) close();
   };
 
   const touchstart = (e: TouchEvent) => {
@@ -66,6 +68,9 @@ export function swipeToClose(node: HTMLElement): ActionReturn {
   node.addEventListener('pointerup', pointerup);
   node.addEventListener('pointercancel', cancel);
   return {
+    update(next) {
+      close = next ?? (() => drawer.hide());
+    },
     destroy() {
       node.removeEventListener('touchstart', touchstart);
       node.removeEventListener('touchend', touchend);

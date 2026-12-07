@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('$app/state', () => ({ page: { url: new URL('http://localhost/') } }));
 vi.mock('$app/navigation', () => ({ afterNavigate: vi.fn(), goto: vi.fn() }));
 
+import { afterNavigate } from '$app/navigation';
 import { clearSession, session } from '#lib/auth/session.svelte.ts';
 import { en } from '#lib/i18n/en.ts';
 import NavRail from './NavRail.svelte';
@@ -95,6 +96,7 @@ describe('mobile navigation drawer', () => {
     await fireEvent.click(scrim);
     expect(nav).not.toHaveClass('open');
     expect(hamburger).toHaveAttribute('aria-expanded', 'false');
+    expect(hamburger).toHaveFocus();
   });
 
   it('nav_link_click_closes_drawer', async () => {
@@ -130,6 +132,54 @@ describe('mobile navigation drawer', () => {
     // More than 60px to the left, mostly horizontal: closes.
     touch(panel, 'touchstart', 200, 100);
     touch(panel, 'touchend', 110, 110);
+    await tick();
+    expect(nav).not.toHaveClass('open');
+    expect(hamburger).toHaveFocus();
+  });
+
+  it('focus_leaving_drawer_closes_it', async () => {
+    const outside = document.createElement('button');
+    outside.textContent = 'outside';
+    document.body.appendChild(outside);
+    try {
+      const { hamburger, nav } = setup();
+      await fireEvent.click(hamburger);
+      const links = screen.getAllByRole('link');
+      await vi.waitFor(() => expect(links[0]).toHaveFocus());
+      // Moving inside the nav keeps it open.
+      links[1].focus();
+      await tick();
+      expect(nav).toHaveClass('open');
+      // Moving to a control outside the nav closes it.
+      outside.focus();
+      await tick();
+      expect(nav).not.toHaveClass('open');
+      expect(hamburger).toHaveAttribute('aria-expanded', 'false');
+      expect(outside).toHaveFocus();
+    } finally {
+      outside.remove();
+    }
+  });
+
+  it('after_navigate_closes_drawer', async () => {
+    const { hamburger, nav } = setup();
+    const callback = vi.mocked(afterNavigate).mock.calls.at(-1)?.[0];
+    expect(callback).toBeTypeOf('function');
+    await fireEvent.click(hamburger);
+    expect(nav).toHaveClass('open');
+    callback!({} as Parameters<NonNullable<typeof callback>>[0]);
+    await tick();
+    expect(nav).not.toHaveClass('open');
+  });
+
+  it('bfcache_pageshow_starts_closed', async () => {
+    const { hamburger, nav } = setup();
+    await fireEvent.click(hamburger);
+    // A normal pageshow leaves it alone; a bfcache restore closes it.
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: false }));
+    await tick();
+    expect(nav).toHaveClass('open');
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
     await tick();
     expect(nav).not.toHaveClass('open');
   });

@@ -175,10 +175,13 @@
       padding-right: max(16px, env(safe-area-inset-right));
     }
   }
-  /* <= 900px: the title clears NavRail's fixed 48px hamburger (8px inset + 48px + 8px gap).
+  /* <= 900px: the title clears NavRail's fixed 48px hamburger (8px inset + 48px + 8px gap), and the
+     row gets the safe-area top inset at the same breakpoint as the hamburger's top offset.
      After the <= 760px block so it wins there too. */
   @media (max-width: 900px) {
     .topbar {
+      height: calc(64px + env(safe-area-inset-top));
+      padding-top: env(safe-area-inset-top);
       padding-left: calc(max(8px, env(safe-area-inset-left)) + 56px);
     }
   }
