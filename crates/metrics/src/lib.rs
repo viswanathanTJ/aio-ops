@@ -8,6 +8,8 @@ pub mod proc;
 pub mod query;
 pub mod retention;
 pub mod rollup;
+pub mod sampler;
+pub mod schedule;
 pub mod store;
 
 pub use chunk::{Agg, ChunkError};
