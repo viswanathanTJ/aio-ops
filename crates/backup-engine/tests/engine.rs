@@ -378,7 +378,7 @@ async fn restore_recreates_symlinks() {
 }
 
 #[tokio::test]
-async fn restore_does_not_follow_preexisting_symlink_in_target() {
+async fn restore_does_not_follow_preexisting_dir_symlink_in_target() {
     let env = Env::new();
     let pw = password();
     let h = env.open(&pw).await.unwrap();
@@ -391,10 +391,6 @@ async fn restore_does_not_follow_preexisting_symlink_in_target() {
     let outside = env.tmp.path().join("outside");
     fs::create_dir_all(&outside).unwrap();
     symlink(&outside, restored.join("d0")).unwrap();
-    // And a file position that is a symlink to a file outside.
-    let victim = env.tmp.path().join("victim");
-    fs::write(&victim, b"keep me").unwrap();
-    symlink(&victim, restored.join("run.sh")).unwrap();
 
     let res = RusticEngine
         .restore(&h, &info.restic_id, &target, &P::default())
@@ -405,7 +401,39 @@ async fn restore_does_not_follow_preexisting_symlink_in_target() {
         0,
         "wrote through a symlink"
     );
+    assert!(
+        fs::symlink_metadata(restored.join("d0"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[tokio::test]
+async fn restore_does_not_follow_preexisting_file_symlink_in_target() {
+    let env = Env::new();
+    let pw = password();
+    let h = env.open(&pw).await.unwrap();
+    let info = saved(&env, &h, &["plan:a"]).await;
+
+    // `<src>/run.sh` in the target is a symlink to a file outside.
+    let target = env.tmp.path().join("restore");
+    let restored = target.join(env.src.strip_prefix("/").unwrap());
+    fs::create_dir_all(&restored).unwrap();
+    let victim = env.tmp.path().join("victim");
+    fs::write(&victim, b"keep me").unwrap();
+    fs::set_permissions(&victim, fs::Permissions::from_mode(0o640)).unwrap();
+    symlink(&victim, restored.join("run.sh")).unwrap();
+
+    let res = RusticEngine
+        .restore(&h, &info.restic_id, &target, &P::default())
+        .await;
+    assert!(matches!(res, Err(EngineError::Io(_))), "{res:?}");
     assert_eq!(fs::read(&victim).unwrap(), b"keep me");
+    assert_eq!(
+        fs::metadata(&victim).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
     assert!(
         fs::symlink_metadata(restored.join("run.sh"))
             .unwrap()
@@ -473,7 +501,12 @@ async fn excludes_are_not_saved() {
     let pw = password();
     let h = env.open(&pw).await.unwrap();
     let mut req = env.req(&["plan:a"]);
-    req.excludes = vec!["*.log".to_string()];
+    // A basename glob, a relative path and an absolute path.
+    req.excludes = vec![
+        "*.log".to_string(),
+        "d1/e1".to_string(),
+        env.src.join("d2").to_string_lossy().into_owned(),
+    ];
     let SnapshotOutcome::Saved(info) = RusticEngine
         .snapshot(&h, &req, &P::default())
         .await
@@ -489,6 +522,10 @@ async fn excludes_are_not_saved() {
     let r = target.join(env.src.strip_prefix("/").unwrap());
     assert!(!r.join("app.log").exists());
     assert!(r.join("run.sh").is_file());
+    assert!(!r.join("d1/e1").exists(), "relative path pattern ignored");
+    assert!(r.join("d1/e0").is_dir());
+    assert!(!r.join("d2").exists(), "absolute path pattern ignored");
+    assert!(r.join("d0").is_dir());
 }
 
 #[tokio::test]
@@ -524,6 +561,28 @@ async fn forget_applies_keep_policy() {
             .len(),
         2
     );
+    assert!(env.lock_files().is_empty());
+}
+
+/// A backend failure while removing snapshots is an error, not a panic.
+#[tokio::test]
+async fn forget_backend_failure_is_err() {
+    if rustix::process::geteuid().is_root() {
+        return; // root ignores the directory mode
+    }
+    let env = Env::new();
+    let pw = password();
+    let h = env.open(&pw).await.unwrap();
+    off_runtime(|| fake_snapshots(&env.rustic(&pw), 5, &|_| vec!["plan:f".to_string()]));
+    let snaps = env.repo_dir().join("snapshots");
+    fs::set_permissions(&snaps, fs::Permissions::from_mode(0o500)).unwrap();
+    let keep = KeepPolicy {
+        last: 1,
+        ..KeepPolicy::default()
+    };
+    let res = RusticEngine.forget(&h, "plan:f", &keep).await;
+    fs::set_permissions(&snaps, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(res.is_err(), "{res:?}");
     assert!(env.lock_files().is_empty());
 }
 

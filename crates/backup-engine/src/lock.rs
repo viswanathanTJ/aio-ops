@@ -221,6 +221,8 @@ impl Locks {
     }
 
     /// Runs `f` holding a lock (refreshed while it runs, removed after).
+    /// A failed release does not hide `f`'s result (a saved snapshot stays
+    /// reported); the leftover lock goes stale after [`STALE_AFTER`].
     pub(crate) fn with_lock<R>(
         &self,
         exclusive: bool,
@@ -253,10 +255,8 @@ impl Locks {
             res
         });
         let name = current.into_inner().unwrap_or_else(PoisonError::into_inner);
-        let released = self.dir.delete(&name);
-        let out = res?;
-        released?;
-        Ok(out)
+        let _ = self.dir.delete(&name);
+        res
     }
 }
 
@@ -305,7 +305,8 @@ mod tests {
         let json = serde_json::to_vec(&lock("2026-12-07T10:00:00Z".into(), false)).unwrap();
         let mut plain = vec![2u8];
         plain.extend(zstd::encode_all(json.as_slice(), 3).unwrap());
-        let nonce = [7u8; 16];
+        let mut nonce = [0u8; 16];
+        getrandom::fill(&mut nonce).unwrap();
         let mut data = nonce.to_vec();
         data.extend(
             cipher(&k)
