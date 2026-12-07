@@ -783,13 +783,88 @@ async fn deleted_key_stays_masked_but_ranks_below_live_values() {
     let line = format!("x={dropped}");
     assert!(!env.known.redact_known(&line).contains(&dropped));
 
-    // An older live value that leaves less of the byte budget than the
-    // deleted value needs: the newer deleted value is the one left out.
-    let big = value(aio_ops_vault::feed::MAX_BYTES - 10);
-    add_value(&env, &store, &project_id, "BIG_KEY", "secret", &big).await;
+    // Older live values that leave less of the byte budget than the deleted
+    // value needs: the newer deleted value is the one left out. Each filler
+    // is at most `MAX_VALUE_LEN`, so 128 of them reach `MAX_BYTES`.
+    let (max_bytes, max_len) = (
+        aio_ops_vault::feed::MAX_BYTES,
+        aio_ops_vault::feed::MAX_VALUE_LEN,
+    );
+    let mut fillers = Vec::new();
+    for i in 0..max_bytes / max_len {
+        let len = if i == 0 { max_len - 10 } else { max_len };
+        let v = value(len);
+        add_value(&env, &store, &project_id, &format!("BIG_{i}"), "secret", &v).await;
+        fillers.push(v);
+    }
     store.refresh_feed().await;
     assert_eq!(env.known.redact_known(&line), line);
-    assert!(!env.known.redact_known(&format!("y={big}")).contains(&big));
+    for v in &fillers {
+        assert!(!env.known.redact_known(&format!("y={v}")).contains(v));
+    }
+}
+
+/// Spec §5.5 and ruling C25: a value over `MAX_VALUE_LEN` (8 KiB) is never
+/// fed, by the full refresh or by `feed_one`, so one large secret cannot make
+/// every matcher rebuild slow (64 KiB took about 160 s in a debug build).
+#[tokio::test]
+async fn oversize_values_are_not_fed_and_feeding_stays_fast() {
+    let env = Env::new().await;
+    let store = env.store();
+    store.start(Some(Key32::random())).await.unwrap();
+    let project_id = add_project(&env).await;
+    let max = aio_ops_vault::feed::MAX_VALUE_LEN;
+    // A long run of one byte: the slow shape for the automaton build.
+    let huge = "a".repeat(64 * 1024);
+    let at_cap = value(max);
+    let over_cap = value(max + 1);
+    let normal = value(24);
+    add_value(&env, &store, &project_id, "HUGE_KEY", "secret", &huge).await;
+    add_value(&env, &store, &project_id, "AT_CAP", "secret", &at_cap).await;
+    add_value(&env, &store, &project_id, "OVER_CAP", "secret", &over_cap).await;
+    add_value(&env, &store, &project_id, "PAYMENT_KEY", "secret", &normal).await;
+
+    let started = std::time::Instant::now();
+    store.refresh_feed().await;
+    let late = value(24);
+    store.feed_one(huge.as_bytes());
+    store.feed_one(over_cap.as_bytes());
+    store.feed_one(late.as_bytes());
+    let took = started.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(5),
+        "feeding took {took:?}"
+    );
+
+    let masked = |v: &str| !env.known.redact_known(&format!("x={v};")).contains(v);
+    assert!(masked(&normal));
+    assert!(masked(&late));
+    assert!(masked(&at_cap));
+    assert!(!masked(&over_cap));
+    assert!(!masked(&huge));
+}
+
+/// `feed_one` masks a value written after the last full refresh at once, and
+/// keeps what was fed before.
+#[tokio::test]
+async fn feed_one_masks_a_just_written_value() {
+    let env = Env::new().await;
+    let store = env.store();
+    store.start(Some(Key32::random())).await.unwrap();
+    let project_id = add_project(&env).await;
+    let older = value(24);
+    add_value(&env, &store, &project_id, "PAYMENT_KEY", "secret", &older).await;
+    store.refresh_feed().await;
+
+    let fresh = value(24);
+    add_value(&env, &store, &project_id, "API_TOKEN", "secret", &fresh).await;
+    let line = format!("x={fresh} y={older}");
+    // Written but not fed yet: not masked.
+    assert!(env.known.redact_known(&line).contains(&fresh));
+    store.feed_one(fresh.as_bytes());
+    let out = env.known.redact_known(&line).into_owned();
+    assert!(!out.contains(&fresh));
+    assert!(!out.contains(&older));
 }
 
 #[tokio::test]

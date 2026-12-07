@@ -278,11 +278,9 @@ async fn role_stepup_matrix_values() {
     }
     // An Operator writes and reveals only in `operator_write_envs`
     // (`development` by default).
-    assert_error(
-        &put(&e, &operator_s, TOKEN, "prod", &secret()).await,
-        StatusCode::FORBIDDEN,
-        "forbidden",
-    );
+    let r = put(&e, &operator_s, TOKEN, "prod", &secret()).await;
+    assert_error(&r, StatusCode::FORBIDDEN, "forbidden");
+    assert_eq!(r.2["message"], "You can't change values in `prod`.");
     assert_error(
         &del(&e, &operator_s, TOKEN, "prod").await,
         StatusCode::FORBIDDEN,
@@ -293,11 +291,9 @@ async fn role_stepup_matrix_values() {
         StatusCode::FORBIDDEN,
         "forbidden",
     );
-    assert_error(
-        &reveal(&e, &operator_s, TOKEN, "prod", None).await,
-        StatusCode::FORBIDDEN,
-        "forbidden",
-    );
+    let r = reveal(&e, &operator_s, TOKEN, "prod", None).await;
+    assert_error(&r, StatusCode::FORBIDDEN, "forbidden");
+    assert_eq!(r.2["message"], "You can't reveal values in `prod`.");
     let s = secret();
     let r = put(&e, &operator_s, TOKEN, "development", &s).await;
     assert_ok(&r, StatusCode::OK);
@@ -328,8 +324,8 @@ async fn role_stepup_matrix_values() {
         assert_ok(&del(&e, &owner_s, TOKEN, env).await, StatusCode::NO_CONTENT);
     }
 
-    // An operator demoted after the extractor ran is refused in the
-    // transaction: a policy without `development` stops the next write.
+    // A policy change stops the next write: without `development` in
+    // `operator_write_envs`, the operator's session is refused there.
     let r = acct::call(
         &e.app,
         Method::PATCH,
@@ -343,6 +339,38 @@ async fn role_stepup_matrix_values() {
         &put(&e, &operator_s, TOKEN, "development", &secret()).await,
         StatusCode::FORBIDDEN,
         "forbidden",
+    );
+}
+
+/// An Operator demoted to Viewer while their session lives (by SQL, as a
+/// role change in another request would) is refused on the next write, and
+/// no value row is added. The role is read again on every request (the
+/// extractor) and once more inside the write's transaction (`fresh_role`);
+/// a request cannot be paused between the two here, so the in-transaction
+/// re-read on its own is covered by the `values` unit test
+/// `fresh_role_sees_a_demotion_the_extractor_missed`.
+#[tokio::test]
+async fn demoted_operator_session_cannot_write() {
+    let (e, _owner, _who) = shop_env().await;
+    let op = member(&e, "olga", Role::Operator, true).await;
+    assert_ok(
+        &put(&e, &op, TOKEN, "development", &secret()).await,
+        StatusCode::OK,
+    );
+    let rows = value_rows(&e).await;
+    sqlx::query("UPDATE users SET role = 'viewer' WHERE username = 'olga'")
+        .execute(&e.st.db)
+        .await
+        .unwrap();
+
+    let r = put(&e, &op, TOKEN, "development", &secret()).await;
+    assert_error(&r, StatusCode::FORBIDDEN, "forbidden");
+    assert_eq!(value_rows(&e).await, rows);
+    assert_eq!(audits(&e, "vault.value_set").await.len(), 1);
+    // The session itself is still valid: a read every role may make works.
+    assert_ok(
+        &versions(&e, &op, TOKEN, "development").await,
+        StatusCode::OK,
     );
 }
 
@@ -789,11 +817,9 @@ async fn operator_shared_layer_forbidden() {
         StatusCode::OK,
     );
     let op = member(&e, "olga", Role::Operator, true).await;
-    assert_error(
-        &put(&e, &op, TOKEN, "shared", &secret()).await,
-        StatusCode::FORBIDDEN,
-        "forbidden",
-    );
+    let r = put(&e, &op, TOKEN, "shared", &secret()).await;
+    assert_error(&r, StatusCode::FORBIDDEN, "forbidden");
+    assert_eq!(r.2["message"], "Only an owner can change shared values.");
     assert_error(
         &del(&e, &op, TOKEN, "shared").await,
         StatusCode::FORBIDDEN,
@@ -804,11 +830,9 @@ async fn operator_shared_layer_forbidden() {
         StatusCode::FORBIDDEN,
         "forbidden",
     );
-    assert_error(
-        &reveal(&e, &op, TOKEN, "shared", None).await,
-        StatusCode::FORBIDDEN,
-        "forbidden",
-    );
+    let r = reveal(&e, &op, TOKEN, "shared", None).await;
+    assert_error(&r, StatusCode::FORBIDDEN, "forbidden");
+    assert_eq!(r.2["message"], "Only an owner can reveal shared values.");
     // Even with `development` writable, the shared value is not revealed
     // through it: `env` names the layer.
     assert_error(

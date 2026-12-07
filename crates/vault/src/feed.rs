@@ -20,11 +20,18 @@ pub const SOURCE: &str = "vault";
 pub const MAX_VALUES: usize = 10_000;
 /// At most this many bytes are fed in total.
 pub const MAX_BYTES: usize = 1 << 20;
+/// The longest value fed (ruling C25). A longer value is never fed, so log
+/// redaction masks Vault secrets of [`MIN_VALUE_LEN`]..=8192 bytes only:
+/// rebuilding the matcher with one 64 KiB secret took about 160 s in a debug
+/// build, and every later rebuild would carry it.
+pub const MAX_VALUE_LEN: usize = 8 * 1024;
 
-/// Bounded collector, fed newest first: values under [`MIN_VALUE_LEN`] bytes or
-/// not UTF-8 are skipped, a value larger than the remaining byte budget is
-/// skipped, and collection stops at [`MAX_VALUES`] values or once the byte
-/// budget cannot hold another value.
+/// Bounded collector, fed newest first: values under [`MIN_VALUE_LEN`] bytes,
+/// over [`MAX_VALUE_LEN`] bytes or not UTF-8 are skipped, a value larger than
+/// the remaining byte budget is skipped, and collection stops at
+/// [`MAX_VALUES`] values or once the byte budget cannot hold another value.
+/// Both the full refresh and `VaultStore::feed_one` go through it, for
+/// project values, system secrets and stub secrets alike.
 #[derive(Default)]
 pub(crate) struct Collector {
     values: Vec<Zeroizing<String>>,
@@ -37,7 +44,11 @@ impl Collector {
     }
 
     pub(crate) fn push(&mut self, plain: &[u8]) {
-        if self.full() || plain.len() < MIN_VALUE_LEN || plain.len() > MAX_BYTES - self.bytes {
+        if self.full()
+            || plain.len() < MIN_VALUE_LEN
+            || plain.len() > MAX_VALUE_LEN
+            || plain.len() > MAX_BYTES - self.bytes
+        {
             return;
         }
         // `from_utf8` on the borrowed buffer: no unzeroized copy on the error path.
@@ -173,27 +184,48 @@ mod tests {
     #[test]
     fn byte_cap_skips_what_does_not_fit_and_continues() {
         let mut c = Collector::default();
-        let big = 100 * 1024;
-        for i in 0..10 {
-            c.push(&val(big, i));
+        let fill = MAX_BYTES / MAX_VALUE_LEN;
+        // The first leaves 100 bytes short of a full value, so the budget
+        // ends with 100 bytes free.
+        c.push(&val(MAX_VALUE_LEN - 100, 0));
+        for i in 1..fill {
+            c.push(&val(MAX_VALUE_LEN, i));
         }
-        // 10 x 100 KiB fit in 1 MiB; an 11th does not, a small one still does.
-        c.push(&val(big, 10));
-        c.push(&val(8, 11));
+        // A full-size value no longer fits; a small one still does.
+        c.push(&val(MAX_VALUE_LEN, fill));
+        c.push(&val(8, fill + 1));
         assert!(!c.full());
         let out = c.into_values();
-        assert_eq!(out.len(), 11);
-        assert_eq!(&out[10][..8], "00000011");
+        assert_eq!(out.len(), fill + 1);
+        assert_eq!(&out[fill][..8], format!("{:08}", fill + 1));
         assert!(out.iter().map(|v| v.len()).sum::<usize>() <= MAX_BYTES);
     }
 
     #[test]
     fn exhausted_budget_is_full() {
         let mut c = Collector::default();
-        c.push(&val(MAX_BYTES - 4, 0));
+        for i in 0..MAX_BYTES / MAX_VALUE_LEN {
+            c.push(&val(MAX_VALUE_LEN, i));
+        }
         assert!(c.full());
-        c.push(&val(8, 1));
-        assert_eq!(c.into_values().len(), 1);
+        c.push(&val(8, 999));
+        assert_eq!(c.into_values().len(), MAX_BYTES / MAX_VALUE_LEN);
+    }
+
+    /// Ruling C25: a value over 8 KiB is skipped and spends no budget; one of
+    /// exactly 8 KiB is kept.
+    #[test]
+    fn values_over_the_length_cap_are_skipped() {
+        let mut c = Collector::default();
+        c.push(&val(64 * 1024, 0));
+        c.push(&val(MAX_VALUE_LEN + 1, 1));
+        c.push(&val(MAX_VALUE_LEN, 2));
+        c.push(&val(8, 3));
+        let out = c.into_values();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].len(), MAX_VALUE_LEN);
+        assert_eq!(&out[0][..8], "00000002");
+        assert_eq!(out[1].as_str(), "00000003");
     }
 
     #[test]

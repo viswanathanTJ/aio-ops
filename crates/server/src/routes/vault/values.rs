@@ -48,7 +48,7 @@ use super::dto::{
     VaultValueVersion, errors,
 };
 use super::keys::live_key;
-use super::projects::{db_err, live_project};
+use super::projects::{SHARED, db_err, live_project};
 use super::require_ready;
 use crate::audit_ctx;
 use crate::extract::{ApiJson, AuthSession, GatedSession, ReqMeta, RequireSecrets};
@@ -57,26 +57,42 @@ use crate::{ApiError, AppState, ErrorBody};
 
 /// The largest value, in bytes.
 pub(crate) const VALUE_MAX: usize = 64 * 1024;
-/// The layer every environment shares.
-const SHARED: &str = "shared";
 /// How long the UI shows a revealed value.
 const REVEAL_SECONDS: u32 = 30;
 
 const VIEWER_NO: &str = "Viewers can't see or change values.";
 const SHARED_NO: &str = "Only an owner can change shared values.";
+const SHARED_REVEAL_NO: &str = "Only an owner can reveal shared values.";
 
-fn env_no(env: &str) -> ApiError {
-    ApiError::forbidden(format!("You can't change values in `{env}`."))
+/// What a layer check is for; it picks the refusal copy.
+#[derive(Clone, Copy)]
+enum Act {
+    Change,
+    Reveal,
 }
 
-/// The coarse role check every write and reveal makes before anything else:
+fn shared_no(act: Act) -> ApiError {
+    ApiError::forbidden(match act {
+        Act::Change => SHARED_NO,
+        Act::Reveal => SHARED_REVEAL_NO,
+    })
+}
+
+fn env_no(act: Act, env: &str) -> ApiError {
+    ApiError::forbidden(match act {
+        Act::Change => format!("You can't change values in `{env}`."),
+        Act::Reveal => format!("You can't reveal values in `{env}`."),
+    })
+}
+
+/// The coarse role check every write makes before anything else:
 /// Viewers never; Operators never on the shared layer. The policy is checked
 /// in the transaction ([`may_write`]).
 fn may_try(auth: &AuthSession, env: &str) -> Result<(), ApiError> {
     match auth.user.role {
         Role::Owner => Ok(()),
         Role::Operator if env != SHARED => Ok(()),
-        Role::Operator => Err(ApiError::forbidden(SHARED_NO)),
+        Role::Operator => Err(shared_no(Act::Change)),
         Role::Viewer => Err(ApiError::forbidden(VIEWER_NO)),
     }
 }
@@ -93,11 +109,21 @@ async fn fresh_role(tx: &mut Tx, user: &User) -> Result<Role, ApiError> {
 /// Spec §7.4: an Owner writes every layer, an Operator the environments of
 /// `operator_write_envs` only, a Viewer nothing.
 fn may_write(role: Role, policy: &Policy, layer: Option<&EnvRow>) -> Result<(), ApiError> {
+    may_act(Act::Change, role, policy, layer)
+}
+
+/// [`may_write`] for a reveal of a revealable secret (the same rule), with
+/// the reveal copy.
+fn may_reveal(role: Role, policy: &Policy, layer: Option<&EnvRow>) -> Result<(), ApiError> {
+    may_act(Act::Reveal, role, policy, layer)
+}
+
+fn may_act(act: Act, role: Role, policy: &Policy, layer: Option<&EnvRow>) -> Result<(), ApiError> {
     match (role, layer) {
         (Role::Owner, _) => Ok(()),
-        (Role::Operator, None) => Err(ApiError::forbidden(SHARED_NO)),
+        (Role::Operator, None) => Err(shared_no(act)),
         (Role::Operator, Some(e)) if policy.operator_write_envs.contains(&e.slug) => Ok(()),
-        (Role::Operator, Some(e)) => Err(env_no(&e.slug)),
+        (Role::Operator, Some(e)) => Err(env_no(act, &e.slug)),
         (Role::Viewer, _) => Err(ApiError::forbidden(VIEWER_NO)),
     }
 }
@@ -589,6 +615,10 @@ pub(crate) async fn reveal(
         .map_err(ApiError::rate_limited)?;
     let Query(q) = query.map_err(|_| ApiError::validation("That query isn't valid."))?;
     let keys = loaded_keys(&state)?;
+    // The access hook is asked before the transaction opens, as the
+    // `RequireSecrets` extractor asks it first; its answer only binds a
+    // revealable secret (below), so plain and write-only reveals are unchanged.
+    let stepup = crate::signals::stepup_allowed(&parts);
 
     let mut tx = immediate(&state).await?;
     let (project, key, layer) = target(&mut tx, &p, &k, &q.env).await?;
@@ -600,9 +630,9 @@ pub(crate) async fn reveal(
     let secret = kind == KeyKind::Secret;
     if secret && key.revealable {
         // The step-up checks `RequireSecrets` makes, for secrets only.
-        crate::signals::stepup_allowed(&parts)?;
+        stepup?;
         crate::extract::require_secrets_window(&auth, now)?;
-        may_write(role, &policy_of(&project)?, layer.as_ref())?;
+        may_reveal(role, &policy_of(&project)?, layer.as_ref())?;
     }
     let env_id = layer.as_ref().map(|e| e.id.as_str());
     let row = match q.version {
@@ -669,4 +699,54 @@ pub(crate) async fn reveal(
     let mut headers = HeaderMap::new();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok((headers, Json(revealed)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::response::IntoResponse;
+
+    fn status(e: ApiError) -> StatusCode {
+        e.into_response().status()
+    }
+
+    /// The extractor read an Operator; the role changed to Viewer before the
+    /// write's transaction opened. The in-transaction re-read sees Viewer and
+    /// the layer check refuses, whatever the policy allows.
+    #[tokio::test]
+    async fn fresh_role_sees_a_demotion_the_extractor_missed() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = aio_ops_db::open(&dir.path().join("t.db")).await.unwrap();
+        let mut c = pool.acquire().await.unwrap();
+        let stale = aio_ops_auth::users::create(&mut c, "olga", "Olga", None, Role::Operator, 1)
+            .await
+            .unwrap();
+        aio_ops_auth::users::set_role(&mut c, &stale.id, Role::Viewer)
+            .await
+            .unwrap();
+        drop(c);
+
+        let mut tx: Tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        assert_eq!(stale.role, Role::Operator);
+        let role = fresh_role(&mut tx, &stale).await.unwrap();
+        assert_eq!(role, Role::Viewer);
+        let dev = EnvRow {
+            id: "env-dev".to_owned(),
+            project_id: "p".to_owned(),
+            slug: "development".to_owned(),
+            position: 0,
+        };
+        let policy = Policy::default();
+        assert!(policy.operator_write_envs.contains(&dev.slug));
+        assert!(may_write(stale.role, &policy, Some(&dev)).is_ok());
+        let refused = may_write(role, &policy, Some(&dev)).unwrap_err();
+        assert_eq!(status(refused), StatusCode::FORBIDDEN);
+
+        // A user who is gone is refused by the re-read itself.
+        aio_ops_auth::users::set_disabled(&mut tx, &stale.id, Some(2))
+            .await
+            .unwrap();
+        let gone = fresh_role(&mut tx, &stale).await.unwrap_err();
+        assert_eq!(status(gone), StatusCode::FORBIDDEN);
+    }
 }

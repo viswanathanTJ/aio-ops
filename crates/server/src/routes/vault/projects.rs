@@ -36,7 +36,7 @@ const NAME_MAX: usize = 80;
 
 /// The value layer every environment shares (`…/values/shared`), so no
 /// environment may take its name.
-const SHARED: &str = "shared";
+pub(super) const SHARED: &str = "shared";
 
 const SLUG_RULE: &str =
     "Use up to 63 lowercase letters, numbers and hyphens, starting with a letter or number.";

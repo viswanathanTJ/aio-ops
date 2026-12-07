@@ -42,6 +42,11 @@ pub struct Origin<'a> {
 /// Appends the layer's next version holding `plain`, or a tombstone when
 /// `plain` is `None` (sealed over an empty value, since every row carries a
 /// ciphertext).
+///
+/// A tombstone's `fp` is therefore the keyed fingerprint of the empty
+/// string, the same as a real empty value's. Any fingerprint comparison (the
+/// M3b compare, for one) must check `tombstone` too, or a removed value
+/// matches an empty one.
 async fn append(
     db: &mut SqliteConnection,
     keys: &Keys,
