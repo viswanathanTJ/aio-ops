@@ -26,7 +26,9 @@ use utoipa::OpenApi;
         super::values::remove,
         super::values::versions,
         super::values::restore,
-        super::values::reveal
+        super::values::reveal,
+        super::import::preview,
+        super::import::apply
     ),
     components(schemas(
         super::dto::VaultStatus,
@@ -51,7 +53,14 @@ use utoipa::OpenApi;
         super::dto::VaultValueSet,
         super::dto::VaultValueSaved,
         super::dto::VaultValueVersion,
-        super::dto::RevealedValue
+        super::dto::RevealedValue,
+        super::dto::VaultImportSource,
+        super::dto::VaultImportPreviewRequest,
+        super::dto::VaultImportOp,
+        super::dto::VaultImportItem,
+        super::dto::VaultImportPreview,
+        super::dto::VaultImportApply,
+        super::dto::VaultImportApplied
     ))
 )]
 pub(crate) struct VaultApi;

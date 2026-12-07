@@ -3,10 +3,13 @@
 
 use std::path::Path;
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
+use aio_ops_auth::token::now_unix;
 use aio_ops_hub::Hub;
 use aio_ops_observe_api::Severity;
 use aio_ops_secrets::{SecretError, VaultEvent};
+use aio_ops_vault::import;
 use aio_ops_vault::store::VaultStore;
 use aio_ops_vault::unlock::{UnlockKeyError, load_unlock_key};
 use serde_json::json;
@@ -62,8 +65,34 @@ pub async fn startup(state: &AppState) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Starts the lane's background tasks. None yet.
-pub fn spawn(_: &AppState) {}
+/// The purge's first run, after start.
+const PURGE_FIRST_RUN: Duration = Duration::from_secs(60);
+/// Then once a day.
+const PURGE_INTERVAL: Duration = Duration::from_secs(86_400);
+
+/// Starts the lane's background tasks: the daily purge of `.env` import
+/// originals older than 90 days (`aio_ops_vault::import::purge_expired`,
+/// one audited transaction per row). Errors are logged.
+pub fn spawn(state: &AppState) {
+    let state = state.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(PURGE_FIRST_RUN).await;
+        let mut tick = tokio::time::interval(PURGE_INTERVAL);
+        loop {
+            tick.tick().await;
+            let now = now_unix(&*state.clock);
+            match import::purge_expired(&state.db, &state.audit, now).await {
+                Ok(p) if p.deleted > 0 || p.failed > 0 => tracing::info!(
+                    deleted = p.deleted,
+                    failed = p.failed,
+                    "vault import originals purged"
+                ),
+                Ok(_) => {}
+                Err(e) => tracing::error!(error = %e, "vault import purge failed"),
+            }
+        }
+    });
+}
 
 /// The variant name of `e` (`TooOpen`, `InsideDataDir`, …): a stable reason to
 /// log next to the message. Built from `Debug`, which holds the path only.

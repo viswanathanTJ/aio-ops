@@ -2,6 +2,7 @@
 //! The vault lane's routes (contracts §d.1), merged before the `/api` fallback.
 
 pub(crate) mod dto;
+mod import;
 mod keys;
 mod kit;
 mod openapi;
@@ -69,6 +70,11 @@ pub(crate) fn router() -> Router<AppState> {
             "/api/vault/projects/{p}/keys/{k}/reveal",
             post(values::reveal),
         )
+        .route(
+            "/api/vault/projects/{p}/import/preview",
+            post(import::preview),
+        )
+        .route("/api/vault/projects/{p}/import/apply", post(import::apply))
 }
 
 /// The gate every project value write (Tasks 8-11) passes after its

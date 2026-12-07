@@ -6,6 +6,7 @@ pub mod aad;
 pub mod crypto;
 pub mod feed;
 pub mod flags;
+pub mod import;
 pub mod keyring;
 pub mod kit;
 pub mod model;

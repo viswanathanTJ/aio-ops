@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM vault_imports WHERE id = ? AND created_at < ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "67e2e85d970ec060e5e2db16b68545516f4eebf6745d291cb0dd1d87817754c2"
+}

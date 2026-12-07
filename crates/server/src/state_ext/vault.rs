@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use aio_ops_core::Clock;
 use aio_ops_hub::Hub;
 use aio_ops_secrets::SecretStore;
+use aio_ops_vault::import::Pending;
 use aio_ops_vault::store::VaultStore;
 
 use crate::state::CoreDeps;
@@ -38,6 +39,8 @@ pub struct VaultExt {
     pub stepup_start: KeyedLimiter,
     /// `POST …/keys/{k}/reveal`: 10 a minute per user.
     pub reveal: KeyedLimiter,
+    /// `.env` import previews waiting for their apply (one per user, 10 min).
+    pub imports: Pending,
 }
 
 impl VaultExt {
@@ -46,6 +49,7 @@ impl VaultExt {
             store: installed.store,
             stepup_start: KeyedLimiter::per_minute(core.clock.clone(), 10),
             reveal: KeyedLimiter::per_minute(core.clock.clone(), 10),
+            imports: Pending::default(),
         })
     }
 }

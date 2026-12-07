@@ -431,6 +431,101 @@ impl Drop for RevealedValue {
     }
 }
 
+/// Where an import's text came from. A file on this server is a separate,
+/// later route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultImportSource {
+    /// Pasted into the dialog.
+    Paste,
+    /// A file the browser read (at most 256 KiB).
+    Upload,
+}
+
+/// A `.env` text to preview. Not `Debug` or `Clone`: the handler moves the
+/// text into a wiped buffer at once, and the rest is wiped on drop.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VaultImportPreviewRequest {
+    /// The file's text, at most 256 KiB (UTF-8 bytes); over that is 413.
+    pub text: String,
+    /// Name prefix → environment slug, e.g. `{"PRE_": "pre"}`: `PRE_X`
+    /// becomes key `X` with an override in `pre`. At most 32.
+    #[serde(default)]
+    pub prefix_map: std::collections::BTreeMap<String, String>,
+    pub source: VaultImportSource,
+}
+
+impl Drop for VaultImportPreviewRequest {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.text);
+    }
+}
+
+/// What applying an item does to its layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultImportOp {
+    /// The layer has no value yet.
+    Add,
+    /// The layer holds a different value.
+    Change,
+    /// The layer already holds this value: nothing is written.
+    Same,
+}
+
+/// One key and layer of an import. Never its value.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct VaultImportItem {
+    pub key: String,
+    /// The environment slug of an override; `null` is the shared layer.
+    pub env: Option<String>,
+    pub op: VaultImportOp,
+    /// The key's kind: as stored for a known key, else as classified.
+    pub kind: VaultKeyKind,
+    /// The key's exposure: as stored for a known key, else as classified.
+    pub exposure: VaultKeyExposure,
+    /// The import creates the key.
+    pub new_key: bool,
+    /// The line the value came from.
+    pub line: u32,
+}
+
+/// The preview of an import. Never a value, a length or a fingerprint.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct VaultImportPreview {
+    /// Send it to `…/import/apply` within `expires_in_s` seconds.
+    pub preview_id: String,
+    pub expires_in_s: u32,
+    pub items: Vec<VaultImportItem>,
+    /// Lines that were not read (a NUL, not `KEY=VALUE`, a bad key name or
+    /// a value over 64 KiB). They are skipped on apply.
+    pub refused_lines: Vec<u32>,
+    /// Keys given more than once for one layer: the last one wins.
+    pub duplicates: Vec<String>,
+    /// Environments the prefix map names that the project does not have.
+    /// Apply refuses while an item lands in one.
+    pub unknown_envs: Vec<String>,
+}
+
+/// Applies a preview.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VaultImportApply {
+    pub preview_id: String,
+}
+
+/// An import was applied.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct VaultImportApplied {
+    pub import_id: String,
+    pub added: u32,
+    pub changed: u32,
+    pub same: u32,
+    /// What to tell the user.
+    pub message: String,
+}
+
 /// The Vault's error answers (spec §13), built with [`ApiError::new`].
 pub(crate) mod errors {
     use axum::http::StatusCode;
@@ -503,7 +598,6 @@ pub(crate) mod errors {
     }
 
     /// 422: the upload is not a `.env` file.
-    #[allow(dead_code, reason = "used by the Vault write routes (Tasks 7-11)")]
     pub(crate) fn not_dotenv() -> ApiError {
         ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,

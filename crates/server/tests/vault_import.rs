@@ -1,0 +1,769 @@
+// Owned by M3 vault (contracts §h). Other lanes: do not edit.
+//! `.env` import (spec §7.5, §13, §15): classification, prefix mapping,
+//! the value-free preview, the one-transaction apply, the exposure guard,
+//! the size limit, the preview's 10-minute life and the 90-day purge.
+//! Every `.env` text here is built at run time.
+
+mod common;
+mod vault_support;
+
+use aio_ops_auth::Role;
+use aio_ops_db::sqlx;
+use aio_ops_secrets::SecretStore;
+use aio_ops_vault::import::{self, ImportSource};
+use aio_ops_vault::model::{Exposure, KeyKind};
+use axum::http::{Method, StatusCode};
+use common::Reply;
+use common::acct::{self, Acct, Env, Login, add, add_with_role};
+use serde_json::{Value, json};
+use vault_support::{
+    VaultSetup, grant, hex, login_secrets, login_sudo_secrets, random_key, vault_env,
+};
+
+const PROJECT: &str = "/api/vault/projects/shop";
+const PREVIEW: &str = "/api/vault/projects/shop/import/preview";
+const APPLY: &str = "/api/vault/projects/shop/import/apply";
+
+/// A secret-looking value, built at run time.
+fn secret() -> String {
+    format!("sk_{}", hex(&random_key()))
+}
+
+fn assert_ok(reply: &Reply, status: StatusCode) {
+    assert_eq!(reply.0, status, "{}", reply.2);
+}
+
+fn assert_error(reply: &Reply, status: StatusCode, code: &str) {
+    assert_eq!(reply.0, status, "{}", reply.2);
+    assert_eq!(reply.2["error"], code, "{}", reply.2);
+}
+
+/// A ready Vault with project `shop` (`development`, `prod`, `pre`), the
+/// owner and the owner's sudo + secrets session.
+async fn shop_env() -> (Env, Acct, Login) {
+    let e = vault_env(VaultSetup::NeedsRecoveryKit).await;
+    let owner = add(&e, "alice", true, false, false, false).await;
+    let who = login_sudo_secrets(&e, &owner).await;
+    let r = acct::post(&e.app, "/api/vault/recovery-kit", &who, json!({})).await;
+    assert_ok(&r, StatusCode::OK);
+    let r = acct::post(
+        &e.app,
+        "/api/vault/projects",
+        &who,
+        json!({ "slug": "shop", "name": "Shop", "kind": "server_app" }),
+    )
+    .await;
+    assert_ok(&r, StatusCode::CREATED);
+    for env in ["prod", "pre"] {
+        let r = acct::post(
+            &e.app,
+            &format!("{PROJECT}/environments"),
+            &who,
+            json!({ "slug": env }),
+        )
+        .await;
+        assert_ok(&r, StatusCode::CREATED);
+    }
+    (e, owner, who)
+}
+
+async fn new_key(e: &Env, who: &Login, name: &str, kind: &str, exposure: &str) {
+    let r = acct::post(
+        &e.app,
+        &format!("{PROJECT}/keys"),
+        who,
+        json!({ "name": name, "kind": kind, "exposure": exposure, "revealable": false }),
+    )
+    .await;
+    assert_ok(&r, StatusCode::CREATED);
+}
+
+async fn put(e: &Env, who: &Login, key: &str, env: &str, value: &str) {
+    let r = acct::call(
+        &e.app,
+        Method::PUT,
+        &format!("{PROJECT}/keys/{key}/values/{env}"),
+        who,
+        Some(json!({ "value": value })),
+    )
+    .await;
+    assert_ok(&r, StatusCode::OK);
+}
+
+async fn preview(e: &Env, who: &Login, text: &str, map: Value) -> Reply {
+    acct::post(
+        &e.app,
+        PREVIEW,
+        who,
+        json!({ "text": text, "prefix_map": map, "source": "paste" }),
+    )
+    .await
+}
+
+async fn apply(e: &Env, who: &Login, id: &str) -> Reply {
+    acct::post(&e.app, APPLY, who, json!({ "preview_id": id })).await
+}
+
+/// Previews `text` and returns the preview id (asserting 200).
+async fn preview_id(e: &Env, who: &Login, text: &str, map: Value) -> String {
+    let r = preview(e, who, text, map).await;
+    assert_ok(&r, StatusCode::OK);
+    r.2["preview_id"].as_str().unwrap().to_owned()
+}
+
+/// `(key, env, op, kind, exposure)` of each preview item.
+fn items(r: &Reply) -> Vec<(String, Option<String>, String, String, String)> {
+    r.2["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["key"].as_str().unwrap().to_owned(),
+                i["env"].as_str().map(str::to_owned),
+                i["op"].as_str().unwrap().to_owned(),
+                i["kind"].as_str().unwrap().to_owned(),
+                i["exposure"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn item(
+    key: &str,
+    env: Option<&str>,
+    op: &str,
+    kind: &str,
+    exposure: &str,
+) -> (String, Option<String>, String, String, String) {
+    (
+        key.to_owned(),
+        env.map(str::to_owned),
+        op.to_owned(),
+        kind.to_owned(),
+        exposure.to_owned(),
+    )
+}
+
+async fn count(e: &Env, sql: &'static str) -> i64 {
+    sqlx::query_scalar(sql).fetch_one(&e.st.db).await.unwrap()
+}
+
+/// `(target, summary)` of every audit row with `action`, oldest first.
+async fn audits(e: &Env, action: &str) -> Vec<(Option<String>, Value)> {
+    let rows: Vec<(Option<String>, String)> =
+        sqlx::query_as("SELECT target, summary FROM audit_log WHERE action = ? ORDER BY seq")
+            .bind(action)
+            .fetch_all(&e.st.db)
+            .await
+            .unwrap();
+    rows.into_iter()
+        .map(|(t, s)| (t, serde_json::from_str(&s).unwrap()))
+        .collect()
+}
+
+/// Every audit row's summary, as one string.
+async fn all_audit_text(e: &Env) -> String {
+    let rows: Vec<String> = sqlx::query_scalar("SELECT summary FROM audit_log")
+        .fetch_all(&e.st.db)
+        .await
+        .unwrap();
+    rows.join("\n")
+}
+
+/// `(env slug or None, version, source)` of each value row of `key`.
+async fn value_rows(e: &Env, key: &str) -> Vec<(Option<String>, i64, String)> {
+    sqlx::query_as(
+        "SELECT x.slug, v.version, v.source FROM vault_values v \
+         JOIN vault_keys k ON k.id = v.key_id \
+         LEFT JOIN vault_environments x ON x.id = v.env_id \
+         WHERE k.name = ? AND k.deleted_at IS NULL ORDER BY x.slug, v.version",
+    )
+    .bind(key)
+    .fetch_all(&e.st.db)
+    .await
+    .unwrap()
+}
+
+#[test]
+fn classify_table() {
+    let v = format!("v{}", 6 * 7);
+    for (name, kind, exposure) in [
+        ("DATABASE_URL", KeyKind::Secret, Exposure::ServerOnly),
+        ("NEXT_PUBLIC_API_URL", KeyKind::Plain, Exposure::Public),
+        ("LOG_LEVEL", KeyKind::Plain, Exposure::ServerOnly),
+        ("PAYMENT_KEY", KeyKind::Secret, Exposure::ServerOnly),
+        ("VITE_APP_NAME", KeyKind::Plain, Exposure::Public),
+        ("EXPO_PUBLIC_HOST", KeyKind::Plain, Exposure::Public),
+        ("SMTP_PASS", KeyKind::Secret, Exposure::ServerOnly),
+    ] {
+        assert_eq!(import::classify(name, &v), (kind, exposure), "{name}");
+    }
+    assert_eq!(ImportSource::Upload.as_str(), "upload");
+}
+
+#[tokio::test]
+async fn prefix_map_creates_override() {
+    let (e, _owner, who) = shop_env().await;
+    let (pay, url) = (secret(), format!("https://ops.example.com/{}", 7));
+    let text = format!("PRE_PAYMENT_KEY={pay}\nNEXT_PUBLIC_API_URL={url}\n");
+    let r = preview(&e, &who, &text, json!({ "PRE_": "pre" })).await;
+    assert_ok(&r, StatusCode::OK);
+    assert_eq!(
+        items(&r),
+        vec![
+            item("PAYMENT_KEY", Some("pre"), "add", "secret", "server_only"),
+            item("NEXT_PUBLIC_API_URL", None, "add", "plain", "public"),
+        ]
+    );
+    assert_eq!(r.2["unknown_envs"], json!([]));
+    let id = r.2["preview_id"].as_str().unwrap().to_owned();
+    let r = apply(&e, &who, &id).await;
+    assert_ok(&r, StatusCode::OK);
+    assert_eq!(r.2["added"], 2);
+    assert_eq!(
+        value_rows(&e, "PAYMENT_KEY").await,
+        vec![(Some("pre".to_owned()), 1, "import".to_owned())],
+        "an override in `pre` only, nothing shared"
+    );
+    assert_eq!(
+        value_rows(&e, "NEXT_PUBLIC_API_URL").await,
+        vec![(None, 1, "import".to_owned())]
+    );
+    let (kind, exposure): (String, String) = sqlx::query_as(
+        "SELECT kind, exposure FROM vault_keys WHERE name = 'PAYMENT_KEY' AND deleted_at IS NULL",
+    )
+    .fetch_one(&e.st.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        (kind.as_str(), exposure.as_str()),
+        ("secret", "server_only")
+    );
+
+    // A prefix mapped onto a missing environment is listed; apply refuses
+    // while an item lands there, and saves nothing.
+    let text = format!("STG_PAYMENT_KEY={}\nLOG_LEVEL=debug\n", secret());
+    let r = preview(&e, &who, &text, json!({ "STG_": "staging" })).await;
+    assert_ok(&r, StatusCode::OK);
+    assert_eq!(r.2["unknown_envs"], json!(["staging"]));
+    let before = count(&e, "SELECT COUNT(*) FROM vault_values").await;
+    let r = apply(&e, &who, r.2["preview_id"].as_str().unwrap()).await;
+    assert_error(&r, StatusCode::BAD_REQUEST, "validation");
+    assert!(
+        r.2["message"].as_str().unwrap().contains("staging"),
+        "{}",
+        r.2
+    );
+    assert_eq!(count(&e, "SELECT COUNT(*) FROM vault_values").await, before);
+    assert_eq!(count(&e, "SELECT COUNT(*) FROM vault_imports").await, 1);
+    // No item lands there: the unknown environment is only listed.
+    let r = preview(&e, &who, "LOG_LEVEL=debug\n", json!({ "STG_": "staging" })).await;
+    assert_eq!(r.2["unknown_envs"], json!(["staging"]));
+    assert_ok(
+        &apply(&e, &who, r.2["preview_id"].as_str().unwrap()).await,
+        StatusCode::OK,
+    );
+}
+
+#[tokio::test]
+async fn import_preview_never_echoes_values() {
+    let (e, _owner, who) = shop_env().await;
+    let v: Vec<String> = (0..9).map(|_| secret()).collect();
+    let text = [
+        format!("PAYMENT_KEY={}", v[0]),
+        format!("export API_TOKEN=\"{}\"", v[1]),
+        format!("1BAD={}", v[2]),
+        format!("OPEN=\"{}", v[3]),
+        format!("DUP={}", v[4]),
+        format!("DUP={}", v[5]),
+        format!("NUL={}\0", v[6]),
+        format!("PRE_PAYMENT_KEY='{}'", v[7]),
+        format!("SITE_URL=https://ops.example.com/{}", v[8]),
+    ]
+    .join("\r\n");
+    let r = preview(&e, &who, &text, json!({ "PRE_": "pre" })).await;
+    assert_ok(&r, StatusCode::OK);
+    let body = r.2.to_string();
+    for s in &v {
+        assert!(!body.contains(s.as_str()), "a value in the preview: {body}");
+        assert!(!body.contains(&s[3..20]), "part of a value in the preview");
+    }
+    assert!(!body.contains("ops.example.com"), "{body}");
+    assert_eq!(r.2["refused_lines"], json!([3, 4, 7]));
+    assert_eq!(r.2["duplicates"], json!(["DUP"]));
+    let names: Vec<String> = items(&r).into_iter().map(|i| i.0).collect();
+    assert_eq!(
+        names,
+        ["PAYMENT_KEY", "API_TOKEN", "DUP", "PAYMENT_KEY", "SITE_URL"]
+    );
+    // Refusals don't echo either.
+    for bad in [format!("\0{}", v[0]), format!("# {}\n", v[1])] {
+        let r = preview(&e, &who, &bad, json!({})).await;
+        assert_error(&r, StatusCode::UNPROCESSABLE_ENTITY, "not_dotenv");
+        assert!(!r.2.to_string().contains(&v[0]) && !r.2.to_string().contains(&v[1]));
+    }
+    let r = preview(&e, &who, &text, json!({ "PRE_": "pre" })).await;
+    let r = apply(&e, &who, r.2["preview_id"].as_str().unwrap()).await;
+    assert_ok(&r, StatusCode::OK);
+    let body = r.2.to_string();
+    let audit = all_audit_text(&e).await;
+    for s in &v {
+        assert!(!body.contains(s.as_str()), "a value in the apply answer");
+        assert!(!audit.contains(s.as_str()), "a value in the audit log");
+    }
+    // The original is kept sealed, and opens to the text.
+    let (id, sealed): (String, Vec<u8>) = sqlx::query_as("SELECT id, original FROM vault_imports")
+        .fetch_one(&e.st.db)
+        .await
+        .unwrap();
+    assert!(!sealed.windows(v[0].len()).any(|w| w == v[0].as_bytes()));
+    let keys = e.st.vault.store.keys().unwrap();
+    let opened = import::open_original(&keys.kek(), &id, &sealed).unwrap();
+    assert_eq!(opened.as_slice(), text.as_bytes());
+}
+
+#[tokio::test]
+async fn same_detected_by_fingerprint() {
+    let (e, _owner, who) = shop_env().await;
+    new_key(&e, &who, "PAYMENT_KEY", "secret", "server_only").await;
+    new_key(&e, &who, "SITE_URL", "plain", "server_only").await;
+    let (pay, site) = (secret(), secret());
+    put(&e, &who, "PAYMENT_KEY", "shared", &pay).await;
+    put(&e, &who, "SITE_URL", "prod", &site).await;
+    let text = format!(
+        "PAYMENT_KEY={pay}\nSITE_URL={}\nPROD_SITE_URL={site}\nPROD_PAYMENT_KEY={pay}\n",
+        secret()
+    );
+    let r = preview(&e, &who, &text, json!({ "PROD_": "prod" })).await;
+    assert_ok(&r, StatusCode::OK);
+    let ops: Vec<(String, Option<String>, String)> =
+        items(&r).into_iter().map(|i| (i.0, i.1, i.2)).collect();
+    assert_eq!(
+        ops,
+        vec![
+            ("PAYMENT_KEY".to_owned(), None, "same".to_owned()),
+            ("SITE_URL".to_owned(), None, "add".to_owned()),
+            (
+                "SITE_URL".to_owned(),
+                Some("prod".to_owned()),
+                "same".to_owned()
+            ),
+            (
+                "PAYMENT_KEY".to_owned(),
+                Some("prod".to_owned()),
+                "add".to_owned()
+            ),
+        ]
+    );
+    let r = apply(&e, &who, r.2["preview_id"].as_str().unwrap()).await;
+    assert_ok(&r, StatusCode::OK);
+    assert_eq!(
+        (
+            r.2["added"].clone(),
+            r.2["changed"].clone(),
+            r.2["same"].clone()
+        ),
+        (json!(2), json!(0), json!(2))
+    );
+    // A same value writes no new version.
+    assert_eq!(
+        value_rows(&e, "PAYMENT_KEY").await,
+        vec![
+            (None, 1, "ui".to_owned()),
+            (Some("prod".to_owned()), 1, "import".to_owned())
+        ]
+    );
+    // A different value is a change.
+    let r = preview(&e, &who, &format!("PAYMENT_KEY={}", secret()), json!({})).await;
+    assert_eq!(items(&r)[0].2, "change");
+}
+
+#[tokio::test]
+async fn apply_is_one_transaction_one_audit() {
+    let (e, _owner, who) = shop_env().await;
+    new_key(&e, &who, "PAYMENT_KEY", "secret", "server_only").await;
+    put(&e, &who, "PAYMENT_KEY", "shared", &secret()).await;
+    let text = format!(
+        "PAYMENT_KEY={}\nAPI_TOKEN={}\nLOG_LEVEL=debug\nPRE_LOG_LEVEL=trace\n",
+        secret(),
+        secret()
+    );
+    let map = json!({ "PRE_": "pre" });
+    let keys_before = count(&e, "SELECT COUNT(*) FROM vault_keys").await;
+    let values_before = count(&e, "SELECT COUNT(*) FROM vault_values").await;
+
+    let id = preview_id(&e, &who, &text, map.clone()).await;
+    common::block_audit(&e.st.db).await;
+    assert_error(
+        &apply(&e, &who, &id).await,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal",
+    );
+    common::unblock_audit(&e.st.db).await;
+    assert_eq!(
+        count(&e, "SELECT COUNT(*) FROM vault_keys").await,
+        keys_before
+    );
+    assert_eq!(
+        count(&e, "SELECT COUNT(*) FROM vault_values").await,
+        values_before
+    );
+    assert_eq!(count(&e, "SELECT COUNT(*) FROM vault_imports").await, 0);
+    assert!(audits(&e, "vault.imported").await.is_empty());
+    // The failed apply used the preview up.
+    assert_error(
+        &apply(&e, &who, &id).await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    );
+
+    let mut rx = e.st.vault.store.subscribe();
+    let id = preview_id(&e, &who, &text, map).await;
+    let r = apply(&e, &who, &id).await;
+    assert_ok(&r, StatusCode::OK);
+    assert_eq!(r.2["changed"], 1);
+    assert_eq!(r.2["added"], 3);
+    let imported = audits(&e, "vault.imported").await;
+    assert_eq!(imported.len(), 1, "one audit row for the whole import");
+    let import_id: String = sqlx::query_scalar("SELECT id FROM vault_imports")
+        .fetch_one(&e.st.db)
+        .await
+        .unwrap();
+    assert_eq!(imported[0].0.as_deref(), Some(import_id.as_str()));
+    assert_eq!(
+        imported[0].1,
+        json!({
+            "project": "shop",
+            "source": "paste",
+            "counts": { "add": 3, "change": 1, "same": 0 },
+            "keys": ["API_TOKEN", "LOG_LEVEL", "PAYMENT_KEY"],
+        })
+    );
+    assert!(
+        audits(&e, "vault.value_set").await.len() == 1,
+        "only the setup put"
+    );
+    assert!(
+        audits(&e, "vault.key_created").await.len() == 1,
+        "only the setup key"
+    );
+    assert_eq!(
+        count(&e, "SELECT key_count FROM vault_imports").await,
+        4,
+        "add + change items"
+    );
+    assert_eq!(
+        count(
+            &e,
+            "SELECT COUNT(*) FROM vault_values WHERE source = 'import'"
+        )
+        .await,
+        4
+    );
+    // One change event per written layer.
+    let mut got = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        got.push(ev);
+    }
+    assert_eq!(got.len(), 4, "{got:?}");
+}
+
+/// A key delivered to a web target, whose imported value the classifier
+/// calls server-only, is refused at preview and at apply, saving nothing.
+#[tokio::test]
+async fn import_server_only_to_client_refused() {
+    let (e, _owner, who) = shop_env().await;
+    new_key(&e, &who, "PAYMENT_KEY", "secret", "public").await;
+    let text = format!("PAYMENT_KEY={}\nLOG_LEVEL=info\n", secret());
+    let id = preview_id(&e, &who, &text, json!({})).await;
+    // Assign the key to a web target of `prod`.
+    let (project_id, env_id, key_id): (String, String, String) = sqlx::query_as(
+        "SELECT p.id, x.id, k.id FROM vault_projects p \
+         JOIN vault_environments x ON x.project_id = p.id AND x.slug = 'prod' \
+         JOIN vault_keys k ON k.project_id = p.id AND k.name = 'PAYMENT_KEY'",
+    )
+    .fetch_one(&e.st.db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO vault_targets (id, project_id, env_id, kind, name, delivery, created_at) \
+         VALUES ('t1', ?, ?, 'web', 'site', '{}', 1)",
+    )
+    .bind(&project_id)
+    .bind(&env_id)
+    .execute(&e.st.db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO vault_key_targets (key_id, target_id, delivery) VALUES (?, 't1', 'env')",
+    )
+    .bind(&key_id)
+    .execute(&e.st.db)
+    .await
+    .unwrap();
+    let values_before = count(&e, "SELECT COUNT(*) FROM vault_values").await;
+    let keys_before = count(&e, "SELECT COUNT(*) FROM vault_keys").await;
+    let r = apply(&e, &who, &id).await;
+    assert_error(
+        &r,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "server_only_to_client",
+    );
+    assert!(r.2["message"].as_str().unwrap().contains("PAYMENT_KEY"));
+    assert_eq!(
+        count(&e, "SELECT COUNT(*) FROM vault_values").await,
+        values_before
+    );
+    assert_eq!(
+        count(&e, "SELECT COUNT(*) FROM vault_keys").await,
+        keys_before
+    );
+    assert_eq!(count(&e, "SELECT COUNT(*) FROM vault_imports").await, 0);
+    assert!(audits(&e, "vault.imported").await.is_empty());
+    // A fresh preview is refused at once.
+    let r = preview(&e, &who, &text, json!({})).await;
+    assert_error(
+        &r,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "server_only_to_client",
+    );
+}
+
+#[tokio::test]
+async fn upload_over_256k_is_413() {
+    let (e, _owner, who) = shop_env().await;
+    let line = format!("PAYMENT_KEY={}\n", secret());
+    let mut text = line.repeat(import::TEXT_MAX / line.len() + 1);
+    assert!(text.len() > import::TEXT_MAX);
+    let r = acct::post(
+        &e.app,
+        PREVIEW,
+        &who,
+        json!({ "text": text, "prefix_map": {}, "source": "upload" }),
+    )
+    .await;
+    assert_error(&r, StatusCode::PAYLOAD_TOO_LARGE, "validation");
+    // Exactly 256 KiB is accepted.
+    text.truncate(import::TEXT_MAX);
+    let r = acct::post(
+        &e.app,
+        PREVIEW,
+        &who,
+        json!({ "text": text, "prefix_map": {}, "source": "upload" }),
+    )
+    .await;
+    assert_ok(&r, StatusCode::OK);
+    // NUL-only and comment-only texts are not `.env` files.
+    for bad in ["\0\0\0", "# only a comment\n\n", "not a dotenv file at all"] {
+        assert_error(
+            &preview(&e, &who, bad, json!({})).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "not_dotenv",
+        );
+    }
+    // A bad source or prefix map is a validation error.
+    let r = acct::post(
+        &e.app,
+        PREVIEW,
+        &who,
+        json!({ "text": "A=1", "prefix_map": {}, "source": "host" }),
+    )
+    .await;
+    assert_error(&r, StatusCode::BAD_REQUEST, "validation");
+    let r = preview(&e, &who, "A=1", json!({ "PRE_": "Not A Slug" })).await;
+    assert_error(&r, StatusCode::BAD_REQUEST, "validation");
+}
+
+#[tokio::test]
+async fn preview_expires_after_10_min() {
+    let (e, owner, _who) = shop_env().await;
+    let text = format!("PAYMENT_KEY={}\n", secret());
+    let who = login_secrets(&e, &owner).await;
+    let id = preview_id(&e, &who, &text, json!({})).await;
+    e.clock.advance(600);
+    // A fresh secrets window, so only the preview's age decides.
+    grant(&e, &who, aio_ops_auth::sessions::StepUp::Secrets).await;
+    let r = apply(&e, &who, &id).await;
+    assert_error(&r, StatusCode::GONE, "expired");
+    assert_eq!(count(&e, "SELECT COUNT(*) FROM vault_values").await, 0);
+    // Just inside the window it applies; the preview is then used up.
+    let id = preview_id(&e, &who, &text, json!({})).await;
+    e.clock.advance(299);
+    assert_ok(&apply(&e, &who, &id).await, StatusCode::OK);
+    assert_error(
+        &apply(&e, &who, &id).await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    );
+    // A newer preview replaces the older one.
+    let first = preview_id(&e, &who, &text, json!({})).await;
+    let second = preview_id(&e, &who, &text, json!({})).await;
+    assert_error(
+        &apply(&e, &who, &first).await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    );
+    assert_ok(&apply(&e, &who, &second).await, StatusCode::OK);
+    // Another user cannot apply someone else's preview.
+    let other = add(&e, "bob", true, false, false, false).await;
+    let other = login_secrets(&e, &other).await;
+    let id = preview_id(&e, &who, &text, json!({})).await;
+    assert_error(
+        &apply(&e, &other, &id).await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    );
+}
+
+#[tokio::test]
+async fn import_roles_and_stepup() {
+    let (e, owner, owner_s) = shop_env().await;
+    let text = format!("DEV_PAYMENT_KEY={}\n", secret());
+    let map = json!({ "DEV_": "development" });
+    // No secrets window: asked for one.
+    let plain = acct::login(&e, &owner).await;
+    assert_error(
+        &preview(&e, &plain, &text, map.clone()).await,
+        StatusCode::FORBIDDEN,
+        "secrets_required",
+    );
+    assert_error(
+        &apply(&e, &plain, "x").await,
+        StatusCode::FORBIDDEN,
+        "secrets_required",
+    );
+    // A Viewer never imports.
+    let viewer = add_with_role(&e, "vera", Role::Viewer, true, false, false, false).await;
+    let viewer = login_secrets(&e, &viewer).await;
+    assert_error(
+        &preview(&e, &viewer, &text, map.clone()).await,
+        StatusCode::FORBIDDEN,
+        "forbidden",
+    );
+    // An Operator imports into `operator_write_envs` (development) only.
+    let op = add_with_role(&e, "olga", Role::Operator, true, false, false, false).await;
+    let op = login_secrets(&e, &op).await;
+    let id = preview_id(&e, &op, &text, map.clone()).await;
+    assert_ok(&apply(&e, &op, &id).await, StatusCode::OK);
+    for (t, m) in [
+        (format!("PAYMENT_KEY={}", secret()), json!({})),
+        (
+            format!("PROD_PAYMENT_KEY={}", secret()),
+            json!({ "PROD_": "prod" }),
+        ),
+    ] {
+        let r = preview(&e, &op, &t, m).await;
+        assert_error(&r, StatusCode::FORBIDDEN, "forbidden");
+    }
+    // The policy is read again in the apply's transaction: an environment
+    // taken off `operator_write_envs` after the preview is refused.
+    let id = preview_id(&e, &op, "DEV_LOG_LEVEL=debug\n", map.clone()).await;
+    sqlx::query(
+        "UPDATE vault_projects SET policy = '{\"operator_write_envs\":[],\"cli_prod_requires_sudo\":true}'",
+    )
+    .execute(&e.st.db)
+    .await
+    .unwrap();
+    let before = count(&e, "SELECT COUNT(*) FROM vault_values").await;
+    assert_error(
+        &apply(&e, &op, &id).await,
+        StatusCode::FORBIDDEN,
+        "forbidden",
+    );
+    assert_eq!(count(&e, "SELECT COUNT(*) FROM vault_values").await, before);
+    // The owner may write anywhere.
+    let id = preview_id(
+        &e,
+        &owner_s,
+        &format!("PAYMENT_KEY={}", secret()),
+        json!({}),
+    )
+    .await;
+    assert_ok(&apply(&e, &owner_s, &id).await, StatusCode::OK);
+    // An apply under another project finds no preview.
+    let id = preview_id(&e, &owner_s, "LOG_LEVEL=info\n", json!({})).await;
+    let r = acct::post(
+        &e.app,
+        "/api/vault/projects/other/import/apply",
+        &owner_s,
+        json!({ "preview_id": id }),
+    )
+    .await;
+    assert_error(&r, StatusCode::NOT_FOUND, "not_found");
+}
+
+#[tokio::test]
+async fn purge_deletes_old_and_audits() {
+    let (e, _owner, who) = shop_env().await;
+    for _ in 0..2 {
+        let id = preview_id(&e, &who, &format!("PAYMENT_KEY={}\n", secret()), json!({})).await;
+        assert_ok(&apply(&e, &who, &id).await, StatusCode::OK);
+    }
+    let ids: Vec<(String, i64)> =
+        sqlx::query_as("SELECT id, created_at FROM vault_imports ORDER BY id")
+            .fetch_all(&e.st.db)
+            .await
+            .unwrap();
+    // Make the first one older.
+    sqlx::query("UPDATE vault_imports SET created_at = created_at - 100 WHERE id = ?")
+        .bind(&ids[0].0)
+        .execute(&e.st.db)
+        .await
+        .unwrap();
+    let now = ids[1].1 + import::KEEP_DAYS * 86_400 - 50;
+    // At exactly 90 days the row stays.
+    let r = import::purge_expired(
+        &e.st.db,
+        &e.st.audit,
+        ids[1].1 + import::KEEP_DAYS * 86_400 - 100,
+    )
+    .await
+    .unwrap();
+    assert_eq!(r.deleted, 0);
+    let r = import::purge_expired(&e.st.db, &e.st.audit, now)
+        .await
+        .unwrap();
+    assert_eq!((r.deleted, r.failed), (1, 0));
+    let left: Vec<String> = sqlx::query_scalar("SELECT id FROM vault_imports")
+        .fetch_all(&e.st.db)
+        .await
+        .unwrap();
+    assert_eq!(left, [ids[1].0.clone()]);
+    let purged = audits(&e, "vault.import_purged").await;
+    assert_eq!(purged.len(), 1);
+    assert_eq!(purged[0].0.as_deref(), Some(ids[0].0.as_str()));
+    assert_eq!(
+        purged[0].1,
+        json!({ "project": "shop", "source": "paste", "key_count": 1 })
+    );
+    let (kind, actor): (String, Option<String>) = sqlx::query_as(
+        "SELECT actor_kind, actor_id FROM audit_log WHERE action = 'vault.import_purged'",
+    )
+    .fetch_one(&e.st.db)
+    .await
+    .unwrap();
+    assert_eq!((kind.as_str(), actor.as_deref()), ("system", Some("vault")));
+    // A second run finds nothing more; the values themselves stay.
+    assert_eq!(
+        import::purge_expired(&e.st.db, &e.st.audit, now)
+            .await
+            .unwrap()
+            .deleted,
+        0
+    );
+    assert_eq!(value_rows(&e, "PAYMENT_KEY").await.len(), 2);
+    // A failed audit keeps the row for the next run.
+    common::block_audit(&e.st.db).await;
+    let later = now + 1_000;
+    let r = import::purge_expired(&e.st.db, &e.st.audit, later)
+        .await
+        .unwrap();
+    assert_eq!((r.deleted, r.failed), (0, 1));
+    common::unblock_audit(&e.st.db).await;
+    assert_eq!(count(&e, "SELECT COUNT(*) FROM vault_imports").await, 1);
+    let r = import::purge_expired(&e.st.db, &e.st.audit, later)
+        .await
+        .unwrap();
+    assert_eq!(r.deleted, 1);
+}
