@@ -1,0 +1,6 @@
+22 1 252:1 / / rw,relatime shared:1 - ext4 /dev/vda1 rw,errors=remount-ro
+35 22 252:1 /var/lib/docker /var/lib/docker rw,relatime shared:1 - ext4 /dev/vda1 rw,errors=remount-ro
+36 22 252:1 /srv/api/data /srv/api/data rw,relatime shared:1 - ext4 /dev/vda1 rw,errors=remount-ro
+37 22 8:17 / /mnt/my\040disk rw,relatime shared:50 - ext4 /dev/sdb1 rw
+38 22 8:17 /sub /srv/my\040disk/tab\011and\134slash rw,relatime shared:50 - ext4 /dev/sdb1 rw
+39 22 8:33 / /mnt/zfs\012pool rw,relatime - zfs tank/data rw,xattr,noacl
