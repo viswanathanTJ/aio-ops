@@ -1,17 +1,24 @@
 //! M4a agent backup ops: path rules, job table, staging dirs and the op
-//! handlers that need no systemd.
+//! handlers, with systemd replaced by an in-memory unit backend.
 
+use std::collections::HashMap;
 use std::fs;
+use std::io::Read as _;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use aio_ops_agent::backup::dirs::{self, Bases, Owner};
 use aio_ops_agent::backup::jobs::{JobKind, JobTable};
+use aio_ops_agent::backup::unit_spec::{PropValue, UnitSpec, render, unit_name};
+use aio_ops_agent::backup::units::{BoxFuture, UnitBackend, UnitError, UnitStatus};
 use aio_ops_agent::backup::{self, State, paths};
 use aio_ops_agent::{AgentCtx, AgentRoots, Peer};
 use aio_ops_proto::AgentError;
 use aio_ops_proto::backup::{
-    BackupOp, BackupResult, JobPhase, LocalRepo, Source, WorkerKind, WorkerStart,
+    BackupOp, BackupResult, JobPhase, JobState, LocalRepo, Source, WorkerKind, WorkerStart,
 };
 use aio_ops_proto::rooted::RootedPath;
 use aio_ops_proto::secret::SecretBytes;
@@ -19,6 +26,108 @@ use aio_ops_proto::secret::SecretBytes;
 const JOB: &str = "01JF3Q9V7K2M4N6P8R0S1T2W3X";
 const JOB2: &str = "01JF3Q9V7K2M4N6P8R0S1T2W3Y";
 const PEER: Peer = Peer { uid: 0 };
+const EXE: &str = "/usr/local/bin/aio-ops";
+
+/// What a unit was started with: its spec and everything read from stdin.
+#[derive(Debug, Clone)]
+struct Started {
+    spec: UnitSpec,
+    stdin: String,
+}
+
+/// systemd stand-in: records starts and stops and serves unit states set by
+/// the test. A started unit reads `active/running`; a stopped one vanishes.
+#[derive(Debug, Default)]
+struct FakeUnits {
+    unavailable: bool,
+    fail_start: bool,
+    started: Mutex<Vec<Started>>,
+    stopped: Mutex<Vec<String>>,
+    reset: Mutex<Vec<String>>,
+    units: Mutex<HashMap<String, UnitStatus>>,
+}
+
+fn unit_status(active: &str, sub: &str, result: &str, code: i32, status: i32) -> UnitStatus {
+    UnitStatus {
+        active_state: active.into(),
+        sub_state: sub.into(),
+        result: result.into(),
+        exec_main_code: code,
+        exec_main_status: status,
+        memory_peak: Some(123),
+    }
+}
+
+impl FakeUnits {
+    fn set(&self, name: &str, st: UnitStatus) {
+        self.units.lock().unwrap().insert(name.to_owned(), st);
+    }
+    fn started(&self) -> Vec<Started> {
+        self.started.lock().unwrap().clone()
+    }
+}
+
+impl UnitBackend for FakeUnits {
+    fn start<'a>(
+        &'a self,
+        spec: &'a UnitSpec,
+        stdin: OwnedFd,
+    ) -> BoxFuture<'a, Result<(), UnitError>> {
+        Box::pin(async move {
+            if self.unavailable {
+                return Err(UnitError::Unavailable);
+            }
+            if self.fail_start {
+                return Err(UnitError::Call("org.freedesktop.DBus.Error.Failed".into()));
+            }
+            let mut text = String::new();
+            fs::File::from(stdin).read_to_string(&mut text).unwrap();
+            self.set(
+                &spec.name,
+                unit_status("active", "running", "success", 0, 0),
+            );
+            self.started.lock().unwrap().push(Started {
+                spec: spec.clone(),
+                stdin: text,
+            });
+            Ok(())
+        })
+    }
+    fn stop<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), UnitError>> {
+        Box::pin(async move {
+            if self.unavailable {
+                return Err(UnitError::Unavailable);
+            }
+            self.stopped.lock().unwrap().push(name.to_owned());
+            self.units
+                .lock()
+                .unwrap()
+                .remove(name)
+                .map(|_| ())
+                .ok_or(UnitError::NotFound)
+        })
+    }
+    fn status<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<UnitStatus, UnitError>> {
+        Box::pin(async move {
+            if self.unavailable {
+                return Err(UnitError::Unavailable);
+            }
+            self.units
+                .lock()
+                .unwrap()
+                .get(name)
+                .cloned()
+                .ok_or(UnitError::NotFound)
+        })
+    }
+    fn reset_failed<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), UnitError>> {
+        Box::pin(async move {
+            self.reset.lock().unwrap().push(name.to_owned());
+            self.units.lock().unwrap().remove(name);
+            Ok(())
+        })
+    }
+}
 
 fn rp(root_id: u16, rel: &str) -> RootedPath {
     RootedPath {
@@ -50,6 +159,7 @@ fn temp_bases(t: &Path) -> Bases {
         self_copy: t.join("self-copy"),
         restore: t.join("restore"),
         self_copy_owner: Owner::Ids(me.uid(), me.gid()),
+        repo_owner: Owner::Ids(me.uid(), me.gid()),
         base_owner_uid: me.uid(),
     };
     for d in [&b.self_copy, &b.restore] {
@@ -60,8 +170,12 @@ fn temp_bases(t: &Path) -> Bases {
 }
 
 fn ctx_with(roots: AgentRoots, bases: Bases) -> AgentCtx {
+    ctx_with_units(roots, bases, Arc::new(FakeUnits::default()))
+}
+
+fn ctx_with_units(roots: AgentRoots, bases: Bases, units: Arc<FakeUnits>) -> AgentCtx {
     let mut ctx = AgentCtx::new(roots.clone());
-    ctx.backup = State::with_bases(&roots, bases);
+    ctx.backup = State::with_parts(&roots, bases, Some(PathBuf::from(EXE)), units);
     ctx
 }
 
@@ -333,34 +447,6 @@ async fn self_copy_prepare_idempotent_0700() {
     ));
 }
 
-#[tokio::test]
-async fn job_status_and_cancel() {
-    let t = tempfile::tempdir().unwrap();
-    let ctx = ctx_with(AgentRoots::default(), temp_bases(t.path()));
-    let status = |j: &str| BackupOp::JobStatus { job_id: j.into() };
-    let cancel = |j: &str| BackupOp::JobCancel { job_id: j.into() };
-    let BackupResult::Job(s) = run(&ctx, status(JOB)).await.unwrap() else {
-        panic!("expected Job");
-    };
-    assert_eq!((s.job_id.as_str(), s.state), (JOB, JobPhase::Unknown));
-    assert_eq!(run(&ctx, cancel(JOB)).await.unwrap(), BackupResult::Done);
-    for op in [status("bad"), cancel("bad")] {
-        assert!(matches!(
-            run(&ctx, op).await.unwrap_err(),
-            AgentError::BadRequest(_)
-        ));
-    }
-
-    let _g = ctx.backup.jobs().try_start(JOB, JobKind::Worker).unwrap();
-    let BackupResult::Job(s) = run(&ctx, status(JOB)).await.unwrap() else {
-        panic!("expected Job");
-    };
-    assert_eq!(s.state, JobPhase::Running);
-    // No systemd connection yet: a worker cannot be stopped, so say so.
-    let e = run(&ctx, cancel(JOB)).await.unwrap_err();
-    assert_eq!(reason(&e).0, "systemd_unavailable");
-}
-
 fn worker_start(
     job_id: &str,
     sources: Vec<Source>,
@@ -373,79 +459,385 @@ fn worker_start(
         sources,
         local_repos,
         include_local_key: false,
-        nonce: SecretBytes::from((0..n).map(|i| i as u8 ^ 0x5a).collect::<Vec<u8>>()),
+        nonce: SecretBytes::from(nonce(n)),
     })
 }
 
-#[tokio::test]
-async fn worker_start_validates_then_refuses_without_systemd() {
-    let t = tempfile::tempdir().unwrap();
-    let root = t.path().join("root");
-    fs::create_dir_all(root.join("app")).unwrap();
-    let roots = roots_with_backup(vec![root]);
-    let ctx = ctx_with(roots, temp_bases(t.path()));
-    let repo = |name: &str| LocalRepo {
+/// A nonce built at run time.
+fn nonce(n: usize) -> Vec<u8> {
+    (0..n).map(|i| i as u8 ^ 0x5a).collect()
+}
+
+fn repo(name: &str) -> LocalRepo {
+    LocalRepo {
         root_id: 0,
         name: name.into(),
-    };
-    let src = vec![
-        Source::Path(rp(0, "app")),
-        Source::SelfData { job_id: JOB.into() },
-    ];
+    }
+}
 
-    let e = run(&ctx, worker_start(JOB, src.clone(), vec![repo("main")], 32))
+/// A backup root with an `app` dir and a local repo root (0711), both
+/// owned by the test user.
+fn worker_roots(t: &Path) -> AgentRoots {
+    let root = t.join("root");
+    let repos = t.join("repos");
+    fs::create_dir_all(root.join("app")).unwrap();
+    fs::create_dir_all(&repos).unwrap();
+    fs::set_permissions(&repos, fs::Permissions::from_mode(0o711)).unwrap();
+    AgentRoots {
+        backup_roots: vec![root],
+        local_repo_roots: vec![repos],
+        ..AgentRoots::default()
+    }
+}
+
+fn app() -> Vec<Source> {
+    vec![Source::Path(rp(0, "app"))]
+}
+
+async fn status(ctx: &AgentCtx, job_id: &str) -> JobState {
+    match run(
+        ctx,
+        BackupOp::JobStatus {
+            job_id: job_id.into(),
+        },
+    )
+    .await
+    .unwrap()
+    {
+        BackupResult::Job(s) => s,
+        other => panic!("expected Job, got {other:?}"),
+    }
+}
+
+async fn cancel(ctx: &AgentCtx, job_id: &str) -> Result<BackupResult, AgentError> {
+    run(
+        ctx,
+        BackupOp::JobCancel {
+            job_id: job_id.into(),
+        },
+    )
+    .await
+}
+
+/// Let the unit watcher poll: yield to it and advance the paused clock in
+/// steps until it has recorded an outcome for `job_id`.
+async fn let_watcher_poll(ctx: &AgentCtx, job_id: &str) {
+    for _ in 0..20 {
+        if ctx.backup.jobs().outcome(job_id).is_some() {
+            return;
+        }
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(500)).await;
+    }
+    panic!("watcher recorded no outcome for {job_id}");
+}
+
+fn binds(spec: &UnitSpec, prop: &str) -> Vec<String> {
+    match spec.get(prop) {
+        Some(PropValue::Binds(b)) => b.iter().map(|b| b.0.clone()).collect(),
+        other => panic!("{prop}: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn worker_start_starts_the_sandboxed_unit() {
+    let t = tempfile::tempdir().unwrap();
+    let roots = worker_roots(t.path());
+    let units = Arc::new(FakeUnits::default());
+    let ctx = ctx_with_units(
+        roots.clone(),
+        temp_bases(&t.path().join("b")),
+        units.clone(),
+    );
+
+    let got = run(&ctx, worker_start(JOB, app(), vec![repo("main")], 32))
+        .await
+        .unwrap();
+    assert_eq!(got, BackupResult::Started { job_id: JOB.into() });
+    let started = units.started();
+    assert_eq!(started.len(), 1);
+    let s = &started[0];
+    assert_eq!(s.spec.name, unit_name(JOB));
+
+    // The nonce reaches the worker's stdin as hex plus a newline, and only
+    // there.
+    let hex: String = nonce(32).iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(s.stdin, format!("{hex}\n"));
+    assert!(!render(&s.spec).to_ascii_lowercase().contains(&hex));
+
+    // Canonical source bound read-only, the new repo dir bound read-write.
+    let app_dir = fs::canonicalize(roots.backup_roots[0].join("app")).unwrap();
+    assert!(binds(&s.spec, "BindReadOnlyPaths").contains(&app_dir.to_string_lossy().into_owned()));
+    let repo_dir = roots.local_repo_roots[0].join("main");
+    assert!(binds(&s.spec, "BindPaths").contains(&repo_dir.to_string_lossy().into_owned()));
+    assert_eq!(fs::metadata(&repo_dir).unwrap().mode() & 0o7777, 0o700);
+    assert!(matches!(
+        s.spec.get("ExecStart"),
+        Some(PropValue::Exec(e)) if e[0].0 == EXE
+    ));
+    assert!(matches!(s.spec.get("AllowedCPUs"), Some(PropValue::Bytes(b)) if !b.is_empty()));
+
+    // The job holds the worker slot.
+    assert_eq!(ctx.backup.jobs().kind(JOB), Some(JobKind::Worker));
+    assert_eq!(status(&ctx, JOB).await.state, JobPhase::Running);
+    let e = run(&ctx, worker_start(JOB2, app(), vec![], 32))
+        .await
+        .unwrap_err();
+    assert_eq!(e, AgentError::Busy);
+    assert_eq!(units.started().len(), 1);
+}
+
+#[tokio::test]
+async fn worker_outcome_comes_from_the_unit_and_is_kept() {
+    let t = tempfile::tempdir().unwrap();
+    let units = Arc::new(FakeUnits::default());
+    let ctx = ctx_with_units(
+        worker_roots(t.path()),
+        temp_bases(&t.path().join("b")),
+        units.clone(),
+    );
+    tokio::time::pause();
+
+    run(&ctx, worker_start(JOB, app(), vec![], 32))
+        .await
+        .unwrap();
+    units.set(
+        &unit_name(JOB),
+        unit_status("active", "exited", "success", 1, 0),
+    );
+    let_watcher_poll(&ctx, JOB).await;
+    let s = status(&ctx, JOB).await;
+    assert_eq!(
+        (s.state, s.exit_status, s.memory_peak_bytes),
+        (JobPhase::Succeeded, Some(0), Some(123))
+    );
+    // The ended unit is released, the slot is free, staging may go.
+    assert!(units.stopped.lock().unwrap().contains(&unit_name(JOB)));
+    assert_eq!(ctx.backup.jobs().running(), 0);
+    let op = BackupOp::StagingRemove { job_id: JOB.into() };
+    assert_eq!(run(&ctx, op).await.unwrap(), BackupResult::Done);
+    // The outcome stays readable.
+    assert_eq!(status(&ctx, JOB).await.state, JobPhase::Succeeded);
+
+    // A failing worker: its exit status, and the failed unit is reset.
+    run(&ctx, worker_start(JOB2, app(), vec![], 32))
+        .await
+        .unwrap();
+    units.set(
+        &unit_name(JOB2),
+        unit_status("failed", "failed", "exit-code", 1, 3),
+    );
+    let_watcher_poll(&ctx, JOB2).await;
+    let s = status(&ctx, JOB2).await;
+    assert_eq!((s.state, s.exit_status), (JobPhase::Failed, Some(3)));
+    assert!(units.reset.lock().unwrap().contains(&unit_name(JOB2)));
+}
+
+#[tokio::test]
+async fn worker_cancel_stops_the_unit() {
+    let t = tempfile::tempdir().unwrap();
+    let units = Arc::new(FakeUnits::default());
+    let ctx = ctx_with_units(
+        worker_roots(t.path()),
+        temp_bases(&t.path().join("b")),
+        units.clone(),
+    );
+    tokio::time::pause();
+
+    run(&ctx, worker_start(JOB, app(), vec![], 32))
+        .await
+        .unwrap();
+    assert_eq!(cancel(&ctx, JOB).await.unwrap(), BackupResult::Done);
+    assert_eq!(*units.stopped.lock().unwrap(), [unit_name(JOB)]);
+    let_watcher_poll(&ctx, JOB).await;
+    assert_eq!(status(&ctx, JOB).await.state, JobPhase::Cancelled);
+    assert_eq!(cancel(&ctx, JOB).await.unwrap(), BackupResult::Done);
+    assert_eq!(units.stopped.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn unknown_jobs_and_units_left_by_an_earlier_agent() {
+    let t = tempfile::tempdir().unwrap();
+    let units = Arc::new(FakeUnits::default());
+    let ctx = ctx_with_units(AgentRoots::default(), temp_bases(t.path()), units.clone());
+    let s = status(&ctx, JOB).await;
+    assert_eq!((s.job_id.as_str(), s.state), (JOB, JobPhase::Unknown));
+    assert_eq!(cancel(&ctx, JOB).await.unwrap(), BackupResult::Done);
+    for op in [
+        BackupOp::JobStatus {
+            job_id: "bad".into(),
+        },
+        BackupOp::JobCancel {
+            job_id: "bad".into(),
+        },
+    ] {
+        assert!(matches!(
+            run(&ctx, op).await.unwrap_err(),
+            AgentError::BadRequest(_)
+        ));
+    }
+
+    // An ended unit nobody watched: reported, recorded and released.
+    units.set(
+        &unit_name(JOB2),
+        unit_status("active", "exited", "success", 1, 0),
+    );
+    let s = status(&ctx, JOB2).await;
+    assert_eq!((s.state, s.exit_status), (JobPhase::Succeeded, Some(0)));
+    assert!(units.stopped.lock().unwrap().contains(&unit_name(JOB2)));
+    assert!(ctx.backup.jobs().outcome(JOB2).is_some());
+
+    // A running one is taken over: it holds the worker slot again.
+    let j3 = "01JF3Q9V7K2M4N6P8R0S1T2W30";
+    units.set(
+        &unit_name(j3),
+        unit_status("active", "running", "success", 0, 0),
+    );
+    assert_eq!(status(&ctx, j3).await.state, JobPhase::Running);
+    assert_eq!(ctx.backup.jobs().kind(j3), Some(JobKind::Worker));
+}
+
+#[tokio::test]
+async fn worker_start_without_systemd_refuses_and_frees_the_slot() {
+    let t = tempfile::tempdir().unwrap();
+    let roots = worker_roots(t.path());
+    let bases = temp_bases(&t.path().join("b"));
+    let units = Arc::new(FakeUnits {
+        unavailable: true,
+        ..FakeUnits::default()
+    });
+    let ctx = ctx_with_units(roots.clone(), bases.clone(), units.clone());
+    let e = run(&ctx, worker_start(JOB, app(), vec![], 32))
         .await
         .unwrap_err();
     assert_eq!(reason(&e).0, "systemd_unavailable");
+    assert_eq!(ctx.backup.jobs().running(), 0);
+    // A running worker cannot be stopped without systemd: say so.
+    let _g = ctx.backup.jobs().try_start(JOB2, JobKind::Worker).unwrap();
+    assert_eq!(
+        reason(&cancel(&ctx, JOB2).await.unwrap_err()).0,
+        "systemd_unavailable"
+    );
+
+    // No resolved binary: refused before any slot is taken.
+    let mut ctx = AgentCtx::new(roots.clone());
+    ctx.backup = State::with_parts(&roots, bases, None, Arc::new(FakeUnits::default()));
+    let e = run(&ctx, worker_start(JOB, app(), vec![], 32))
+        .await
+        .unwrap_err();
+    assert_eq!(reason(&e).0, "systemd_unavailable");
+    assert_eq!(ctx.backup.jobs().running(), 0);
+}
+
+#[tokio::test]
+async fn worker_start_validates_its_inputs() {
+    let t = tempfile::tempdir().unwrap();
+    let units = Arc::new(FakeUnits::default());
+    let ctx = ctx_with_units(
+        worker_roots(t.path()),
+        temp_bases(&t.path().join("b")),
+        units.clone(),
+    );
+    let with = |f: &dyn Fn(&mut WorkerStart)| {
+        let BackupOp::WorkerStart(mut w) = worker_start(JOB, app(), vec![], 32) else {
+            unreachable!()
+        };
+        f(&mut w);
+        BackupOp::WorkerStart(w)
+    };
     let bad = [
-        worker_start("bad", src.clone(), vec![], 32),
-        worker_start(JOB, src.clone(), vec![], 31),
-        worker_start(JOB, src.clone(), vec![repo("Main")], 32),
+        worker_start("bad", app(), vec![], 32),
+        worker_start(JOB, app(), vec![], 31),
+        worker_start(JOB, app(), vec![repo("Main")], 32),
         worker_start(
             JOB,
             vec![Source::SelfData { job_id: "x".into() }],
             vec![],
             32,
         ),
+        // The local key only with a SelfData source.
+        with(&|w| w.include_local_key = true),
+        // A backup needs a source; a probe takes none.
+        worker_start(JOB, vec![], vec![], 32),
+        with(&|w| w.kind = WorkerKind::Probe),
     ];
     for op in bad {
-        assert!(matches!(
-            run(&ctx, op).await.unwrap_err(),
-            AgentError::BadRequest(_)
-        ));
+        let e = run(&ctx, op).await.unwrap_err();
+        assert!(matches!(e, AgentError::BadRequest(_)), "{e:?}");
     }
-    let e = run(
-        &ctx,
-        worker_start(JOB, vec![Source::Path(rp(0, "nope/../x"))], vec![], 32),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(reason(&e).0, "path_denied");
-}
-
-#[tokio::test]
-async fn worker_start_unknown_repo_root_and_rate_limit() {
-    let t = tempfile::tempdir().unwrap();
-    let ctx = ctx_with(AgentRoots::default(), temp_bases(t.path()));
     let unknown_repo_root = LocalRepo {
         root_id: 7,
         name: "main".into(),
     };
-    let e = run(&ctx, worker_start(JOB, vec![], vec![unknown_repo_root], 32))
+    let e = run(&ctx, worker_start(JOB, app(), vec![unknown_repo_root], 32))
         .await
         .unwrap_err();
     assert_eq!(reason(&e), ("path_denied", "unknown_root"));
-    for _ in 0..5 {
-        let e = run(&ctx, worker_start(JOB, vec![], vec![], 32))
+    for (rel, detail) in [("nope/../x", "invalid"), ("missing", "not_found")] {
+        let e = run(
+            &ctx,
+            worker_start(JOB, vec![Source::Path(rp(0, rel))], vec![], 32),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(reason(&e), ("path_denied", detail));
+    }
+    assert_eq!(ctx.backup.jobs().running(), 0);
+    assert!(units.started().is_empty());
+
+    // A probe with only a repo starts, with no capabilities.
+    let probe = with(&|w| {
+        w.kind = WorkerKind::Probe;
+        w.sources.clear();
+        w.local_repos = vec![repo("main")];
+    });
+    run(&ctx, probe).await.unwrap();
+    assert_eq!(
+        units.started()[0].spec.get("AmbientCapabilities"),
+        Some(&PropValue::U64(0))
+    );
+}
+
+#[tokio::test]
+async fn busy_retries_do_not_burn_rate_limit_tokens() {
+    let t = tempfile::tempdir().unwrap();
+    let roots = worker_roots(t.path());
+    let bases = temp_bases(&t.path().join("b"));
+    let ctx = ctx_with(roots.clone(), bases.clone());
+    let g = ctx.backup.jobs().try_start(JOB2, JobKind::Worker).unwrap();
+    for _ in 0..10 {
+        let e = run(&ctx, worker_start(JOB, app(), vec![], 32))
             .await
             .unwrap_err();
-        assert_eq!(reason(&e).0, "systemd_unavailable");
+        assert_eq!(e, AgentError::Busy);
     }
-    // Six calls so far: the 6/min bucket is empty.
-    let e = run(&ctx, worker_start(JOB, vec![], vec![], 32))
+    drop(g);
+    assert!(matches!(
+        run(&ctx, worker_start(JOB, app(), vec![], 32)).await,
+        Ok(BackupResult::Started { .. })
+    ));
+
+    // Real attempts do take tokens: six failed starts empty the bucket, and
+    // each one frees its slot.
+    let failing = Arc::new(FakeUnits {
+        fail_start: true,
+        ..FakeUnits::default()
+    });
+    let ctx = ctx_with_units(roots, bases, failing.clone());
+    for _ in 0..6 {
+        let e = run(&ctx, worker_start(JOB, app(), vec![], 32))
+            .await
+            .unwrap_err();
+        assert!(matches!(e, AgentError::Internal(_)), "{e:?}");
+        assert_eq!(ctx.backup.jobs().running(), 0);
+    }
+    let e = run(&ctx, worker_start(JOB, app(), vec![], 32))
         .await
         .unwrap_err();
     assert_eq!(reason(&e).0, "rate_limited");
+    assert_eq!(ctx.backup.jobs().running(), 0);
+    // Each failed start was followed by a best-effort stop of its unit.
+    assert_eq!(*failing.stopped.lock().unwrap(), vec![unit_name(JOB); 6]);
 }
 
 /// A base swapped for a symlink, a foreign-owned base or a base others can
