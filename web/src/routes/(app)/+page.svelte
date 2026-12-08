@@ -13,6 +13,7 @@
   import HostResources from '#lib/observe/overview/HostResources.svelte';
   import RecentActivity from '#lib/observe/overview/RecentActivity.svelte';
   import Tiles from '#lib/observe/overview/Tiles.svelte';
+  import { overviewTiming } from '#lib/observe/overview/timing.ts';
   import { onMount } from 'svelte';
 
   let host = $state<HostInfo | null>(null);
@@ -72,6 +73,20 @@
     }
   }
 
+  /** The sparklines show the last hour. */
+  const SPARK_WINDOW_S = 3600;
+  /**
+   * At 1h and 24h the sparkline keys ride along in the Resources request and the last hour is cut
+   * from it, so a page load costs one series request, not two (the server's per-IP request budget
+   * is shared by every asset and API call of a page load).
+   */
+  const sharesSparks = (r: Range) => r === '1h' || r === '24h';
+
+  function lastHour(res: SeriesResponse): SeriesResponse {
+    const n = Math.max(2, Math.ceil(SPARK_WINDOW_S / Math.max(1, res.step_s)));
+    return { ...res, series: res.series.map((s) => ({ ...s, points: s.points.slice(-n) })) };
+  }
+
   async function loadSparks(): Promise<void> {
     try {
       sparks = await getSeries(SPARK_KEYS, '1h', { background: true });
@@ -82,8 +97,11 @@
 
   /** `background` from the poll; a range change by the user is a foreground request. */
   async function loadResources(r: Range, background: boolean): Promise<void> {
+    const withSparks = sharesSparks(r);
     try {
-      const res = await getSeries(RES_KEYS, r, background ? { background: true } : undefined);
+      const keys = withSparks ? [...RES_KEYS, 'host.net.'] : RES_KEYS;
+      const res = await getSeries(keys, r, background ? { background: true } : undefined);
+      if (withSparks) sparks = lastHour(res);
       if (r !== range) return; // the range changed while this was in flight
       resources = res;
       resourcesRange = r;
@@ -97,13 +115,20 @@
   }
 
   async function tick(): Promise<void> {
-    await Promise.all([loadSummary(), loadSparks(), loadResources(range, true)]);
+    const r = range;
+    await Promise.all([loadSummary(), loadResources(r, true), sharesSparks(r) ? null : loadSparks()]);
   }
 
   onMount(() => {
-    const l = createLive(tick);
-    live = l;
-    return () => l.stop();
+    let l: Live | undefined;
+    const start = setTimeout(() => {
+      l = createLive(tick);
+      live = l;
+    }, overviewTiming.firstTickMs);
+    return () => {
+      clearTimeout(start);
+      l?.stop();
+    };
   });
 
   // The poll loads the first range; only a later change by the user requests here.
@@ -172,6 +197,6 @@
   </section>
 {/if}
 
-<RecentActivity />
+<RecentActivity ready={summary !== null || summaryFailed} />
 
 <Slot surface="dashboard" ctx={{ role }} />

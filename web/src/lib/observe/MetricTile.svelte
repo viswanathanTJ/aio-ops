@@ -86,7 +86,7 @@
   }
   .sub {
     font-size: var(--b-t-xs);
-    color: var(--b-ink-3);
+    color: var(--b-ink-2);
     overflow-wrap: anywhere;
   }
   .spark {

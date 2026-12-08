@@ -50,6 +50,9 @@
     </div>
   {:else if failed}
     <p class="muted unavailable">{t('observe.overview.unavailable')}</p>
+  {:else}
+    <!-- Holds the chart's height while it loads, so the cards below do not jump. -->
+    <div class="placeholder" aria-hidden="true"></div>
   {/if}
 </section>
 
@@ -92,5 +95,8 @@
   }
   .unavailable {
     margin: 0;
+  }
+  .placeholder {
+    height: 220px;
   }
 </style>

@@ -4,7 +4,7 @@
   import type { components } from '#lib/api/schema.d.ts';
   import Icon from '#lib/components/Icon.svelte';
   import { en, t, type MessageKey } from '#lib/i18n/en.ts';
-  import { onMount } from 'svelte';
+  import { onDestroy } from 'svelte';
   import { getEvents, type EventItem } from '../api.ts';
   import { ago } from '../format.ts';
 
@@ -22,7 +22,7 @@
 
   type Row = { key: string; ts: number; icon: string; tone: string; text: string; source: string };
 
-  const p: { now?: () => number } = $props();
+  const p: { now?: () => number; ready?: boolean } = $props();
 
   let rows = $state<Row[] | null>(null);
   let failed = $state(false);
@@ -86,14 +86,37 @@
     rows = merge(events ?? [], audit ?? []);
   }
 
-  onMount(() => {
-    void load();
+  let box = $state<HTMLElement>();
+
+  // The card sits below the fold on most screens, so it loads when it scrolls into view: a page
+  // load then stays within the server's per-IP request budget, which every asset and API call of
+  // the page shares. It starts watching once the page above has its data (`ready`), so the cards
+  // above have their real height. Without IntersectionObserver (old browsers, jsdom) it loads at once.
+  let started = false;
+  let io: IntersectionObserver | undefined;
+  onDestroy(() => io?.disconnect());
+  $effect(() => {
+    if (started || !box) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      started = true;
+      void load();
+      return;
+    }
+    if (!(p.ready ?? true)) return;
+    started = true;
+    const watcher = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
+      watcher.disconnect();
+      void load();
+    });
+    watcher.observe(box);
+    io = watcher;
   });
 
   const nowS = () => (p.now ? p.now() : Date.now() / 1000);
 </script>
 
-<section class="card" aria-labelledby="recent-activity-title">
+<section class="card" aria-labelledby="recent-activity-title" bind:this={box}>
   <div class="card-head">
     <h2 id="recent-activity-title">{t('observe.activity.title')}</h2>
     <span class="grow"></span>

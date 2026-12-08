@@ -20,6 +20,7 @@ import { resetHealth } from '#lib/health.svelte.ts';
 import { getEvents, getSeries, getSummary, type MetricsSummary, type SeriesResponse } from '#lib/observe/api.ts';
 import Page from '../../../routes/(app)/+page.svelte';
 import Greeting from './Greeting.svelte';
+import { overviewTiming } from './timing.ts';
 
 const GB = 1024 ** 3;
 const MB = 1024 ** 2;
@@ -66,15 +67,17 @@ const RES: Record<string, SeriesResponse['resolution']> = { '1h': 'raw', '24h': 
 const host = { hostname: 'box-1', os: 'Linux 6', kernel: '6.1.0', arch: 'x86_64', uptime_s: 93784 };
 
 beforeEach(() => {
+  overviewTiming.firstTickMs = 0;
   vi.resetAllMocks();
   resetHealth();
   vi.mocked(getHealth).mockResolvedValue({ status: 'ok', version: '0.0.0', agent: 'up' });
   vi.mocked(getHost).mockResolvedValue(host);
   vi.mocked(getSummary).mockResolvedValue(summary());
   vi.mocked(getSeries).mockImplementation(async (keys, range) =>
-    keys.includes('host.net.')
-      ? series(['host.cpu.total', 'host.net.eth0.rx_bps', 'host.net.eth0.tx_bps'], 'raw')
-      : series(keys, RES[range])
+    series(
+      keys.flatMap((k) => (k === 'host.net.' ? ['host.net.eth0.rx_bps', 'host.net.eth0.tx_bps'] : [k])),
+      RES[range]
+    )
   );
   vi.mocked(getEvents).mockResolvedValue({ items: [], next_cursor: null });
   vi.mocked(api).mockResolvedValue({ entries: [], next_cursor: null });
@@ -117,7 +120,9 @@ describe('overview page', () => {
     render(Page);
     const region = await screen.findByRole('region', { name: 'Resources' });
     await waitFor(() =>
-      expect(getSeries).toHaveBeenCalledWith(['host.cpu.total', 'host.mem.used_pct'], '24h', { background: true })
+      expect(getSeries).toHaveBeenCalledWith(['host.cpu.total', 'host.mem.used_pct', 'host.net.'], '24h', {
+        background: true
+      })
     );
     expect(await within(region).findByText('1 min')).toBeVisible();
     const before = vi.mocked(getSeries).mock.calls.length;
@@ -131,6 +136,42 @@ describe('overview page', () => {
     expect(call[2]?.background).not.toBe(true); // a range change is a foreground request
     expect(await within(region).findByText('1 h')).toBeVisible();
     expect(within(region).getByRole('radio', { name: '30d' })).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('page_load_makes_one_request_per_observe_endpoint', async () => {
+    const { container } = render(Page);
+    await screen.findByText('23 %');
+    await screen.findByText('box-1');
+    await waitFor(() => expect(container.querySelectorAll('svg.spark')).toHaveLength(2));
+    // One summary and one series request (the sparklines share it at 24h), events and audit once.
+    expect(getSummary).toHaveBeenCalledTimes(1);
+    expect(getSeries).toHaveBeenCalledTimes(1);
+    expect(getEvents).toHaveBeenCalledTimes(1);
+    expect(api).toHaveBeenCalledTimes(1);
+  });
+
+  it('first_tick_waits_after_mount_and_is_cancelled_by_leaving', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    try {
+      overviewTiming.firstTickMs = 1000;
+      const view = render(Page);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(getSummary).not.toHaveBeenCalled();
+      expect(getSeries).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(getSummary).toHaveBeenCalledTimes(1);
+      expect(getSeries).toHaveBeenCalledTimes(1);
+      view.unmount();
+
+      vi.mocked(getSummary).mockClear();
+      const left = render(Page);
+      await vi.advanceTimersByTimeAsync(500);
+      left.unmount();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(getSummary).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('host_resources_failed_range_change_drops_the_old_chart', async () => {
@@ -198,6 +239,35 @@ describe('overview page', () => {
     expect(screen.getAllByRole('alert')).toHaveLength(1);
     expect(screen.queryByText('Hostname')).toBeNull();
     expect(getHost).not.toHaveBeenCalled();
+  });
+
+  it('recent_activity_waits_until_near_the_viewport', async () => {
+    let fire: (hit: boolean) => void = () => {};
+    let disconnected = false;
+    class FakeIO {
+      constructor(cb: (e: { isIntersecting: boolean }[]) => void) {
+        fire = (hit) => cb([{ isIntersecting: hit }]);
+      }
+      observe() {}
+      disconnect() {
+        disconnected = true;
+      }
+    }
+    vi.stubGlobal('IntersectionObserver', FakeIO);
+    try {
+      render(Page);
+      await screen.findByText('23 %');
+      expect(getEvents).not.toHaveBeenCalled();
+      expect(api).not.toHaveBeenCalled();
+      fire(false);
+      expect(getEvents).not.toHaveBeenCalled();
+      fire(true);
+      await waitFor(() => expect(api).toHaveBeenCalledWith('GET', '/api/audit?limit=8'));
+      expect(getEvents).toHaveBeenCalledTimes(1);
+      expect(disconnected).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('observe_failures_render_muted_unavailable_without_alert', async () => {
