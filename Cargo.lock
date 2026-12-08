@@ -232,13 +232,19 @@ dependencies = [
  "aio-ops-observe-api",
  "aio-ops-proto",
  "aio-ops-secrets",
+ "getrandom 0.4.3",
+ "nix",
  "serde",
+ "serde_json",
  "sqlx",
+ "subtle",
  "tempfile",
  "thiserror 2.0.21",
  "time",
  "tokio",
+ "tracing",
  "ulid",
+ "zeroize",
 ]
 
 [[package]]
@@ -483,6 +489,7 @@ dependencies = [
 name = "aio-ops-test-support"
 version = "0.1.0"
 dependencies = [
+ "aio-ops-backup",
  "aio-ops-proto",
  "aio-ops-server",
  "serde",

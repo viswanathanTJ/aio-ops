@@ -5,9 +5,15 @@
 //! caller (a server route, the executor or the CLI) owns the transaction and
 //! writes its audit row in it. This crate never depends on the server or on
 //! the worker-side engine crate.
+//!
+//! [`worker_proto`], [`nonce`] and [`socket`] are the server's half of the
+//! worker protocol over `backup.sock`.
 
 pub mod ids;
+pub mod nonce;
 pub mod repo;
+pub mod socket;
+pub mod worker_proto;
 
 pub use repo::destinations::DestinationRow;
 pub use repo::plans::PlanRow;
