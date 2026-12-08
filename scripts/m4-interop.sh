@@ -34,6 +34,7 @@ else
   CT=docker
 fi
 command -v "$CT" >/dev/null || { echo "m4-interop: $CT not found" >&2; exit 2; }
+command -v jq >/dev/null || { echo "m4-interop: jq is required" >&2; exit 2; }
 
 if [[ -n ${M4_INTEROP_SCRATCH:-} ]]; then
   SCRATCH=$M4_INTEROP_SCRATCH
@@ -41,9 +42,11 @@ elif [[ -d /data/v2k-ops-m4a-scratch ]]; then
   SCRATCH=/data/v2k-ops-m4a-scratch
 else
   SCRATCH=$(mktemp -d)
+  OWN_SCRATCH=1
 fi
 RUN=$SCRATCH/interop-run
 FIXTURE=$RUN/fixture
+rm -rf "$RUN" 2>/dev/null || { command -v podman >/dev/null && podman unshare rm -rf "$RUN"; } || true
 mkdir -p "$RUN"
 chmod 700 "$RUN"
 
@@ -73,6 +76,7 @@ cleanup() {
   "$CT" volume rm -f aio-m4a-spike-s3data >/dev/null 2>&1
   "$CT" network rm -f aio-m4a-spike-net >/dev/null 2>&1
   rm -rf "$RUN" 2>/dev/null || { [[ $CT == podman ]] && podman unshare rm -rf "$RUN"; }
+  [[ -z ${OWN_SCRATCH:-} ]] || rmdir "$SCRATCH" 2>/dev/null
   [[ $rc -eq 0 ]] || echo "m4-interop: FAILED (exit $rc)" >&2
   exit "$rc"
 }
