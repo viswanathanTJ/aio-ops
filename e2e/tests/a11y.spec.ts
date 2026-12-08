@@ -4,7 +4,7 @@ import { en } from '../../web/src/lib/i18n/en.ts';
 import { confirmSudo, ensureOwner, openAccount, signIn, signOut, signin } from '../fixtures/owner.ts';
 import { createInvite, displayNameOf } from '../fixtures/invite.ts';
 import { collectCspViolations, expect, expectNoThirdPartyRequests, test } from '../fixtures/server.ts';
-import { templateRegex, type CspViolation } from '../fixtures/helpers.ts';
+import { settleAnimations, templateRegex, type CspViolation } from '../fixtures/helpers.ts';
 import { tamperAuditRow } from '../fixtures/tamper.ts';
 import { totp } from '../fixtures/totp.ts';
 import { addAuthenticator } from '../fixtures/webauthn.ts';
@@ -42,14 +42,7 @@ function scanner(page: Page) {
     async scan(label: string) {
       await page.waitForLoadState('networkidle');
       // The brand screens fade in: axe reads colours mid-fade as low contrast, so let every finite animation end.
-      await page.evaluate(() =>
-        Promise.all(
-          document
-            .getAnimations()
-            .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
-            .map((a) => a.finished.catch(() => undefined))
-        )
-      );
+      await settleAnimations(page);
       const { violations } = await new AxeBuilder({ page }).withTags(TAGS).analyze();
       for (const v of violations) {
         if (v.impact === 'serious' || v.impact === 'critical') {

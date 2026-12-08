@@ -8,6 +8,7 @@ import { expect, test } from '../fixtures/server.ts';
 import { addAuthenticator } from '../fixtures/webauthn.ts';
 import { totp } from '../fixtures/totp.ts';
 import { navTo } from './m0d-mobile.ts';
+import { settleAnimations } from '../fixtures/helpers.ts';
 
 const PASSWORD = 'correct horse battery staple';
 const rawError = (name: string) => en['access.passkey.detail.raw'].replace('{name}', name);
@@ -36,16 +37,8 @@ test('passkey_cancel_names_error', async ({ page, server }) => {
 test('signin_main_view_is_accessible', async ({ page }) => {
   await page.goto('/signin');
   await expect(page.getByRole('button', { name: en['access.signin.passkey'], exact: true })).toBeVisible();
-  await page.waitForLoadState('networkidle');
   // Let the fade-in end: axe reads colours mid-fade as low contrast.
-  await page.evaluate(() =>
-    Promise.all(
-      document
-        .getAnimations()
-        .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
-        .map((a) => a.finished.catch(() => undefined))
-    )
-  );
+  await settleAnimations(page);
   const { violations } = await new AxeBuilder({ page }).analyze();
   const blocking = violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
   expect(blocking.map((v) => `${v.id}: ${v.help} (${v.nodes.length} nodes)`)).toEqual([]);
@@ -103,13 +96,14 @@ test.describe('journeys that change account state', () => {
     await expect(page.getByRole('heading', { name: en['security.allowlist.title'] })).toBeVisible();
 
     // Add the address the server sees us at, so the new entry cannot lock this browser out.
-    const text = (await page.getByText(/^Your address: /).textContent()) ?? '';
-    await page.getByLabel(en['security.allowlist.cidr']).fill(text.replace('Your address: ', '').trim());
+    const prefix = en['security.allowlist.yourIp'].split('{ip}')[0];
+    const text = (await page.getByText(new RegExp(`^${prefix}`)).textContent()) ?? '';
+    await page.getByLabel(en['security.allowlist.cidr']).fill(text.replace(prefix, '').trim());
     await page.getByRole('button', { name: en['security.allowlist.add'] }).click();
 
     const dialog = page.getByRole('dialog', { name: en['sudo.title'] });
     await expect(dialog).toBeVisible();
-    if (info.project.use.isMobile) await expectBottomSheet(page, dialog);
+    if (info.project.use.isMobile) await expectBottomSheet(page, dialog, info.project.use.viewport!.width);
     await confirmSudo(page);
     await expect(
       page.getByRole('list', { name: en['security.allowlist.list'] }).getByRole('listitem')
@@ -118,12 +112,14 @@ test.describe('journeys that change account state', () => {
 });
 
 /** A bottom sheet spans the viewport's width and sits on its bottom edge. */
-async function expectBottomSheet(page: Page, dialog: ReturnType<Page['getByRole']>) {
+async function expectBottomSheet(page: Page, dialog: ReturnType<Page['getByRole']>, nominalWidth: number) {
   // Let the slide-in finish: the box moves while it runs.
-  await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))));
+  await settleAnimations(page);
   const box = (await dialog.boundingBox())!;
-  const view = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
-  expect(box.width, 'sheet width').toBeGreaterThanOrEqual(view.w - 2);
-  expect(box.y + box.height, 'sheet bottom').toBeGreaterThanOrEqual(view.h - 2);
+  const innerHeight = await page.evaluate(() => window.innerHeight);
+  expect(box.x, 'sheet left edge').toBeCloseTo(0, 0);
+  expect(box.width, 'sheet width').toBeGreaterThanOrEqual(nominalWidth - 2);
+  expect(box.y + box.height, 'sheet bottom').toBeLessThanOrEqual(innerHeight + 2);
+  expect(box.y + box.height, 'sheet bottom').toBeGreaterThanOrEqual(innerHeight - 2);
   expect(box.y, 'sheet top').toBeGreaterThan(0);
 }

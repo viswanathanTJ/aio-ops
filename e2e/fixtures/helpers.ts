@@ -122,3 +122,15 @@ export async function navTo(page: Page, name: string): Promise<void> {
   if ((await menu.isVisible()) && (await menu.getAttribute('aria-expanded')) !== 'true') await menu.click();
   await nav.getByRole('link', { name }).click();
 }
+
+/** Waits for every finite animation on the page to finish; infinite ones (spinners) are skipped. */
+export async function settleAnimations(page: Page): Promise<void> {
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
+        .map((a) => a.finished.catch(() => undefined))
+    )
+  );
+}
