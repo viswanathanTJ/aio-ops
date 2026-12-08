@@ -3,6 +3,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import type { Page, TestInfo } from '@playwright/test';
 import { en } from '../../web/src/lib/i18n/en.ts';
+import { settleAnimations } from '../fixtures/helpers.ts';
 import { wizard } from '../fixtures/owner.ts';
 import { expect, test } from '../fixtures/server.ts';
 import { addAuthenticator } from '../fixtures/webauthn.ts';
@@ -28,15 +29,7 @@ const CONTRAST_DEFECT = ['color-contrast'];
 
 /** Lets the finite fade-ins end (axe reads colours mid-fade as low contrast), then runs axe. */
 async function expectAccessible(page: Page, screen: string, skip: string[] = []) {
-  await page.waitForLoadState('networkidle');
-  await page.evaluate(() =>
-    Promise.all(
-      document
-        .getAnimations()
-        .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
-        .map((a) => a.finished.catch(() => undefined))
-    )
-  );
+  await settleAnimations(page);
   const { violations } = await new AxeBuilder({ page }).disableRules(skip).analyze();
   const blocking = violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
   expect(blocking.map((v) => `${screen}: ${v.id}: ${v.help} (${v.nodes.length} nodes)`)).toEqual([]);
@@ -131,7 +124,7 @@ test.describe('behind a trusted proxy', () => {
     // The address is saved for later; nothing is enforced yet, so the list holds no entries.
     const list = await server.cli(['allowlist', 'list']);
     expect(list.code, list.stderr).toBe(0);
-    expect(list.stdout).not.toContain('203.0.113.7');
+    expect(list.stdout.trim()).toBe('The allowlist is empty: every IP is allowed.');
   });
 });
 

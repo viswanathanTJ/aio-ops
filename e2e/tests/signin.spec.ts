@@ -2,6 +2,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { en } from '../../web/src/lib/i18n/en.ts';
 import { confirmSudo, ensureOwner, openAccount, signIn, signOut, signin } from '../fixtures/owner.ts';
 import { expect, test } from '../fixtures/server.ts';
+import { settleAnimations } from '../fixtures/helpers.ts';
 import { totp } from '../fixtures/totp.ts';
 
 for (const scheme of ['light', 'dark'] as const) {
@@ -19,14 +20,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await expect(page.getByRole('heading', { name: en['access.signin.pw.title'] })).toBeFocused();
     await page.waitForLoadState('networkidle');
     // Let the fade-in end: axe reads colours mid-fade as low contrast.
-    await page.evaluate(() =>
-      Promise.all(
-        document
-          .getAnimations()
-          .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
-          .map((a) => a.finished.catch(() => undefined))
-      )
-    );
+    await settleAnimations(page);
     const { violations } = await new AxeBuilder({ page }).analyze();
     const blocking = violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
     expect(blocking.map((v) => `${v.id}: ${v.help} (${v.nodes.length} nodes)`)).toEqual([]);
