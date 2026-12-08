@@ -19,9 +19,12 @@ pub fn run(config: Option<PathBuf>) -> ExitCode {
 async fn status_text(db: &CliDb) -> anyhow::Result<String> {
     let mut c = db.pool.acquire().await?;
     let row = meta::get(&mut c).await?;
-    let stub: i64 = aio_ops_db::sqlx::query_scalar("SELECT COUNT(*) FROM sealed_secrets")
-        .fetch_one(&mut *c)
-        .await?;
+    // Only the stub's rows: other formats in the table are not the stub's.
+    let stub: i64 = aio_ops_db::sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sealed_secrets WHERE format = 'stub/v1'",
+    )
+    .fetch_one(&mut *c)
+    .await?;
     let (state, mode, kit) = match row {
         None => ("not_set_up", "auto".to_owned(), "none".to_owned()),
         Some(r) => (

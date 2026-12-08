@@ -9,8 +9,14 @@
 //! Both are root:root 0400 in a 0700 directory. The server unit loads it
 //! through the drop-in `30-m3-vault.conf` (`LoadCredentialEncrypted=` with no
 //! path searches the encrypted store); the plain store also needs
-//! `31-m3-vault-plain.conf`, because `LoadCredentialEncrypted=` refuses an
-//! unencrypted file.
+//! `31-m3-vault-plain.conf`, because `LoadCredentialEncrypted=` alone refuses
+//! an unencrypted file. That drop-in only adds a `LoadCredential=` line: it
+//! never resets `LoadCredentialEncrypted=`, which would drop credentials
+//! other drop-ins add (probed on systemd 252 and 255).
+//!
+//! A path counts as an existing credential when anything is there, a
+//! dangling symlink included (`install_m3` uses the same rule: `-e || -L`):
+//! nothing is ever written over it.
 //!
 //! Key bytes only pass through [`Key32`] and zeroized buffers, and through
 //! pipes to and from `systemd-creds`; no error or message carries them.
@@ -39,7 +45,6 @@ pub const DROPIN_NAME: &str = "30-m3-vault.conf";
 /// the one `install_m3` writes.
 pub const PLAIN_DROPIN: &str = "[Service]\n\
 # The vault unlock key is stored unencrypted in /etc/credstore.\n\
-LoadCredentialEncrypted=\n\
 LoadCredential=aio-ops-vault:/etc/credstore/aio-ops-vault\n";
 /// File name of [`PLAIN_DROPIN`].
 pub const PLAIN_DROPIN_NAME: &str = "31-m3-vault-plain.conf";
@@ -133,15 +138,90 @@ pub fn create(p: &Paths, key: &Key32) -> anyhow::Result<Credential> {
     bail!("cannot store the unlock key")
 }
 
-/// Writes `key` next to `cred` in the same store, as `.aio-ops-vault.new`,
-/// for [`replace`] to move into place.
+/// Where a rotation stages the new key: `.aio-ops-vault.new` next to `cred`.
+#[must_use]
+pub fn staged_path(cred: &Credential) -> PathBuf {
+    cred.path.with_file_name(format!(".{CREDENTIAL_NAME}.new"))
+}
+
+/// The staged key of an earlier rotation, if one was left behind.
+#[must_use]
+pub fn leftover_stage(cred: &Credential) -> Option<Credential> {
+    let path = staged_path(cred);
+    path.symlink_metadata().is_ok().then_some(Credential {
+        kind: cred.kind,
+        path,
+    })
+}
+
+/// Writes `key` next to `cred` in the same store ([`staged_path`]). Refuses
+/// when a staged key is already there: it may be the only key that opens the
+/// vault. Call it with [`lock_store`] held.
 ///
 /// # Errors
-/// When the file cannot be written.
-pub fn stage(cred: &Credential, key: &Key32) -> anyhow::Result<PathBuf> {
-    let staged = cred.path.with_file_name(format!(".{CREDENTIAL_NAME}.new"));
-    write_at(cred.kind, &staged, key)?;
-    Ok(staged)
+/// When a staged key exists or the file cannot be written.
+pub fn stage(cred: &Credential, key: &Key32) -> anyhow::Result<Credential> {
+    let path = staged_path(cred);
+    anyhow::ensure!(
+        path.symlink_metadata().is_err(),
+        "{} already exists; it is never overwritten",
+        path.display()
+    );
+    write_at(cred.kind, &path, key)?;
+    Ok(Credential {
+        kind: cred.kind,
+        path,
+    })
+}
+
+/// Moves a staged key over the credential, then syncs the directory.
+///
+/// # Errors
+/// When the rename or the sync fails.
+pub fn promote(staged: &Credential, cred: &Credential) -> anyhow::Result<()> {
+    std::fs::rename(&staged.path, &cred.path).with_context(|| {
+        format!(
+            "cannot move {} to {}",
+            staged.path.display(),
+            cred.path.display()
+        )
+    })?;
+    sync_dir(&cred.path)
+}
+
+/// Deletes a staged key, then syncs the directory.
+///
+/// # Errors
+/// When the file cannot be removed.
+pub fn discard(staged: &Credential) -> anyhow::Result<()> {
+    std::fs::remove_file(&staged.path)
+        .with_context(|| format!("cannot remove {}", staged.path.display()))?;
+    sync_dir(&staged.path)
+}
+
+/// `fsync` of the directory holding `path`, so a rename or removal survives
+/// a crash.
+fn sync_dir(path: &Path) -> anyhow::Result<()> {
+    let dir = path.parent().context("path has no directory")?;
+    File::open(dir)
+        .and_then(|d| d.sync_all())
+        .with_context(|| format!("cannot sync {}", dir.display()))
+}
+
+/// An exclusive lock on the credential's store directory, held until the
+/// returned file is dropped. Two rotations never run at once.
+///
+/// # Errors
+/// When the directory cannot be opened or locked.
+pub fn lock_store(cred: &Credential) -> anyhow::Result<File> {
+    let dir = cred
+        .path
+        .parent()
+        .context("credential path has no directory")?;
+    let f = File::open(dir).with_context(|| format!("cannot open {}", dir.display()))?;
+    f.lock()
+        .with_context(|| format!("cannot lock {}", dir.display()))?;
+    Ok(f)
 }
 
 /// Writes `key` to `path` atomically (a temporary file, then a rename), root
@@ -153,6 +233,9 @@ fn write_at(kind: Kind, path: &Path, key: &Key32) -> anyhow::Result<()> {
         .mode(0o700)
         .create(dir)
         .with_context(|| format!("cannot create {}", dir.display()))?;
+    // An existing directory is narrowed to 0700 too.
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+        .with_context(|| format!("cannot set the mode of {}", dir.display()))?;
     let tmp = dir.join(format!(".{CREDENTIAL_NAME}.tmp-{}", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let result = (|| {
@@ -169,7 +252,8 @@ fn write_at(kind: Kind, path: &Path, key: &Key32) -> anyhow::Result<()> {
         file.sync_all()?;
         anyhow::ensure!(file.metadata()?.len() > 0, "the credential came out empty");
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o400))?;
-        std::fs::rename(&tmp, path).with_context(|| format!("cannot write {}", path.display()))
+        std::fs::rename(&tmp, path).with_context(|| format!("cannot write {}", path.display()))?;
+        sync_dir(path)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -387,13 +471,53 @@ mod tests {
         // Staging writes beside it and leaves the original alone.
         let next = Key32::random();
         let staged = stage(&cred, &next).unwrap();
-        assert_eq!(staged.parent(), path.parent());
+        assert_eq!(staged.path.parent(), path.parent());
+        assert_eq!(leftover_stage(&cred), Some(staged.clone()));
         assert_eq!(read(&cred).unwrap().expose(), key.expose());
         let leftovers: Vec<_> = std::fs::read_dir(&p.plain_dir)
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(leftovers.len(), 2, "{leftovers:?}");
+        // A staged key is never overwritten.
+        let err = stage(&cred, &Key32::random()).err().unwrap().to_string();
+        assert!(err.contains("never overwritten"), "{err}");
+        assert_eq!(read(&staged).unwrap().expose(), next.expose());
+        promote(&staged, &cred).unwrap();
+        assert_eq!(read(&cred).unwrap().expose(), next.expose());
+        assert_eq!(leftover_stage(&cred), None);
+    }
+
+    #[test]
+    fn existing_store_dir_is_narrowed_to_0700_and_lock_is_exclusive() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(dir.path());
+        std::fs::create_dir_all(&p.plain_dir).unwrap();
+        std::fs::set_permissions(&p.plain_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = p.plain_dir.join(CREDENTIAL_NAME);
+        write_at(Kind::Plain, &path, &Key32::random()).unwrap();
+        let mode = std::fs::metadata(&p.plain_dir)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700);
+        let cred = existing(&p).unwrap();
+        let held = lock_store(&cred).unwrap();
+        let other = File::open(&p.plain_dir).unwrap();
+        assert!(other.try_lock().is_err(), "a second lock must wait");
+        drop(held);
+        assert!(other.try_lock().is_ok());
+    }
+
+    #[test]
+    fn dangling_symlink_counts_as_existing() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(dir.path());
+        std::fs::create_dir_all(&p.plain_dir).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("gone"), p.plain_dir.join(CREDENTIAL_NAME))
+            .unwrap();
+        assert_eq!(existing(&p).unwrap().kind, Kind::Plain);
     }
 
     #[test]

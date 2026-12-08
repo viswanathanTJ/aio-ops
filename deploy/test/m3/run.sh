@@ -50,6 +50,19 @@ T=aio-ops-v0.0.1-x86_64-linux-musl.tar.gz
 tar -czf "$W/rel/$T" -C "$W/pkg" aio-ops LICENSE NOTICE README.md
 (cd "$W/rel" && sha256sum "$T" >SHA256SUMS)
 
+# Downloads the recovery kit through the API into KIT; the vault turns unlocked.
+KIT=""
+make_kit() {
+	local csrf
+	csrf=$(api "$BASE/api/session" | grep -o '"csrf_token":"[^"]*"' | cut -d'"' -f4)
+	[ -n "$csrf" ] || fail "GET /api/session gives a CSRF token"
+	api -X POST -H "x-csrf-token: $csrf" "$BASE/api/vault/recovery-kit" >"$W/kit.json"
+	KIT=$(grep -o '"kit":"[^"]*"' "$W/kit.json" | cut -d'"' -f4)
+	rm -f "$W/kit.json"
+	[ "${#KIT}" -eq 67 ] || fail "POST /api/vault/recovery-kit returns a kit"
+	expect_state unlocked "after the kit"
+}
+
 install_full() { bash "$D/install.sh" --from-file "$W/rel/$T" --no-start; }
 # install.sh with an empty install_m3: an install from before the vault.
 install_without_m3() {
@@ -151,16 +164,16 @@ wait_server
 expect_state needs_recovery_kit "after init"
 ok "install.sh and vault init leave an existing key untouched"
 
-# --- 4. A recovery kit (owner session with sudo and secrets), then rotation.
-csrf=$(api "$BASE/api/session" | grep -o '"csrf_token":"[^"]*"' | cut -d'"' -f4)
-[ -n "$csrf" ] || fail "GET /api/session gives a CSRF token"
-api -X POST -H "x-csrf-token: $csrf" "$BASE/api/vault/recovery-kit" >"$W/kit.json"
-KIT=$(grep -o '"kit":"[^"]*"' "$W/kit.json" | cut -d'"' -f4)
-rm -f "$W/kit.json"
-[ "${#KIT}" -eq 67 ] || fail "POST /api/vault/recovery-kit returns a kit"
-expect_state unlocked "after the kit"
+# --- 4. Rotation waits for the kit (C37); a recovery kit (owner session
+# with sudo and secrets), then rotation.
+if "$AIO" vault init --rotate-unlock >"$W/norot.out" 2>&1; then fail "rotation refuses before the recovery kit"; fi
+grep -qx 'Download the recovery kit first, then rotate.' "$W/norot.out" || fail "rotation says to download the kit first: $(cat "$W/norot.out")"
+[ "$(sum "$ENC")" = "$before" ] || fail "a refused rotation keeps the credential"
+[ -z "$(find /etc/credstore.encrypted -name '.aio-ops-vault*')" ] || fail "a refused rotation leaves no staged file"
+ok "vault init --rotate-unlock refuses in needs_recovery_kit and changes nothing"
+make_kit
 "$AIO" vault init --rotate-unlock >"$W/rot.out" 2>&1 || { cat "$W/rot.out" >&2; fail "vault init --rotate-unlock succeeds"; }
-grep -q "Rewrapped the vault keys under the new unlock key." "$W/rot.out" || fail "rotation rewrapped: $(cat "$W/rot.out")"
+grep -q "^Rotated the unlock key $ENC (encrypted by systemd-creds).$" "$W/rot.out" || fail "rotation rewrapped: $(cat "$W/rot.out")"
 grep -q "Restarted aio-ops-server.service" "$W/rot.out" || fail "rotation restarted the server: $(cat "$W/rot.out")"
 [ "$(sum "$ENC")" != "$before" ] || fail "rotation replaced the credential"
 check_credential "$ENC"
@@ -234,6 +247,7 @@ check_credential "$PLAIN"
 [ "$(stat -c %s "$PLAIN")" -eq 32 ] || fail "the plain key is 32 bytes"
 [ ! -e "$ENC" ] && [ ! -e /etc/credstore.encrypted ] || fail "no encrypted store left behind"
 [ -f "$DROPINS/31-m3-vault-plain.conf" ] || fail "the plain drop-in is written"
+if grep -q '^LoadCredentialEncrypted=$' "$DROPINS/31-m3-vault-plain.conf"; then fail "the plain drop-in never resets LoadCredentialEncrypted="; fi
 cp "$DROPINS/31-m3-vault-plain.conf" "$W/plain-dropin.sh.conf"
 verify_units
 start_server
@@ -242,11 +256,13 @@ expect_state needs_recovery_kit "the server loads the plain key"
 keyhex=$(od -An -tx1 "$PLAIN" | tr -d ' \n')
 assert_absent "$keyhex" "the plain unlock key" "$W/plain.out"
 ok "plain fallback: $PLAIN (0400, dir 0700) plus 31-m3-vault-plain.conf, and the server loads it"
+make_kit
 PATH="$W/nocreds:$PATH" "$AIO" vault init --rotate-unlock >"$W/prot.out" 2>&1 || { cat "$W/prot.out" >&2; fail "plain rotation succeeds"; }
 [ "$(od -An -tx1 "$PLAIN" | tr -d ' \n')" != "$keyhex" ] || fail "plain rotation replaced the key"
 check_credential "$PLAIN"
+[ -z "$(find /etc/credstore -name '.aio-ops-vault*')" ] || fail "plain rotation left no staged file"
 wait_server
-expect_state needs_recovery_kit "the rotated plain key opens the vault"
+expect_state unlocked "the rotated plain key opens the vault"
 ok "plain rotation rewraps and the server opens the vault"
 wipe
 install_without_m3 >/dev/null 2>&1 || fail "install without install_m3 succeeds"

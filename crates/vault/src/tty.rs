@@ -59,6 +59,10 @@ impl From<std::io::Error> for TtyError {
 /// standard error and echo is off while the line is typed; from a pipe the
 /// line is read as is. The trailing newline (and a `\r` before it) is dropped.
 ///
+/// Call it while the process has a single thread (before any runtime starts,
+/// as `aio-ops vault recover` does): the signal mask is per thread, so a
+/// signal delivered to another thread would bypass the terminal restore.
+///
 /// # Errors
 /// [`TtyError`]; a signal while reading ends the process after the terminal
 /// is restored.

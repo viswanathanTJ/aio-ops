@@ -60,10 +60,14 @@ pub enum VaultCmd {
         #[arg(long)]
         config: Option<PathBuf>,
     },
-    /// Internal: the unprivileged half of `init --rotate-unlock`. Reads the
-    /// old and the new unlock key (32 bytes each) from standard input.
+    /// Internal: the unprivileged half of `init --rotate-unlock`. Reads two
+    /// unlock keys (32 bytes each) from standard input and answers with its
+    /// exit code.
     #[command(hide = true)]
     RotateUnlockChild {
+        /// What to do with the two keys.
+        #[arg(long, value_enum)]
+        op: init::ChildOp,
         /// Path to the config file.
         #[arg(long)]
         config: Option<PathBuf>,
@@ -80,7 +84,7 @@ pub fn run(c: Commands) -> ExitCode {
         } => init::run(rotate_unlock, config),
         VaultCmd::Status { config } => status::run(config),
         VaultCmd::Recover { config } => recover::run(config),
-        VaultCmd::RotateUnlockChild { config } => init::run_child(config),
+        VaultCmd::RotateUnlockChild { op, config } => init::run_child(op, config),
     }
 }
 
@@ -110,7 +114,11 @@ fn harden() {
     }
 }
 
-/// Prints an [`Outcome`] the way `db_cmd::run_command` does.
+/// Prints an [`Outcome`] the way `db_cmd::run_command` does. A copy, not a
+/// call: that mapping is private to the frozen `db_cmd.rs`, and `init` and
+/// `recover` cannot use `run_command` itself because they must do root-only
+/// work (reading the credential, writing units) before or after it drops
+/// root for good.
 fn finish(name: &str, result: anyhow::Result<Outcome>) -> ExitCode {
     match result {
         Ok(Outcome::Done(text)) => {

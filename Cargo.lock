@@ -67,7 +67,6 @@ dependencies = [
  "aio-ops-cli",
  "aio-ops-core",
  "aio-ops-db",
- "aio-ops-vault",
  "assert_cmd",
  "clap",
  "nix",
