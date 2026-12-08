@@ -129,6 +129,22 @@ fn url_encode(s: &str) -> String {
         .collect()
 }
 
+/// The part of the base64 of `bytes` that does not depend on where `bytes`
+/// starts in a longer encoded stream (`k` bytes before it, `k` in 0..3) or
+/// on what follows it: the characters whose 6 bits all fall inside `bytes`.
+fn base64_cores(bytes: &[u8], alphabet: &[u8; 64]) -> Vec<Vec<u8>> {
+    (0..3usize)
+        .map(|k| {
+            let mut prefixed = vec![0u8; k];
+            prefixed.extend_from_slice(bytes);
+            let enc = base64(&prefixed, alphabet, false).into_bytes();
+            let first = (8 * k).div_ceil(6);
+            let last = 8 * (k + bytes.len()) / 6;
+            enc[first..last].to_vec()
+        })
+        .collect()
+}
+
 /// Every form a leak of `c` could take: `(form name, bytes)`.
 fn forms(c: &str) -> Vec<(&'static str, Vec<u8>)> {
     let sha = hash_token(c);
@@ -150,16 +166,64 @@ fn forms(c: &str) -> Vec<(&'static str, Vec<u8>)> {
         ("hex", hex(c.as_bytes()).into_bytes()),
         ("HEX", hex(c.as_bytes()).to_uppercase().into_bytes()),
         ("url", url_encode(c).into_bytes()),
+        ("url-lower", lower_percent(&url_encode(c)).into_bytes()),
+        (
+            "debug-bytes",
+            c.bytes()
+                .map(|b| b.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+                .into_bytes(),
+        ),
+        (
+            "hex-spaced",
+            c.bytes()
+                .map(|b| format!("{b:02x}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+                .into_bytes(),
+        ),
         ("sha256-hex", hex(&sha).into_bytes()),
         ("SHA256-HEX", hex(&sha).to_uppercase().into_bytes()),
         ("sha256-raw", sha.to_vec()),
     ];
-    v.dedup_by(|a, b| a.1 == b.1);
+    for (name, alphabet) in [("base64-core", B64_STD), ("base64url-core", B64_URL)] {
+        for core in base64_cores(c.as_bytes(), alphabet) {
+            v.push((name, core));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    v.retain(|f| seen.insert(f.1.clone()));
     v
 }
 
+/// `%2B` → `%2b`: lowercase percent-encoding.
+fn lower_percent(s: &str) -> String {
+    let mut out = String::new();
+    let mut left = 0;
+    for ch in s.chars() {
+        if ch == '%' {
+            left = 2;
+            out.push(ch);
+        } else if left > 0 {
+            left -= 1;
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
+    let Some((&first, rest)) = needle.split_first() else {
+        return false;
+    };
+    hay.len() >= needle.len()
+        && hay[..=hay.len() - needle.len()]
+            .iter()
+            .enumerate()
+            .any(|(i, &b)| b == first && &hay[i + 1..i + needle.len()] == rest)
 }
 
 /// Every `(canary index, form)` of `canaries` found in `hay`.
@@ -202,6 +266,31 @@ fn every_form_is_found() {
         url_encode(&c),
         hex(&hash_token(&c)),
         hex(&hash_token(&c)).to_uppercase(),
+    ] {
+        let text = format!("x {planted} y");
+        assert!(!hits(one, text.as_bytes()).is_empty(), "{planted} missed");
+    }
+    // Base64 of the canary at every alignment, inside a larger stream.
+    for prefix in [&b""[..], b"x", b"xy"] {
+        for alphabet in [B64_STD, B64_URL] {
+            let mut bytes = b"head ".to_vec();
+            bytes.extend_from_slice(prefix);
+            bytes.extend_from_slice(c.as_bytes());
+            bytes.extend_from_slice(b" tail");
+            let text = format!("[{}]", base64(&bytes, alphabet, true));
+            assert!(
+                !hits(one, text.as_bytes()).is_empty(),
+                "base64 with prefix {prefix:?} missed"
+            );
+        }
+    }
+    for planted in [
+        format!("{:?}", c.as_bytes()),
+        c.bytes()
+            .map(|b| format!("{b:02x}"))
+            .collect::<Vec<_>>()
+            .join(" "),
+        lower_percent(&url_encode(&c)),
     ] {
         let text = format!("x {planted} y");
         assert!(!hits(one, text.as_bytes()).is_empty(), "{planted} missed");
@@ -476,6 +565,16 @@ fn files_under(dir: &Path) -> Vec<(String, Vec<u8>)> {
     out
 }
 
+/// Fails with every place one of `canaries` was found in the files under
+/// `dir` (`when` names the moment).
+fn assert_no_canary_in_files(canaries: &[String], dir: &Path, when: &str) {
+    let leaks: Vec<_> = files_under(dir)
+        .iter()
+        .flat_map(|(n, b)| hits(canaries, b).into_iter().map(move |h| (n.clone(), h)))
+        .collect();
+    assert!(leaks.is_empty(), "canaries in files {when}: {leaks:?}");
+}
+
 /// Fails with every place a canary was found in the files under `dir`, and
 /// checks the walk really reads the live database (`marker` is plaintext
 /// stored there).
@@ -526,11 +625,8 @@ async fn canary_never_leaks() {
     let key = write_key(&keys, "uk", &random_key(), 0o600);
     let (mut st, clock) = state_with_key(&data, Some(&key)).await;
     assert_eq!(st.vault.store.state(), VaultState::NotSetUp);
-    for (i, c) in canaries.iter().enumerate() {
-        put_system(&st, &sys_ref(&format!("stub-{i}")), c).await;
-    }
 
-    // Events go to a capturing sink from startup on.
+    // Events go to a capturing sink from the first write on.
     let sink = Arc::new(CaptureSink::default());
     let hub = Hub::new();
     hub.set_events(sink.clone()).unwrap();
@@ -541,15 +637,20 @@ async fn canary_never_leaks() {
     )));
     st.hub = hub;
     let events_rx = st.vault.store.subscribe();
+    for (i, c) in canaries.iter().enumerate() {
+        put_system(&st, &sys_ref(&format!("stub-{i}")), c).await;
+    }
+    assert_no_canary_in_files(&canaries, &data, "after the stub writes");
     // Startup creates the keyring and rewraps the stub rows.
     tasks::startup(&st).await.unwrap();
     assert_eq!(st.vault.store.state(), VaultState::NeedsRecoveryKit);
     for (i, c) in canaries.iter().enumerate() {
         put_system(&st, &sys_ref(&format!("vault-{i}")), c).await;
     }
+    assert_no_canary_in_files(&canaries, &data, "after startup");
 
     let e = env_of(st.clone(), clock, root);
-    let owner = acct::add(&e, "alice", true, false, false, false).await;
+    let owner = acct::add(&e, "alice", false, false, true, false).await;
     let who = vault_support::login_sudo_secrets(&e, &owner).await;
     let mut run = Run {
         e,
@@ -704,7 +805,29 @@ async fn canary_never_leaks() {
         let (r, raw) = send_raw(&run.e.app, req).await;
         assert_eq!(r.0, StatusCode::FORBIDDEN, "{}", r.2);
         run.keep("no step-up put", raw);
+        // Before the WAL can be checkpointed over: this canary's writes.
+        assert_no_canary_in_files(std::slice::from_ref(c), &data, &format!("after canary {i}"));
     }
+
+    // A real passkey secrets step-up, for its audit row.
+    let (status, _, start) =
+        acct::post(&run.e.app, "/api/auth/secrets/start", &no_stepup, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{start}");
+    let credential = acct::assertion(&run.e, &mut run.owner, &start["options"]);
+    let req = common::request(
+        Method::POST,
+        "/api/auth/secrets/finish",
+        Some(&no_stepup.cookie),
+        Some(&no_stepup.csrf),
+        Some(&json!({
+            "challenge_id": start["challenge_id"],
+            "credential": credential,
+            "with_sudo": false,
+        })),
+    );
+    let (r, raw) = send_raw(&run.e.app, req).await;
+    assert_eq!(r.0, StatusCode::OK, "{}", r.2);
+    run.keep("secrets step-up", raw);
 
     // Every read path.
     run.get("status", "/api/vault/status").await;
@@ -896,6 +1019,7 @@ async fn canary_never_leaks() {
         "vault.environment_removed",
         "vault.project_archived",
         "vault.import_purged",
+        "auth.secrets_stepup",
     ] {
         assert!(actions.contains(want), "no {want} audit row: {actions:?}");
     }

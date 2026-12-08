@@ -610,8 +610,8 @@ sudo aio-ops vault init
 It writes the key to `/etc/credstore.encrypted/aio-ops-vault`, encrypted by
 `systemd-creds`. When systemd cannot encrypt it, the key goes to
 `/etc/credstore/aio-ops-vault` instead (root only, mode 0400). The command then
-installs the unit drop-in and restarts the server. An existing key is never
-replaced. Outside systemd, set `vault.unlock_key_file` in the config. The file
+installs the unit drop-in and restarts the server. Plain `vault init` never
+replaces an existing key. Outside systemd, set `vault.unlock_key_file` in the config. The file
 must be outside `data_dir`, exactly 32 bytes, and readable by its owner only.
 `aio-ops vault status` shows the Vault's state.
 
@@ -648,8 +648,9 @@ so this is not client-to-app end-to-end encryption.
 
 Values never appear in logs, audit entries or API answers, except a reveal
 (revealable secrets only, audited) and a `plain` setting's value. Log
-redaction masks Vault secrets of 8 to 8192 characters. Shorter or longer values
-may still appear in app logs.
+redaction masks Vault secrets of 8 to 8192 bytes, up to 10,000 values and
+1 MiB in total (newest first). Shorter, longer or non-UTF-8 values, and values
+beyond those totals, may still appear in app logs.
 <!-- <<< M3 -->
 
 <!-- >>> M4 -->

@@ -266,6 +266,24 @@ mod tests {
             .iter()
             .map(|l| format!("{file}: hand-written Serialize impl `{}`", l.trim()))
             .collect();
+        // Anywhere in the file: a secret type renamed (`use … as …`) or
+        // aliased (`type … = …`) would slip past the name check.
+        let stripped = strip_comments(src);
+        let words = idents(&stripped);
+        for w in words.windows(3) {
+            if SECRET_TYPES.contains(&w[0]) && w[1] == "as" {
+                bad.push(format!("{file}: `{}` renamed to `{}`", w[0], w[2]));
+            }
+        }
+        for line in stripped.lines() {
+            let w = idents(line);
+            if let Some(at) = w.iter().position(|x| *x == "type")
+                && line.contains('=')
+                && let Some(t) = w[at..].iter().find(|x| SECRET_TYPES.contains(x))
+            {
+                bad.push(format!("{file}: a type alias of `{t}`"));
+            }
+        }
         let mut allowed_seen = Vec::new();
         for (name, body) in &types {
             for w in idents(body) {
@@ -276,7 +294,18 @@ mod tests {
             // A field is `ident:` at the start of a line of the body.
             for line in body.lines() {
                 let l = line.trim_start();
-                let l = l.strip_prefix("pub(crate) ").unwrap_or(l);
+                // `#[serde(rename = "value")]` names the field on the wire.
+                if let Some((_, rest)) = l.split_once("rename =")
+                    && let Some(wire) = rest.split('"').nth(1)
+                    && VALUE_FIELDS.contains(&wire)
+                {
+                    bad.push(format!("{file}: `{name}` renames a field to `{wire}`"));
+                }
+                // Any visibility: `pub`, `pub(crate)`, `pub(in …)`.
+                let l = match l.strip_prefix("pub(") {
+                    Some(rest) => rest.split_once(')').map_or(rest, |x| x.1).trim_start(),
+                    None => l,
+                };
                 let l = l.strip_prefix("pub ").unwrap_or(l);
                 let Some((field, _)) = l.split_once(':') else {
                     continue;
@@ -299,12 +328,20 @@ mod tests {
     /// plaintext model type, and only the two allowlisted DTOs carry a value.
     #[test]
     fn route_dtos_never_serialize_secret_types() {
+        fn rust_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+            let mut out = Vec::new();
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    out.extend(rust_files(&p));
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+            out
+        }
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/routes/vault");
-        let mut files: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.extension().is_some_and(|x| x == "rs"))
-            .collect();
+        let mut files = rust_files(&dir);
         files.sort();
         assert!(files.len() >= 10, "route modules not found in {dir:?}");
         let mut bad = Vec::new();
@@ -312,7 +349,7 @@ mod tests {
         let mut serialised = 0;
         for f in &files {
             let src = std::fs::read_to_string(f).unwrap();
-            let name = f.file_name().unwrap().to_string_lossy().into_owned();
+            let name = f.strip_prefix(&dir).unwrap().display().to_string();
             serialised += serialize_types(&src).0.len();
             let (b, a) = violations(&name, &src);
             bad.extend(b);
@@ -349,6 +386,21 @@ mod tests {
         assert_eq!(
             violations("u.rs", &url).0,
             ["u.rs: `Url.value` would carry a value"]
+        );
+        // A rename, an alias, a wire rename and a `pub(in …)` field.
+        let alias = ["Key", "32 as Plain"].concat();
+        let ty = ["ty", "pe Hidden = Secret", "Value;"].concat();
+        let sneaky = format!(
+            "use aio_ops_vault::crypto::{alias};\n{ty}\n{derive}\npub struct Wire {{\n    #[serde(rename = \"value\")]\n    pub text: String,\n    pub(in crate::routes) plaintext: String,\n}}\n"
+        );
+        assert_eq!(
+            violations("s.rs", &sneaky).0,
+            [
+                "s.rs: `Key32` renamed to `Plain`",
+                "s.rs: a type alias of `SecretValue`",
+                "s.rs: `Wire` renames a field to `value`",
+                "s.rs: `Wire.plaintext` would carry a value",
+            ]
         );
         assert_eq!(
             bad,
