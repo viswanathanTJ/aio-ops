@@ -226,10 +226,10 @@ struct Run {
     e: Env,
     owner: acct::Acct,
     who: Login,
-    /// `(what, body)` of every answer that is not a reveal.
-    bodies: Vec<(String, String)>,
-    /// `(canary index, body)` of every successful reveal.
-    reveals: Vec<(usize, String)>,
+    /// `(what, headers and body)` of every answer that is not a reveal.
+    bodies: Vec<(String, Vec<u8>)>,
+    /// `(canary index, headers and body)` of every successful reveal.
+    reveals: Vec<(usize, Vec<u8>)>,
     reveals_this_minute: usize,
     /// Requests since the clock last moved (the general limit allows a
     /// burst of 100 per address, refilled at 50 a second of clock time).
@@ -248,8 +248,8 @@ impl Run {
         }
     }
 
-    fn keep(&mut self, what: &str, r: &Reply) {
-        self.bodies.push((what.to_owned(), r.2.to_string()));
+    fn keep(&mut self, what: &str, raw: Vec<u8>) {
+        self.bodies.push((what.to_owned(), raw));
         self.drain_events();
     }
 
@@ -267,8 +267,15 @@ impl Run {
 
     async fn call(&mut self, what: &str, method: Method, uri: &str, body: Option<Value>) -> Reply {
         self.pace();
-        let r = acct::call(&self.e.app, method, uri, &self.who, body).await;
-        self.keep(what, &r);
+        let req = common::request(
+            method,
+            uri,
+            Some(&self.who.cookie),
+            Some(&self.who.csrf),
+            body.as_ref(),
+        );
+        let (r, raw) = send_raw(&self.e.app, req).await;
+        self.keep(what, raw);
         r
     }
 
@@ -299,13 +306,20 @@ impl Run {
         let v = version.map_or_else(String::new, |n| format!("&version={n}"));
         let uri = format!("{PROJECT}/keys/{key}/reveal?env={env}{v}");
         self.pace();
-        let r = acct::post(&self.e.app, &uri, &self.who, json!({})).await;
+        let req = common::request(
+            Method::POST,
+            &uri,
+            Some(&self.who.cookie),
+            Some(&self.who.csrf),
+            Some(&json!({})),
+        );
+        let (r, raw) = send_raw(&self.e.app, req).await;
         assert_eq!(r.0, StatusCode::OK, "reveal {key} {env}: {}", r.2);
         assert_eq!(
             r.1.get(header::CACHE_CONTROL).map(|v| v.to_str().unwrap()),
             Some("no-store")
         );
-        self.reveals.push((i, r.2.to_string()));
+        self.reveals.push((i, raw));
         self.drain_events();
     }
 
@@ -345,8 +359,9 @@ impl Run {
     async fn import(&mut self, text: &str, upload: bool, map: Value, refused: &[u32]) -> Reply {
         let r = if upload {
             self.pace();
-            let r = upload_preview(&self.e, &self.who, text.as_bytes(), &map.to_string()).await;
-            self.keep("upload preview", &r);
+            let req = upload_preview(&self.who, text.as_bytes(), &map.to_string());
+            let (r, raw) = send_raw(&self.e.app, req).await;
+            self.keep("upload preview", raw);
             r
         } else {
             self.call(
@@ -380,8 +395,26 @@ impl Run {
     }
 }
 
+/// Sends `req` and keeps the answer's headers and raw body next to the
+/// parsed reply (a body that is not JSON parses to `null` but is still
+/// searched).
+async fn send_raw(
+    app: &axum::Router,
+    req: axum::http::Request<axum::body::Body>,
+) -> (Reply, Vec<u8>) {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let res = app.clone().oneshot(req).await.unwrap();
+    let (parts, body) = res.into_parts();
+    let bytes = body.collect().await.unwrap().to_bytes();
+    let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let mut raw = format!("{:?}\n", parts.headers).into_bytes();
+    raw.extend_from_slice(&bytes);
+    ((parts.status, parts.headers, json), raw)
+}
+
 /// A `multipart/form-data` preview with `file` and `prefix_map` (C30).
-async fn upload_preview(e: &Env, who: &Login, file: &[u8], map: &str) -> Reply {
+fn upload_preview(who: &Login, file: &[u8], map: &str) -> axum::http::Request<axum::body::Body> {
     let boundary = format!("b{}", hex(&random_key()[..8]));
     let mut body = format!(
         "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"x.env\"\r\nContent-Type: application/octet-stream\r\n\r\n"
@@ -408,11 +441,7 @@ async fn upload_preview(e: &Env, who: &Login, file: &[u8], map: &str) -> Reply {
             .parse()
             .unwrap(),
     );
-    common::send(
-        &e.app,
-        axum::http::Request::from_parts(parts, axum::body::Body::from(body)),
-    )
-    .await
+    axum::http::Request::from_parts(parts, axum::body::Body::from(body))
 }
 
 fn sys_ref(id: &str) -> SystemSecretRef {
@@ -665,16 +694,16 @@ async fn canary_never_leaks() {
             .await;
         assert_eq!(r.0, StatusCode::BAD_REQUEST, "{}", r.2);
         run.pace();
-        let r = acct::call(
-            &run.e.app,
+        let req = common::request(
             Method::PUT,
             &format!("{PROJECT}/keys/{token}/values/shared"),
-            &no_stepup,
-            Some(json!({ "value": c })),
-        )
-        .await;
+            Some(&no_stepup.cookie),
+            Some(&no_stepup.csrf),
+            Some(&json!({ "value": c })),
+        );
+        let (r, raw) = send_raw(&run.e.app, req).await;
         assert_eq!(r.0, StatusCode::FORBIDDEN, "{}", r.2);
-        run.keep("no step-up put", &r);
+        run.keep("no step-up put", raw);
     }
 
     // Every read path.
@@ -696,11 +725,22 @@ async fn canary_never_leaks() {
                 format!("C{i}_PASTE_TOKEN"),
                 format!("C{i}_UPLOAD_SECRET"),
             ] {
-                run.get(
-                    "versions",
-                    &format!("{PROJECT}/keys/{key}/versions?env={env}"),
-                )
-                .await;
+                let r = run
+                    .get(
+                        "versions",
+                        &format!("{PROJECT}/keys/{key}/versions?env={env}"),
+                    )
+                    .await;
+                // Every path stored its canary: the revealable key has a
+                // version in each layer, the imported keys in shared and
+                // prod.
+                let stored = key == format!("C{i}_TOKEN") || env != "development";
+                assert_eq!(
+                    !r.2.as_array().unwrap().is_empty(),
+                    stored,
+                    "{key} {env}: {}",
+                    r.2
+                );
             }
         }
     }
@@ -731,8 +771,12 @@ async fn canary_never_leaks() {
 
     // 5. Each reveal carries its own canary and no other.
     for (i, body) in &run.reveals {
-        let found = hits(&canaries, body.as_bytes());
-        assert!(found.contains(&(*i, "raw")), "reveal {i}: {body}");
+        let found = hits(&canaries, body);
+        assert!(
+            found.contains(&(*i, "raw")),
+            "reveal {i}: {}",
+            String::from_utf8_lossy(body)
+        );
         assert!(found.iter().all(|(j, _)| j == i), "reveal {i}: {found:?}");
     }
 
@@ -741,12 +785,90 @@ async fn canary_never_leaks() {
         .bodies
         .iter()
         .flat_map(|(what, b)| {
-            hits(&canaries, b.as_bytes())
+            hits(&canaries, b)
                 .into_iter()
                 .map(move |h| (what.clone(), h))
         })
         .collect();
     assert!(leaks.is_empty(), "canaries in responses: {leaks:?}");
+
+    // The remaining audited project and key changes, after the canaries.
+    run.ok(
+        "key update",
+        Method::PATCH,
+        &format!("{PROJECT}/keys/C0_TOKEN"),
+        Some(json!({ "rotate_after_days": 90 })),
+    )
+    .await;
+    run.ok(
+        "project update",
+        Method::PATCH,
+        PROJECT,
+        Some(json!({ "name": "Shop front" })),
+    )
+    .await;
+    run.ok(
+        "policy change",
+        Method::PATCH,
+        PROJECT,
+        Some(json!({ "policy": { "operator_write_envs": ["prod"], "cli_prod_requires_sudo": false } })),
+    )
+    .await;
+    run.ok(
+        "env add",
+        Method::POST,
+        &format!("{PROJECT}/environments"),
+        Some(json!({ "slug": "tmp" })),
+    )
+    .await;
+    run.ok(
+        "env remove",
+        Method::DELETE,
+        &format!("{PROJECT}/environments/tmp"),
+        None,
+    )
+    .await;
+    let r = run
+        .call(
+            "env remove refused",
+            Method::DELETE,
+            &format!("{PROJECT}/environments/prod"),
+            None,
+        )
+        .await;
+    assert_eq!(r.0, StatusCode::CONFLICT, "{}", r.2);
+    run.ok(
+        "second project",
+        Method::POST,
+        "/api/vault/projects",
+        Some(json!({ "slug": "blog", "name": "Blog", "kind": "server_app" })),
+    )
+    .await;
+    run.ok("archive", Method::DELETE, "/api/vault/projects/blog", None)
+        .await;
+    let leaks: Vec<_> = run
+        .bodies
+        .iter()
+        .flat_map(|(what, b)| {
+            hits(&canaries, b)
+                .into_iter()
+                .map(move |h| (what.clone(), h))
+        })
+        .collect();
+    assert!(leaks.is_empty(), "canaries in responses: {leaks:?}");
+
+    // Files while the pool is open (WAL and SHM live), with the sealed
+    // import originals still stored.
+    assert_files_clean(&canaries, &data, "C0_PASTE_TOKEN");
+    // The 90-day purge of those originals (server-initiated, audited).
+    let purged = aio_ops_vault::import::purge_expired(
+        &run.e.st.db,
+        &run.e.st.audit,
+        run.e.now() + (aio_ops_vault::import::KEEP_DAYS + 1) * 86_400,
+    )
+    .await
+    .unwrap();
+    assert!(purged.deleted > 0);
 
     let audit: Vec<(String, Option<String>, String, String)> =
         sqlx::query_as("SELECT action, target, summary, result FROM audit_log ORDER BY seq")
@@ -767,6 +889,13 @@ async fn canary_never_leaks() {
         "vault.imported",
         "vault.revealed",
         "vault.reveal_denied",
+        "vault.legacy_migrated",
+        "vault.key_updated",
+        "vault.project_updated",
+        "vault.policy_changed",
+        "vault.environment_removed",
+        "vault.project_archived",
+        "vault.import_purged",
     ] {
         assert!(actions.contains(want), "no {want} audit row: {actions:?}");
     }
@@ -805,9 +934,8 @@ async fn canary_never_leaks() {
         hits(&canaries, log_text.as_bytes())
     );
 
-    // Files: while the pool is open (WAL and SHM live), then after closing
-    // it (the WAL checkpointed into the main file).
-    assert_files_clean(&canaries, &data, "C0_PASTE_TOKEN");
+    // Files again after closing the pool (the WAL checkpointed into the
+    // main file).
     run.e.st.db.close().await;
     assert_files_clean(&canaries, &data, "C0_PASTE_TOKEN");
 }

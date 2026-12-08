@@ -164,11 +164,24 @@ mod tests {
     ///   list, never a Viewer and never for a secret (wiped on drop).
     const VALUE_ALLOWED: &[(&str, &str)] = &[("RevealedValue", "value"), ("VaultKeyView", "value")];
 
-    /// `src` with `//` comments removed (no route module has `//` inside a
-    /// string literal of a type definition).
+    /// `src` with `//` comments removed. A `//` inside a string literal (a
+    /// URL in an attribute, say) is kept, so it never cuts a type short.
     fn strip_comments(src: &str) -> String {
         src.lines()
-            .map(|l| l.find("//").map_or(l, |i| &l[..i]))
+            .map(|l| {
+                let (mut in_str, mut escaped) = (false, false);
+                let b = l.as_bytes();
+                for i in 0..b.len() {
+                    match b[i] {
+                        _ if escaped => escaped = false,
+                        b'\\' if in_str => escaped = true,
+                        b'"' => in_str = !in_str,
+                        b'/' if !in_str && b.get(i + 1) == Some(&b'/') => return &l[..i],
+                        _ => {}
+                    }
+                }
+                l
+            })
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -329,6 +342,14 @@ mod tests {
              {imp} Other {{}}\n"
         );
         let (bad, _) = violations("x.rs", &src);
+        // A `//` inside a string does not hide the type that follows it.
+        let url = format!(
+            "{derive}\n#[schema(example = \"https://ops.example.com\")]\npub struct Url {{\n    pub value: String,\n}}\n"
+        );
+        assert_eq!(
+            violations("u.rs", &url).0,
+            ["u.rs: `Url.value` would carry a value"]
+        );
         assert_eq!(
             bad,
             [

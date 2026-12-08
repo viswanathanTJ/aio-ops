@@ -642,7 +642,7 @@ so this is not client-to-app end-to-end encryption.
 |---|---|
 | A stolen database file, WAL, data-directory copy or backup | Yes. Values are encrypted and the unlock key is not in the data directory. |
 | An SQL injection or database bug that moves ciphertexts between rows | Yes. Each value is bound to its key, environment and version, so a moved value fails to decrypt. |
-| A stolen disk image of a powered-off server | Yes with a TPM-bound credential; partly with the host-key credential. |
+| A stolen disk image of a powered-off server | Yes with a TPM-bound credential; partly with the host-key credential. No with the unencrypted fallback key in `/etc/credstore`, which is on the same disk. |
 | A compromised web process | Partly. It can read what it can decrypt while the Vault is unlocked. Every reveal is audited. |
 | Root on the running server | No. |
 
