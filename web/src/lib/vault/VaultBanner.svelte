@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Button, CopyLine, Note } from '#lib/brand/index.ts';
   import { saveBlob } from '#lib/download.ts';
+  import { tick } from 'svelte';
   import { t } from '#lib/i18n/en.ts';
   import { createRecoveryKit, KIT_FILENAME, vaultErrorText, type VaultStatus } from './api.ts';
   import { withSecrets } from './stepup.svelte.ts';
@@ -14,6 +15,7 @@
   let busy = $state(false);
   let kitSaved = $state(false);
   let error = $state<string | null>(null);
+  let doneEl = $state<HTMLElement>();
 
   const sealedCopy = $derived.by(() => {
     switch (p.status.sealed_reason) {
@@ -24,7 +26,7 @@
       case 'wrong_unlock_key':
         return t('vault.banner.sealed.wrong');
       default:
-        return t('vault.banner.sealed.damaged');
+        return t('vault.banner.sealed.generic');
     }
   });
 
@@ -34,11 +36,13 @@
     error = null;
     try {
       // The kit needs sudo as well as the passkey: ask for both at once.
-      let kit = await withSecrets(createRecoveryKit, { sudo: true });
+      const kit = await withSecrets(createRecoveryKit, { sudo: true });
       saveBlob(new Blob([kit.kit], { type: 'text/plain' }), KIT_FILENAME);
-      kit = { kit: '', created_at: kit.created_at };
       kitSaved = true;
       p.onchange?.();
+      // The button is about to unmount: keep focus on the confirmation.
+      await tick();
+      doneEl?.focus();
     } catch (e) {
       error = vaultErrorText(e);
     } finally {
@@ -47,6 +51,13 @@
   }
 </script>
 
+{#if kitSaved}
+  <!-- Outside the state switch: the status reloads to `unlocked` and the confirmation must stay. -->
+  <div class="done" tabindex="-1" bind:this={doneEl}>
+    <Note kind="ok">{t('vault.banner.kit.done')}</Note>
+  </div>
+{/if}
+
 {#if p.status.state === 'not_set_up'}
   <Note kind="warn" icon={icons.notSetUp.icon}>
     <p>{t('vault.banner.notSetUp')}</p>
@@ -54,17 +65,15 @@
     <CopyLine value={INIT_COMMAND} mono copiedMsg={t('vault.banner.notSetUp.copied')} />
   </Note>
 {:else if p.status.state === 'needs_recovery_kit'}
-  {#if kitSaved}
-    <Note kind="ok">{t('vault.banner.kit.done')}</Note>
-  {:else}
+  {#if !kitSaved}
     <Note kind="warn" icon={icons.kit.icon}>
       <p><b>{t('vault.banner.kit.title')}</b></p>
       <p>{t('vault.banner.kit.body')}</p>
-      {#if error}<p class="err" role="alert">{error}</p>{/if}
       <div class="act">
         <Button icon="download" {busy} onclick={downloadKit}>{t('vault.banner.kit.button')}</Button>
       </div>
     </Note>
+    {#if error}<Note kind="bad">{error}</Note>{/if}
   {/if}
 {:else if p.status.state === 'sealed'}
   {#if p.status.sealed_reason === 'starting'}
@@ -79,13 +88,12 @@
     margin: 0 0 var(--b-s2);
   }
   .hint {
-    color: var(--b-ink-3, inherit);
-  }
-  .err {
-    color: var(--b-err);
+    color: var(--b-ink-3);
   }
   .act {
     margin-top: var(--b-s3);
-    max-width: 320px;
+  }
+  .done:focus {
+    outline: none;
   }
 </style>

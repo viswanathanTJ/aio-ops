@@ -114,7 +114,7 @@ describe('withSecrets', () => {
     render(SecretsDialog);
     const result = withSecrets(() => Promise.reject(failure('secrets_required'))).catch((e: unknown) => e);
     const link = await screen.findByRole('link', { name: en['vault.stepup.noPasskeyLink'] });
-    expect(link).toHaveAttribute('href', '/account');
+    expect(link).toHaveAttribute('href', '/account#passkeys-title');
     expect(screen.queryByRole('button', { name: en['vault.stepup.use'] })).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: en['vault.stepup.cancel'] }));
     await result;
@@ -133,6 +133,110 @@ describe('withSecrets', () => {
     expect(calls()[2]).toBe('POST /api/auth/secrets/start');
     await fireEvent.click(screen.getByRole('button', { name: en['vault.stepup.cancel'] }));
     await result;
+  });
+});
+
+describe('SecretsDialog extras', () => {
+  const open = () => withSecrets(() => Promise.reject(failure('secrets_required'))).catch((e: unknown) => e);
+
+  it('passkey sign-in off keeps the dialog open with its own text', async () => {
+    fetchMock.mockResolvedValueOnce(json(200, start)).mockResolvedValueOnce(json(403, { error: 'forbidden', message: 'x' }));
+    vi.mocked(startAuthentication).mockResolvedValue({ id: 'cred' } as never);
+    render(SecretsDialog);
+    const result = withSecrets(() => Promise.reject(failure('sudo_required'))).catch((e: unknown) => e);
+    await fireEvent.click(await screen.findByRole('button', { name: en['vault.stepup.use'] }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(en['vault.stepup.passkeySignInOff']);
+    expect(secretsStep.open).toBe(true);
+    expect(screen.getByRole('button', { name: en['vault.stepup.use'] })).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: en['vault.stepup.cancel'] }));
+    await result;
+  });
+
+  it('offers Try again after the start fails', async () => {
+    fetchMock.mockResolvedValueOnce(json(500, { error: 'internal', message: 'x' })).mockResolvedValueOnce(json(200, start));
+    render(SecretsDialog);
+    const result = open();
+    await fireEvent.click(await screen.findByRole('button', { name: en['vault.stepup.retry'] }));
+    expect(await screen.findByRole('button', { name: en['vault.stepup.use'] })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: en['vault.stepup.cancel'] }));
+    await result;
+  });
+
+  it('focuses the passkey button when it is ready and describes the dialog', async () => {
+    fetchMock.mockResolvedValueOnce(json(200, start));
+    const view = render(SecretsDialog);
+    const result = open();
+    const button = await screen.findByRole('button', { name: en['vault.stepup.use'] });
+    await waitFor(() => expect(button).toHaveFocus());
+    const dialog = view.container.querySelector('dialog')!;
+    expect(dialog.getAttribute('aria-describedby')).toBeTruthy();
+    expect(document.getElementById(dialog.getAttribute('aria-describedby')!)).toHaveTextContent(en['vault.stepup.body']);
+    await fireEvent.click(screen.getByRole('button', { name: en['vault.stepup.cancel'] }));
+    await result;
+  });
+
+  it('two concurrent calls share one dialog and one assertion; a sudo joiner asks for sudo', async () => {
+    fetchMock.mockResolvedValueOnce(json(200, start)).mockResolvedValueOnce(json(200, granted));
+    vi.mocked(startAuthentication).mockResolvedValue({ id: 'cred' } as never);
+    render(SecretsDialog);
+    const a = vi.fn<() => Promise<string>>().mockRejectedValueOnce(failure('secrets_required')).mockResolvedValueOnce('a');
+    const b = vi.fn<() => Promise<string>>().mockRejectedValueOnce(failure('sudo_required')).mockResolvedValueOnce('b');
+    const ra = withSecrets(a);
+    const rb = withSecrets(b);
+    await fireEvent.click(await screen.findByRole('button', { name: en['vault.stepup.use'] }));
+    expect(await Promise.all([ra, rb])).toEqual(['a', 'b']);
+    expect(calls()).toEqual(['POST /api/auth/secrets/start', 'POST /api/auth/secrets/finish']);
+    expect(bodyOf(1).with_sudo).toBe(true);
+    expect(a).toHaveBeenCalledTimes(2);
+    expect(b).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancel rejects each concurrent call with its own failure', async () => {
+    fetchMock.mockResolvedValueOnce(json(200, start));
+    render(SecretsDialog);
+    const ra = withSecrets(() => Promise.reject(failure('secrets_required', 403))).catch((e: unknown) => e);
+    const rb = withSecrets(() => Promise.reject(failure('sudo_required', 403))).catch((e: unknown) => e);
+    await fireEvent.click(await screen.findByRole('button', { name: en['vault.stepup.cancel'] }));
+    expect(await ra).toMatchObject({ code: 'secrets_required' });
+    expect(await rb).toMatchObject({ code: 'sudo_required' });
+  });
+
+  it('a sudo joiner that arrives after the assertion was sent gets a second step with sudo', async () => {
+    let release!: (r: Response) => void;
+    fetchMock
+      .mockResolvedValueOnce(json(200, start))
+      .mockImplementationOnce(() => new Promise<Response>((res) => (release = res)))
+      .mockResolvedValueOnce(json(200, { ...start, challenge_id: 'ch2' }))
+      .mockResolvedValueOnce(json(200, { ...granted, sudo_until: '2030-01-01T00:00:00Z', csrf_token: 'c9' }));
+    vi.mocked(startAuthentication).mockResolvedValue({ id: 'cred' } as never);
+    render(SecretsDialog);
+    const first = vi.fn<() => Promise<string>>().mockRejectedValueOnce(failure('secrets_required')).mockResolvedValueOnce('1');
+    const late = vi.fn<() => Promise<string>>().mockRejectedValueOnce(failure('sudo_required')).mockResolvedValueOnce('2');
+    const r1 = withSecrets(first);
+    await fireEvent.click(await screen.findByRole('button', { name: en['vault.stepup.use'] }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    const r2 = withSecrets(late);
+    await waitFor(() => expect(secretsStep.withSudo).toBe(true));
+    release(json(200, granted));
+    // The secrets-only grant does not settle either call: a new challenge is fetched.
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(screen.getByRole('button', { name: en['vault.stepup.use'] })).not.toBeDisabled());
+    await fireEvent.click(screen.getByRole('button', { name: en['vault.stepup.use'] }));
+    expect(await Promise.all([r1, r2])).toEqual(['1', '2']);
+    expect(bodyOf(1).with_sudo).toBe(false);
+    expect(bodyOf(3).with_sudo).toBe(true);
+    expect(session.csrf).toBe('c9');
+  });
+
+  it('unmounting an open dialog rejects the pending call', async () => {
+    fetchMock.mockResolvedValueOnce(json(200, start));
+    const view = render(SecretsDialog);
+    const result = open();
+    await screen.findByRole('button', { name: en['vault.stepup.use'] });
+    view.unmount();
+    expect(await result).toMatchObject({ code: 'secrets_required' });
+    expect(secretsStep.open).toBe(false);
   });
 });
 
@@ -173,6 +277,10 @@ describe('VaultBanner', () => {
     expect(screen.getByText(en['vault.banner.starting'])).toBeInTheDocument();
     starting.unmount();
 
+    const unknown = render(VaultBanner, { status: status('sealed', 'something_new') });
+    expect(screen.getByText(en['vault.banner.sealed.generic'])).toBeInTheDocument();
+    unknown.unmount();
+
     const ok = render(VaultBanner, { status: status('unlocked') });
     expect(ok.container.querySelector('.b-note')).toBeNull();
   });
@@ -181,8 +289,11 @@ describe('VaultBanner', () => {
     // Built at run time: the shape of a kit, never a literal.
     const kit = Array.from({ length: 4 }, () => Math.random().toString(36).slice(2, 6)).join('-');
     fetchMock.mockResolvedValueOnce(json(200, { kit, created_at: '2030-01-01T00:00:00Z' }));
-    const onchange = vi.fn();
-    render(VaultBanner, { status: status('needs_recovery_kit'), onchange });
+    // The page reloads the status when the kit is saved: it reads `unlocked` from then on.
+    let rerenderBanner: (s: ReturnType<typeof status>) => Promise<void> = () => Promise.resolve();
+    const onchange = vi.fn(() => void rerenderBanner(status('unlocked')));
+    const view = render(VaultBanner, { status: status('needs_recovery_kit'), onchange });
+    rerenderBanner = (s) => view.rerender({ status: s, onchange });
     await fireEvent.click(screen.getByRole('button', { name: en['vault.banner.kit.button'] }));
     await waitFor(() => expect(saveBlob).toHaveBeenCalledTimes(1));
     const [blob, name] = vi.mocked(saveBlob).mock.calls[0];
@@ -190,9 +301,12 @@ describe('VaultBanner', () => {
     expect(name).toBe(KIT_FILENAME);
     expect(await blob.text()).toBe(kit);
     expect(calls()).toEqual(['POST /api/vault/recovery-kit']);
-    expect(await screen.findByText(en['vault.banner.kit.done'])).toBeInTheDocument();
-    expect(screen.queryByText(kit)).toBeNull();
     expect(onchange).toHaveBeenCalled();
+    // The status is now `unlocked` and the confirmation is still there, holding focus.
+    await waitFor(() => expect(screen.getByText(en['vault.banner.kit.done'])).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: en['vault.banner.kit.button'] })).toBeNull();
+    expect(screen.getByText(en['vault.banner.kit.done']).closest('[tabindex="-1"]')).toHaveFocus();
+    expect(screen.queryByText(kit)).toBeNull();
   });
 
   it('shows the already-downloaded answer as text, not the kit', async () => {

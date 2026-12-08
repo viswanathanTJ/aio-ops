@@ -55,6 +55,10 @@ export function cancelSecrets(): void {
  * user for their passkey once and runs `fn` again, once. A cancel rethrows the original failure.
  * `fn` must call the API with `noSudoRetry` (see `vaultCall`) so sudo is answered here, not by the
  * sudo dialog. `{ sudo: true }` asks for the combined assertion up front.
+ *
+ * Routes that need sudo as well as the secrets window (the recovery kit, reveal) must pass
+ * `{ sudo: true }`: the server answers `secrets_required` before `sudo_required`, so without it the
+ * user would be asked twice.
  */
 export async function withSecrets<T>(fn: () => Promise<T>, opts: { sudo?: boolean } = {}): Promise<T> {
   try {

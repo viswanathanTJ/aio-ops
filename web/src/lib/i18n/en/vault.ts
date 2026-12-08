@@ -15,6 +15,8 @@ export const vault = {
   'vault.stepup.cancel': 'Cancel',
   'vault.stepup.loading': 'Getting your passkey ready.',
   'vault.stepup.failed': "That passkey didn't work. Try again.",
+  'vault.stepup.passkeySignInOff': 'Passkey sign-in is turned off.',
+  'vault.stepup.retry': 'Try again',
   'vault.stepup.noPasskey': 'Secrets need a passkey, not a password or a code.',
   'vault.stepup.noPasskeyLink': 'Add a passkey in My account',
 
@@ -31,9 +33,10 @@ export const vault = {
     'This server has no Vault key. Restore the key credential, or run sudo aio-ops vault recover with your recovery kit.',
   'vault.banner.sealed.damaged':
     "The Vault's key file is damaged. Run sudo aio-ops vault recover with your recovery kit.",
+  'vault.banner.sealed.generic': 'The Vault is sealed. Run sudo aio-ops vault recover with your recovery kit.',
   'vault.banner.starting': 'Vault is starting.',
 
-  'vault.error.kitExists': 'The recovery kit was already downloaded. Reload this page.',
+  'vault.error.kitExists': 'Making a new kit arrives with Vault settings.',
   'vault.error.sealed': 'The Vault is sealed. Run sudo aio-ops vault recover with your recovery kit.',
   'vault.error.notSetUp': "The Vault isn't set up on this server yet.",
   'vault.error.passkeyRequired': 'Secrets need a passkey. Add one in My account.',

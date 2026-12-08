@@ -17,6 +17,7 @@
   let challenge: SecretsStart | null = null;
 
   const titleId = $props.id();
+  const bodyId = `${titleId}-body`;
 
   onMount(() => {
     const unregister = registerSecretsDialog();
@@ -42,7 +43,13 @@
     }
   });
 
+  // Focus the primary button once the passkey is ready, as the sudo dialog does.
+  $effect(() => {
+    if (phase === 'ready') dialog.querySelector<HTMLElement>('.b-btn.primary')?.focus();
+  });
+
   async function begin() {
+    phase = 'loading';
     try {
       challenge = await api<SecretsStart>('POST', '/api/auth/secrets/start', undefined, { noSudoRetry: true });
       phase = 'ready';
@@ -60,6 +67,7 @@
     if (!challenge || busy) return;
     busy = true;
     error = null;
+    const sentSudo = secretsStep.withSudo;
     let credential: unknown;
     try {
       credential = await usePasskey(challenge.options);
@@ -73,19 +81,29 @@
       const granted = await api<SecretsGranted>(
         'POST',
         '/api/auth/secrets/finish',
-        { challenge_id: challenge.challenge_id, credential, with_sudo: secretsStep.withSudo },
+        { challenge_id: challenge.challenge_id, credential, with_sudo: sentSudo },
         { noSudoRetry: true }
       );
       // A combined grant rotates the session: the old CSRF token no longer works.
       if (granted.csrf_token) setCsrf(granted.csrf_token);
       busy = false;
+      if (secretsStep.withSudo && !sentSudo) {
+        // A caller that needs sudo joined after this assertion was sent: a secrets-only grant is
+        // not enough for it, so ask once more, with sudo.
+        await begin();
+        return;
+      }
       finishSecrets();
     } catch (e) {
       busy = false;
+      if (e instanceof ApiFailure && e.code === 'forbidden') {
+        // Sudo follows the sign-in settings; the challenge was not used up.
+        error = t('vault.stepup.passkeySignInOff');
+        return;
+      }
       if (e instanceof ApiFailure && e.code === 'mismatch') {
         error = t('vault.stepup.failed');
         // The challenge is used up: ask for a new one.
-        phase = 'loading';
         await begin();
         return;
       }
@@ -99,6 +117,7 @@
   bind:this={dialog}
   class="modal stepup"
   aria-labelledby={titleId}
+  aria-describedby={bodyId}
   oncancel={(e) => {
     e.preventDefault();
     cancelSecrets();
@@ -106,7 +125,7 @@
 >
   <div class="mark"><Icon name="fingerprint" /></div>
   <h2 id={titleId}>{t('vault.stepup.title')}</h2>
-  <p class="muted">{t('vault.stepup.body')}</p>
+  <p id={bodyId} class="muted">{t('vault.stepup.body')}</p>
 
   {#if error}
     <Note kind="bad">{error}</Note>
@@ -117,13 +136,22 @@
   {:else if phase === 'nopasskey'}
     <Note kind="info">
       {t('vault.stepup.noPasskey')}
-      <a href={resolve('/(app)/account')} onclick={cancelSecrets}>{t('vault.stepup.noPasskeyLink')}</a>
+      <!-- resolve() plus an in-page anchor; the rule only accepts a bare resolve() call -->
+      <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
+      <a href={resolve('/(app)/account') + '#passkeys-title'} onclick={cancelSecrets}>{t('vault.stepup.noPasskeyLink')}</a>
     </Note>
   {/if}
 
   <div class="actions">
     {#if phase === 'ready'}
       <Button icon="passkey" {busy} onclick={confirm}>{t('vault.stepup.use')}</Button>
+    {/if}
+    {#if phase === 'failed'}
+      <Button
+        onclick={() => {
+          error = null;
+          void begin();
+        }}>{t('vault.stepup.retry')}</Button>
     {/if}
     <Button variant="ghost" onclick={cancelSecrets}>{t('vault.stepup.cancel')}</Button>
   </div>
@@ -135,11 +163,11 @@
     align-items: stretch;
   }
   .mark {
-    font-size: 40px;
+    font-size: var(--b-t-2xl);
     color: var(--b-accent);
   }
   .mark :global(.ms) {
-    font-size: 40px;
+    font-size: var(--b-t-2xl);
   }
   .stepup :global(.b-note) {
     text-align: left;
