@@ -5,7 +5,11 @@
 //!
 //! Wire shape: nested under the outer `"type":"Backup"` with an inner `"op"`
 //! (or `"result"`) tag, so no struct here has a field named `type`, `op` or
-//! `result`. Request bodies refuse unknown fields.
+//! `result`. Lane-owned request structs and struct variants refuse unknown
+//! fields. Two exceptions, both carrying no extra data: the unit op
+//! `BackupRoots` ignores extra keys (serde does not apply
+//! `deny_unknown_fields` to unit variants of an internally tagged enum), and
+//! so does the frozen shared `RootedPath` inside `Source::Path`.
 
 use serde::{Deserialize, Serialize};
 

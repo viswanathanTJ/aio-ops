@@ -2,7 +2,7 @@
 //! handlers that need no systemd.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use aio_ops_agent::backup::dirs::{self, Bases, Owner};
@@ -41,14 +41,21 @@ fn roots_with_backup(backup_roots: Vec<PathBuf>) -> AgentRoots {
     }
 }
 
+/// Temp bases owned by the test user (whose ids stand in for root and
+/// `aio-ops`), mode 0755.
 fn temp_bases(t: &Path) -> Bases {
+    fs::create_dir_all(t).unwrap();
+    let me = fs::metadata(t).unwrap();
     let b = Bases {
         self_copy: t.join("self-copy"),
         restore: t.join("restore"),
-        self_copy_owner: Owner::Unchanged,
+        self_copy_owner: Owner::Ids(me.uid(), me.gid()),
+        base_owner_uid: me.uid(),
     };
-    fs::create_dir_all(&b.self_copy).unwrap();
-    fs::create_dir_all(&b.restore).unwrap();
+    for d in [&b.self_copy, &b.restore] {
+        fs::create_dir_all(d).unwrap();
+        fs::set_permissions(d, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     b
 }
 
@@ -439,4 +446,55 @@ async fn worker_start_unknown_repo_root_and_rate_limit() {
         .await
         .unwrap_err();
     assert_eq!(reason(&e).0, "rate_limited");
+}
+
+/// A base swapped for a symlink, a foreign-owned base or a base others can
+/// write is refused by both ops, and the target is untouched.
+#[test]
+fn untrusted_bases_are_refused() {
+    let t = tempfile::tempdir().unwrap();
+    let good = temp_bases(&t.path().join("good"));
+    let target = t.path().join("target");
+    fs::create_dir_all(target.join(JOB)).unwrap();
+    fs::write(target.join(JOB).join("keep"), b"x").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let link = t.path().join("link");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let symlinked = Bases {
+        self_copy: link.clone(),
+        restore: link,
+        ..good.clone()
+    };
+    let foreign = Bases {
+        base_owner_uid: good.base_owner_uid.wrapping_add(1),
+        self_copy: target.clone(),
+        restore: target.clone(),
+        ..good.clone()
+    };
+    let open = t.path().join("open");
+    fs::create_dir_all(open.join(JOB)).unwrap();
+    fs::write(open.join(JOB).join("keep"), b"x").unwrap();
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+    let writable = Bases {
+        self_copy: open.clone(),
+        restore: open.clone(),
+        ..good.clone()
+    };
+    for b in [&symlinked, &foreign, &writable] {
+        let e = dirs::remove_job_dirs(b, JOB).unwrap_err();
+        assert!(matches!(e, AgentError::Internal(_)), "{b:?}: {e:?}");
+        let e = dirs::prepare_self_copy(b, JOB2).unwrap_err();
+        assert!(matches!(e, AgentError::Internal(_)), "{b:?}: {e:?}");
+    }
+    assert!(target.join(JOB).join("keep").is_file());
+    assert!(!target.join(JOB2).exists());
+    assert!(open.join(JOB).join("keep").is_file());
+    assert!(!open.join(JOB2).exists());
+
+    // The normal path still works and is idempotent.
+    for _ in 0..2 {
+        dirs::prepare_self_copy(&good, JOB).unwrap();
+        dirs::remove_job_dirs(&good, JOB).unwrap();
+    }
 }

@@ -148,6 +148,24 @@ fn unknown_fields_are_rejected() {
     assert!(serde_json::from_str::<Op>(r#"{"type":"Backup","op":"Nope"}"#).is_err());
 }
 
+/// Serde ignores extra keys on a unit variant of an internally tagged enum
+/// even with `deny_unknown_fields` (M0's `{"type":"Ping"}` behaves the same).
+/// `BackupRoots` carries no data, so nothing can be smuggled through it.
+#[test]
+fn unit_op_tolerates_extra_keys() {
+    let op: Op = serde_json::from_str(r#"{"type":"Backup","op":"BackupRoots","x":1}"#).unwrap();
+    assert_eq!(op, Op::Backup(BackupOp::BackupRoots));
+}
+
+/// `RootedPath` is frozen and has no `deny_unknown_fields`: an extra key
+/// inside `Source::Path` is ignored (documented on the module).
+#[test]
+fn rooted_path_tolerates_extra_keys() {
+    let mut v = serde_json::to_value(Op::Backup(BackupOp::WorkerStart(worker_start()))).unwrap();
+    v["sources"][0]["Path"]["extra"] = json!(1);
+    assert!(serde_json::from_value::<Op>(v).is_ok());
+}
+
 #[test]
 fn roundtrip_every_op_and_result() {
     for op in every_op() {
