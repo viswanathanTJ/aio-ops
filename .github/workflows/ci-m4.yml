@@ -1,0 +1,68 @@
+name: ci-m4
+
+# M4 (backup) lane checks. Runs only when an M4-owned path changes; the
+# general pipeline stays in ci.yml. Targets match mk/m4.mk.
+on:
+  pull_request:
+    paths:
+      - "crates/backup*/**"
+      - "crates/proto/src/backup/**"
+      - "crates/agent/src/backup/**"
+      - "crates/server/src/**/backup*"
+      - "crates/cli/src/backup/**"
+      - "scripts/m4-*"
+      - "mk/m4.mk"
+      - "deploy/test/m4/**"
+      - ".github/workflows/ci-m4.yml"
+      - "Cargo.lock"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-m4-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  SQLX_OFFLINE: "true"
+
+jobs:
+  m4-check-deps:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: make m4-check-deps
+      - run: scripts/check-agent-deps.sh
+
+  # G6: one rustls with ring only; no rustic_backend, aws-lc, openssl or
+  # native-tls anywhere in the graph. (G3, the musl size budget, needs
+  # cargo-zigbuild and a full release build, so it is measured locally.)
+  m4-tls-tree:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/m4-spike.sh tree
+        env:
+          M4_SPIKE_SCRATCH: ${{ runner.temp }}/m4-tree
+
+  m4-interop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Engine tests (needs the ssh client)
+        run: cargo test --locked -p aio-ops-backup-engine
+      - name: restic interop against the pinned restic and SeaweedFS images
+        run: make m4-interop
+        env:
+          M4_CONTAINER: docker
+          M4_INTEROP_SCRATCH: ${{ runner.temp }}/m4-interop

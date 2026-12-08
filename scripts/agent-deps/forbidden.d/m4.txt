@@ -1,0 +1,8 @@
+# M4 (backup): the root agent never links the backup crates or the engine's
+# heavy dependencies; the worker is a separate process.
+aio-ops-backup
+aio-ops-backup-engine
+aio-ops-backup-worker
+rustic_core
+opendal
+reqwest
