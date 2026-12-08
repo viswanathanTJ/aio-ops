@@ -118,7 +118,6 @@
         placeholder={t('vault.add.keyPlaceholder')}
         readonly={replacing}
         bind:value={name}
-        onblur={() => (nameTouched = true)}
       />
     </Field>
 
@@ -136,17 +135,16 @@
             <option value="plain">{t('vault.add.kind.plain')}</option>
           </select>
         </Field>
-        <Field
-          id="{id}-exposure"
-          label={t('vault.add.exposure')}
-          hint={exposure === 'server_only' ? t('vault.add.exposure.serverHelp') : t('vault.add.exposure.publicHelp')}
-        >
-          <select id="{id}-exposure" bind:value={exposure}>
+        <Field id="{id}-exposure" label={t('vault.add.exposure')}>
+          <select id="{id}-exposure" aria-describedby="{id}-exposure-help" bind:value={exposure}>
             <option value="server_only">{t('vault.add.exposure.server')}</option>
             <option value="public">{t('vault.add.exposure.public')}</option>
           </select>
         </Field>
       </div>
+      <p class="muted help" id="{id}-exposure-help">
+        {exposure === 'server_only' ? t('vault.add.exposure.serverHelp') : t('vault.add.exposure.publicHelp')}
+      </p>
     {/if}
 
     <Field id="{id}-applies" label={t('vault.add.applies')}>
@@ -188,7 +186,7 @@
     {/if}
 
     {#if !replacing}
-      <Field id="{id}-rot" label={t('vault.add.rotate')} optional error={rotateBad ? t('vault.add.rotateError') : undefined}>
+      <Field id="{id}-rot" label={t('vault.add.rotate')} error={rotateBad ? t('vault.add.rotateError') : undefined}>
         <input id="{id}-rot" type="text" inputmode="numeric" autocomplete="off" enterkeyhint="done" bind:value={rotate} />
       </Field>
     {/if}
@@ -240,7 +238,8 @@
     display: block;
     font-size: var(--b-t-xs);
   }
-  .foot {
+  .foot,
+  .help {
     margin: 0;
     font-size: var(--b-t-sm);
   }

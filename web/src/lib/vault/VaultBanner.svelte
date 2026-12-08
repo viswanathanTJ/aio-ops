@@ -88,7 +88,7 @@
     margin: 0 0 var(--b-s2);
   }
   .hint {
-    color: var(--b-ink-3);
+    color: var(--on-surface-variant);
   }
   .act {
     margin-top: var(--b-s3);

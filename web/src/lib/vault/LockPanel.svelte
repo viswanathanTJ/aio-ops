@@ -102,6 +102,6 @@
   .tag {
     margin-left: var(--b-s2);
     font-size: var(--b-t-xs);
-    color: var(--b-ink-3);
+    color: var(--on-surface-variant);
   }
 </style>

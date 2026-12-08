@@ -318,7 +318,7 @@
   th {
     text-align: left;
     font-weight: 500;
-    color: var(--b-ink-3);
+    color: var(--on-surface-variant);
     padding: var(--b-s2);
   }
   td {
