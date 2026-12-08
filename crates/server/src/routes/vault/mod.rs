@@ -139,4 +139,205 @@ mod tests {
             assert!(debug.contains(code), "{s:?}: {debug}");
         }
     }
+
+    /// Plaintext-holding model types a response DTO must never name (C5:
+    /// this grep replaces a per-module `clippy.toml` `disallowed-types`).
+    const SECRET_TYPES: &[&str] = &[
+        "SecretValue",
+        "Key32",
+        "Entry",
+        "SecretBox",
+        "SecretString",
+        "SecretSlice",
+        "Zeroizing",
+    ];
+
+    /// Field names that would carry a stored value.
+    const VALUE_FIELDS: &[&str] = &["value", "values", "plaintext", "secret", "raw"];
+
+    /// The deliberate exceptions, both plain `String`s (never a model type):
+    /// - `RevealedValue.value` is the reveal answer, the single DTO that
+    ///   carries a stored value (step-up gated, audited, `no-store`, wiped on
+    ///   drop);
+    /// - `VaultKeyView.value` is a `plain` key's value, which is a setting and
+    ///   not a secret (spec §7.3): Owners and Operators see it in the key
+    ///   list, never a Viewer and never for a secret (wiped on drop).
+    const VALUE_ALLOWED: &[(&str, &str)] = &[("RevealedValue", "value"), ("VaultKeyView", "value")];
+
+    /// `src` with `//` comments removed (no route module has `//` inside a
+    /// string literal of a type definition).
+    fn strip_comments(src: &str) -> String {
+        src.lines()
+            .map(|l| l.find("//").map_or(l, |i| &l[..i]))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn idents(s: &str) -> Vec<&str> {
+        s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|w| !w.is_empty())
+            .collect()
+    }
+
+    /// The text from the `open` at byte `i` to its matching `close`.
+    fn balanced(s: &str, i: usize, open: char, close: char) -> &str {
+        let mut depth = 0usize;
+        for (j, c) in s[i..].char_indices() {
+            if c == open {
+                depth += 1;
+            } else if c == close {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return &s[i..=i + j];
+                }
+            }
+        }
+        &s[i..]
+    }
+
+    /// Every `(name, body)` of a type deriving `Serialize` in `src`, and every
+    /// hand-written `impl … Serialize for …` line.
+    fn serialize_types(src: &str) -> (Vec<(String, String)>, Vec<String>) {
+        let s = strip_comments(src);
+        let mut out = Vec::new();
+        let mut at = 0;
+        while let Some(off) = s[at..].find("#[derive(") {
+            let start = at + off;
+            let derive = balanced(&s, start + 1, '[', ']');
+            at = start + 1 + derive.len();
+            if !idents(derive).contains(&"Serialize") {
+                continue;
+            }
+            // Skip the attributes between the derive and the item.
+            let mut i = at;
+            loop {
+                let rest = &s[i..];
+                let trimmed = rest.trim_start();
+                i += rest.len() - trimmed.len();
+                if trimmed.starts_with("#[") {
+                    i += 1 + balanced(&s, i + 1, '[', ']').len();
+                } else {
+                    break;
+                }
+            }
+            let head_end = s[i..].find(['{', '(', ';']).map_or(s.len(), |o| i + o);
+            let head = idents(&s[i..head_end]);
+            let Some(kw) = head.iter().position(|w| *w == "struct" || *w == "enum") else {
+                continue;
+            };
+            let name = head.get(kw + 1).copied().unwrap_or_default().to_owned();
+            let body = match s[head_end..].chars().next() {
+                Some('{') => balanced(&s, head_end, '{', '}'),
+                Some('(') => balanced(&s, head_end, '(', ')'),
+                _ => "",
+            };
+            out.push((name, body.to_owned()));
+        }
+        let impls = s
+            .lines()
+            .filter(|l| {
+                let w = idents(l);
+                w.first() == Some(&"impl") && w.contains(&"Serialize") && w.contains(&"for")
+            })
+            .map(str::to_owned)
+            .collect();
+        (out, impls)
+    }
+
+    /// One module's violations (a serialised type naming a secret type, a
+    /// value field outside the allowlist, a hand-written `Serialize` impl),
+    /// and the allowlisted fields it has.
+    fn violations(file: &str, src: &str) -> (Vec<String>, Vec<(String, String)>) {
+        let (types, impls) = serialize_types(src);
+        let mut bad: Vec<String> = impls
+            .iter()
+            .map(|l| format!("{file}: hand-written Serialize impl `{}`", l.trim()))
+            .collect();
+        let mut allowed_seen = Vec::new();
+        for (name, body) in &types {
+            for w in idents(body) {
+                if SECRET_TYPES.contains(&w) {
+                    bad.push(format!("{file}: `{name}` names `{w}`"));
+                }
+            }
+            // A field is `ident:` at the start of a line of the body.
+            for line in body.lines() {
+                let l = line.trim_start();
+                let l = l.strip_prefix("pub(crate) ").unwrap_or(l);
+                let l = l.strip_prefix("pub ").unwrap_or(l);
+                let Some((field, _)) = l.split_once(':') else {
+                    continue;
+                };
+                let field = field.trim();
+                if !VALUE_FIELDS.contains(&field) {
+                    continue;
+                }
+                if VALUE_ALLOWED.contains(&(name.as_str(), field)) {
+                    allowed_seen.push((name.clone(), field.to_owned()));
+                } else {
+                    bad.push(format!("{file}: `{name}.{field}` would carry a value"));
+                }
+            }
+        }
+        (bad, allowed_seen)
+    }
+
+    /// Spec §5 / plan "Secret hygiene": route modules never serialise a
+    /// plaintext model type, and only the two allowlisted DTOs carry a value.
+    #[test]
+    fn route_dtos_never_serialize_secret_types() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/routes/vault");
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "rs"))
+            .collect();
+        files.sort();
+        assert!(files.len() >= 10, "route modules not found in {dir:?}");
+        let mut bad = Vec::new();
+        let mut allowed_seen = Vec::new();
+        let mut serialised = 0;
+        for f in &files {
+            let src = std::fs::read_to_string(f).unwrap();
+            let name = f.file_name().unwrap().to_string_lossy().into_owned();
+            serialised += serialize_types(&src).0.len();
+            let (b, a) = violations(&name, &src);
+            bad.extend(b);
+            allowed_seen.extend(a);
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+        // Not vacuous: the scan sees the DTOs, and both exceptions still
+        // exist (drop one from the list when its field goes away).
+        assert!(serialised >= 15, "only {serialised} Serialize types found");
+        for (t, f) in VALUE_ALLOWED {
+            assert!(
+                allowed_seen.contains(&((*t).to_owned(), (*f).to_owned())),
+                "{t}.{f} not found"
+            );
+        }
+    }
+
+    #[test]
+    fn dto_scan_flags_a_secret_type() {
+        // Built from pieces, so this file's own scan never sees a type here.
+        let derive = ["#[derive(Debug, ", "Serialize)]"].concat();
+        let imp = ["im", "pl serde::Serialize for"].concat();
+        let src = format!(
+            "{derive}\n#[serde(rename_all = \"snake_case\")]\npub struct Leaky {{\n    pub v: Vec<aio_ops_secrets::SecretValue>,\n    pub value: String,\n}}\n\
+             {derive}\npub struct Kit(pub Key32);\n\
+             #[derive(Deserialize)]\npub struct In {{ pub value: SecretValue }}\n\
+             {imp} Other {{}}\n"
+        );
+        let (bad, _) = violations("x.rs", &src);
+        assert_eq!(
+            bad,
+            [
+                "x.rs: hand-written Serialize impl `impl serde::Serialize for Other {}`",
+                "x.rs: `Leaky` names `SecretValue`",
+                "x.rs: `Leaky.value` would carry a value",
+                "x.rs: `Kit` names `Key32`",
+            ],
+            "{bad:#?}"
+        );
+    }
 }

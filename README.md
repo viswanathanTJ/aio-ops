@@ -593,6 +593,63 @@ of 10138 kB plus 25 MB (capped at 60 MB), and CPU at most 1 % of one core over
 <!-- <<< M2 -->
 
 <!-- >>> M3 -->
+### Vault setup and recovery
+
+The Vault keeps project secrets and settings encrypted in the database. Its root
+key is an **unlock key** that lives outside the data directory, as a systemd
+credential.
+
+**Setup.** `install.sh` creates the unlock key on a new install. On a server
+upgraded from an earlier version, the Vault screen shows "Not set up". Run this
+once on the server:
+
+```sh
+sudo aio-ops vault init
+```
+
+It writes the key to `/etc/credstore.encrypted/aio-ops-vault`, encrypted by
+`systemd-creds`. When systemd cannot encrypt it, the key goes to
+`/etc/credstore/aio-ops-vault` instead (root only, mode 0400). The command then
+installs the unit drop-in and restarts the server. An existing key is never
+replaced. Outside systemd, set `vault.unlock_key_file` in the config. The file
+must be outside `data_dir`, exactly 32 bytes, and readable by its owner only.
+`aio-ops vault status` shows the Vault's state.
+
+**Recovery kit.** Before the first secret is saved, the owner downloads the
+recovery kit from the Vault screen. This needs sudo and a passkey confirmation.
+The kit is shown once: put it in a password manager or on paper, and keep it
+offline. **Without the kit, a lost server or a lost unlock key loses every
+secret**, because nothing else can open the Vault.
+
+**Recover on a new server.** Restore the database, stop the server, then enter
+the kit when asked (it is read with echo off):
+
+```sh
+sudo systemctl stop aio-ops-server
+sudo aio-ops vault recover
+sudo systemctl start aio-ops-server
+```
+
+**Rotate the unlock key.** `sudo aio-ops vault init --rotate-unlock` replaces
+the key and rewraps the Vault's keys under the new one. It refuses until the
+recovery kit has been downloaded.
+
+**What the Vault protects.** Values are encrypted at rest and travel over TLS.
+They are delivered on this server: the server decrypts a value to deliver it,
+so this is not client-to-app end-to-end encryption.
+
+| Threat | Covered |
+|---|---|
+| A stolen database file, WAL, data-directory copy or backup | Yes. Values are encrypted and the unlock key is not in the data directory. |
+| An SQL injection or database bug that moves ciphertexts between rows | Yes. Each value is bound to its key, environment and version, so a moved value fails to decrypt. |
+| A stolen disk image of a powered-off server | Yes with a TPM-bound credential; partly with the host-key credential. |
+| A compromised web process | Partly. It can read what it can decrypt while the Vault is unlocked. Every reveal is audited. |
+| Root on the running server | No. |
+
+Values never appear in logs, audit entries or API answers, except a reveal
+(revealable secrets only, audited) and a `plain` setting's value. Log
+redaction masks Vault secrets of 8 to 8192 characters. Shorter or longer values
+may still appear in app logs.
 <!-- <<< M3 -->
 
 <!-- >>> M4 -->
