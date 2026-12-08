@@ -186,9 +186,48 @@ describe('metrics page', () => {
     await waitFor(() => expect(container.querySelectorAll('svg[role="img"]')).toHaveLength(4));
     const calls = vi.mocked(getSeries).mock.calls;
     expect(calls).toHaveLength(3); // the failed single call, then the split pair
-    expect(calls[1][0]).toEqual(['host.cpu.total', 'host.mem.used', 'host.mem.cache', 'host.net.']);
-    expect(calls[2][0]).toEqual(['host.diskio.']);
+    expect(calls[1][0]).toEqual(['host.cpu.total', 'host.mem.used', 'host.mem.cache', 'host.diskio.']);
+    expect(calls[2][0]).toEqual(['host.net.']);
     expect(screen.getByText('read 2.1 MB/s · write 6.4 MB/s')).toBeVisible();
+  });
+
+  it('net_prefix_alone_failing_leaves_the_other_charts_rendered', async () => {
+    vi.mocked(getSeries).mockImplementation(async (keys, range) => {
+      if (keys.length > 4 || keys.includes('host.net.')) {
+        throw new ApiFailure(400, 'validation', 'keys must resolve to at most 16 series.');
+      }
+      const all = hostSeries(RES[range]);
+      return { ...all, series: all.series.filter((s) => keys.some((k) => s.key === k || (k.endsWith('.') && s.key.startsWith(k)))) };
+    });
+    const { container } = render(Page);
+    const net = await screen.findByRole('region', { name: 'Network' });
+    await waitFor(() => expect(within(net).getByText('Unavailable')).toBeVisible());
+    for (const name of ['CPU', 'Memory', 'Disk I/O']) {
+      const card = screen.getByRole('region', { name });
+      expect(within(card).queryByText('Unavailable')).toBeNull();
+    }
+    expect(container.querySelectorAll('svg[role="img"]')).toHaveLength(3);
+    expect(screen.getByText('read 2.1 MB/s · write 6.4 MB/s')).toBeVisible();
+    expect(screen.getByText('5.1 GB · cache 1.4 GB')).toBeVisible();
+  });
+
+  it('live_paused_note_shows_at_1h_only', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    try {
+      render(Page);
+      await vi.advanceTimersByTimeAsync(0);
+      screen.getByRole('radio', { name: '1h' }).click();
+      flushSync();
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(900_000);
+      expect(screen.getByText('Live updates paused. Click to resume.')).toBeVisible();
+      screen.getByRole('radio', { name: '24h' }).click();
+      flushSync();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(screen.queryByText('Live updates paused. Click to resume.')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('range_change_reloads_and_shows_resolution', async () => {
@@ -233,6 +272,90 @@ describe('metrics page', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe('polling', () => {
+    const fake = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+
+    it('polls_every_ten_seconds_at_1h', async () => {
+      fake();
+      try {
+        const view = render(Page);
+        await vi.advanceTimersByTimeAsync(0);
+        screen.getByRole('radio', { name: '1h' }).click();
+        flushSync();
+        await vi.advanceTimersByTimeAsync(0);
+        const base = vi.mocked(getSeries).mock.calls.length;
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(getSeries).toHaveBeenCalledTimes(base + 1);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(getSeries).toHaveBeenCalledTimes(base + 2);
+        expect(vi.mocked(getSeries).mock.calls.at(-1)![2]).toEqual({ background: true });
+        view.unmount();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('switching_from_1h_to_24h_stops_polling', async () => {
+      fake();
+      try {
+        const view = render(Page);
+        await vi.advanceTimersByTimeAsync(0);
+        screen.getByRole('radio', { name: '1h' }).click();
+        flushSync();
+        await vi.advanceTimersByTimeAsync(10_000);
+        screen.getByRole('radio', { name: '24h' }).click();
+        flushSync();
+        await vi.advanceTimersByTimeAsync(0);
+        const base = vi.mocked(getSeries).mock.calls.length;
+        await vi.advanceTimersByTimeAsync(35_000);
+        expect(getSeries).toHaveBeenCalledTimes(base);
+        view.unmount();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('unmount_stops_polling', async () => {
+      fake();
+      try {
+        const view = render(Page);
+        await vi.advanceTimersByTimeAsync(0);
+        screen.getByRole('radio', { name: '1h' }).click();
+        flushSync();
+        await vi.advanceTimersByTimeAsync(0);
+        view.unmount();
+        const base = vi.mocked(getSeries).mock.calls.length;
+        await vi.advanceTimersByTimeAsync(35_000);
+        expect(getSeries).toHaveBeenCalledTimes(base);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('tick_skips_a_duplicate_request_while_the_range_load_is_pending', async () => {
+      fake();
+      try {
+        render(Page);
+        await vi.advanceTimersByTimeAsync(0);
+        let release!: () => void;
+        const gate = new Promise<void>((res) => (release = res));
+        vi.mocked(getSeries).mockImplementation(async (_k, range) => {
+          await gate;
+          return hostSeries(RES[range]);
+        });
+        const base = vi.mocked(getSeries).mock.calls.length;
+        screen.getByRole('radio', { name: '1h' }).click();
+        flushSync();
+        await vi.advanceTimersByTimeAsync(30_000); // three ticks while the 1h load hangs
+        expect(getSeries).toHaveBeenCalledTimes(base + 1);
+        release();
+        await vi.advanceTimersByTimeAsync(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it('top_consumers_hidden_when_empty', async () => {
@@ -334,5 +457,44 @@ describe('Retention', () => {
     expect(m1).toHaveAttribute('aria-invalid', 'true');
     expect(raw).not.toHaveAttribute('aria-invalid');
     expect(toasts.current).toBeNull();
+  });
+
+  it('retention_shows_the_server_message_for_a_400_naming_no_field', async () => {
+    vi.mocked(putRetention).mockRejectedValue(new ApiFailure(400, 'validation', 'Windows must not shrink by more than half.'));
+    const { raw } = await open();
+    await waitFor(() => expect(raw.value).toBe('24'));
+    screen.getByRole('button', { name: 'Save' }).click();
+    flushSync();
+    expect(await screen.findByText('Windows must not shrink by more than half.')).toBeVisible();
+    expect(screen.queryByText('Could not save. Try again.')).toBeNull();
+  });
+
+  it('retention_sudo_cancel_is_a_silent_cancel', async () => {
+    vi.mocked(putRetention).mockRejectedValue(new ApiFailure(403, 'sudo_required', 'Confirm your password.'));
+    const { raw } = await open();
+    await waitFor(() => expect(raw.value).toBe('24'));
+    const save = screen.getByRole('button', { name: 'Save' });
+    save.click();
+    flushSync();
+    await waitFor(() => expect(putRetention).toHaveBeenCalled());
+    await waitFor(() => expect(save).not.toHaveAttribute('aria-busy', 'true'));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText('Could not save. Try again.')).toBeNull();
+    expect(toasts.current).toBeNull();
+  });
+
+  it('retention_reopening_after_a_failed_load_retries', async () => {
+    vi.mocked(getRetention).mockRejectedValueOnce(new Error('offline'));
+    render(Retention);
+    const toggle = screen.getByRole('button', { name: /Keep metrics/ });
+    toggle.click();
+    flushSync();
+    expect(await screen.findByText('Could not load the current settings.')).toBeVisible();
+    toggle.click(); // close
+    flushSync();
+    toggle.click(); // reopen
+    flushSync();
+    expect(await screen.findByLabelText('10 s samples (hours)')).toHaveValue(24);
+    expect(getRetention).toHaveBeenCalledTimes(2);
   });
 });

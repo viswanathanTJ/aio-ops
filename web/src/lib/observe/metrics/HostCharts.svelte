@@ -5,7 +5,8 @@
   import { bytes, pct, rate } from '../format.ts';
   import { cpuStats, lastOf, pointsOf, sumOf } from './series.ts';
 
-  const p: { series: SeriesResponse | null; failed: boolean } = $props();
+  /** `failed` marks the CPU, memory and disk I/O cards; `netFailed` (default: same as `failed`) the network card. */
+  const p: { series: SeriesResponse | null; failed: boolean; netFailed?: boolean } = $props();
   const uid = $props.id();
 
   const cpu = $derived(pointsOf(p.series, 'host.cpu.total'));
@@ -15,6 +16,9 @@
   const netOut = $derived(sumOf(p.series, (k) => k.startsWith('host.net.') && k.endsWith('.tx_bps')));
   const read = $derived(sumOf(p.series, (k) => k.startsWith('host.diskio.') && k.endsWith('.read_bps')));
   const write = $derived(sumOf(p.series, (k) => k.startsWith('host.diskio.') && k.endsWith('.write_bps')));
+
+  const cardFailed = (id: string): boolean => (id === 'net' ? (p.netFailed ?? p.failed) : p.failed);
+  const has = (id: string): boolean => p.series !== null && !cardFailed(id);
 
   const dash = '—';
   const cpuCaption = $derived.by(() => {
@@ -41,9 +45,9 @@
       <h2 id="{uid}-{id}">{title}</h2>
       {#if caption}<span class="muted caption">{caption}</span>{/if}
     </div>
-    {#if id === 'cpu' && p.series}
+    {#if id === 'cpu' && has(id)}
       <AreaChart series={[{ label: t('observe.chart.cpuPct'), tone: 'accent', points: cpu }]} unit="pct" band />
-    {:else if id === 'mem' && p.series}
+    {:else if id === 'mem' && has(id)}
       <AreaChart
         series={[
           { label: t('observe.chart.used'), tone: 'accent', points: used },
@@ -52,7 +56,7 @@
         unit="bytes"
       />
       {@render legend(t('observe.chart.used'), t('observe.chart.cache'))}
-    {:else if id === 'net' && p.series}
+    {:else if id === 'net' && has(id)}
       <AreaChart
         series={[
           { label: t('observe.chart.in'), tone: 'accent', points: netIn },
@@ -61,7 +65,7 @@
         unit="bps"
       />
       {@render legend(t('observe.chart.in'), t('observe.chart.out'))}
-    {:else if id === 'io' && p.series}
+    {:else if id === 'io' && has(id)}
       <AreaChart
         series={[
           { label: t('observe.chart.read'), tone: 'accent', points: read },
@@ -70,7 +74,7 @@
         unit="bps"
       />
       {@render legend(t('observe.chart.read'), t('observe.chart.write'))}
-    {:else if p.failed}
+    {:else if cardFailed(id)}
       <p class="muted unavailable">{t('observe.metrics.unavailable')}</p>
     {:else}
       <!-- Holds the chart's height while it loads, so the cards below do not jump. -->
@@ -87,10 +91,10 @@
 {/snippet}
 
 <div class="grid">
-  {@render card('cpu', t('observe.metrics.cpu'), p.series ? cpuCaption : null)}
-  {@render card('mem', t('observe.metrics.memory'), p.series ? memCaption : null)}
+  {@render card('cpu', t('observe.metrics.cpu'), has('cpu') ? cpuCaption : null)}
+  {@render card('mem', t('observe.metrics.memory'), has('mem') ? memCaption : null)}
   {@render card('net', t('observe.metrics.network'), null)}
-  {@render card('io', t('observe.metrics.diskio'), p.series ? ioCaption : null)}
+  {@render card('io', t('observe.metrics.diskio'), has('io') ? ioCaption : null)}
 </div>
 
 <style>

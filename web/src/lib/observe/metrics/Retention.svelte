@@ -18,6 +18,8 @@
   let loadFailed = $state(false);
   let busy = $state(false);
   let failed = $state(false);
+  /** The server's own words for a rejection that names no field. */
+  let failedMsg = $state('');
   // `type="number"` binds a number, or null when the box is empty or not a number.
   let values = $state<Record<Name, number | null>>({ raw_h: null, m1_d: null, h1_d: null });
   let errors = $state<Partial<Record<Name, string>>>({});
@@ -25,12 +27,14 @@
 
   /** The current windows are read once, the first time the card opens. */
   async function load(): Promise<void> {
+    loadFailed = false;
     try {
       const r = await getRetention();
       values = { raw_h: r.raw_h, m1_d: r.m1_d, h1_d: r.h1_d };
       loaded = true;
     } catch {
       loadFailed = true;
+      started = false; // reopening the card tries again
     }
   }
 
@@ -53,6 +57,7 @@
     e.preventDefault();
     if (busy || !loaded) return;
     failed = false;
+    failedMsg = '';
     const next: Partial<Record<Name, string>> = {};
     for (const f of FIELDS) {
       if (!valid(values[f.name], f.min, f.max)) next[f.name] = t('observe.retention.range', { min: f.min, max: f.max });
@@ -67,13 +72,16 @@
       await putRetention({ raw_h: values.raw_h!, m1_d: values.m1_d!, h1_d: values.h1_d! });
       toast(t('observe.retention.saved'));
     } catch (err) {
-      if (err instanceof ApiFailure && err.code === 'validation') {
+      // Cancelling the sudo dialog is not an error to report.
+      if (err instanceof ApiFailure && err.code === 'sudo_required') return;
+      if (err instanceof ApiFailure && (err.code === 'validation' || err.status === 400)) {
         // The server names the field it rejected in its message.
         const hit = FIELDS.find((f) => err.serverMessage.includes(f.name));
         if (hit) {
           errors = { [hit.name]: err.serverMessage };
           focusFirstInvalid();
         } else {
+          failedMsg = err.serverMessage;
           failed = true;
         }
       } else {
@@ -120,7 +128,7 @@
               />
             </Field>
           {/each}
-          {#if failed}<Note kind="bad" icon="error">{t('observe.retention.failed')}</Note>{/if}
+          {#if failed}<Note kind="bad" icon="error">{failedMsg || t('observe.retention.failed')}</Note>{/if}
           <div class="actions"><Button type="submit" {busy}>{t('observe.retention.save')}</Button></div>
         </form>
       {/if}
