@@ -55,6 +55,14 @@ pub struct CoverageSummary {
     pub items: Vec<CoverageItem>,
 }
 
+/// What the setup checklist needs from backups (contracts §l A11).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupSetupStatus {
+    pub plans_enabled: u32,
+    pub offsite_destinations: u32,
+    pub last_success_at: Option<i64>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum BackupError {
     #[error("not available yet")]
@@ -81,6 +89,11 @@ pub trait BackupTrigger: Send + Sync {
 #[async_trait::async_trait]
 pub trait BackupQuery: Send + Sync {
     async fn coverage_for_app(&self, app_ref: &AppRef) -> Result<CoverageSummary, BackupError>;
+
+    /// Setup checklist data. Implementations that have it override this.
+    async fn setup_status(&self) -> Result<BackupSetupStatus, BackupError> {
+        Err(BackupError::Unavailable)
+    }
 }
 
 /// Stub until M4b: `run_for_app` = `Ok(None)` (no plan covers the app);
@@ -119,6 +132,14 @@ impl BackupQuery for NullBackupQuery {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn null_query_setup_status_unavailable() {
+        assert!(matches!(
+            NullBackupQuery.setup_status().await,
+            Err(BackupError::Unavailable)
+        ));
+    }
 
     fn app() -> AppRef {
         AppRef::ComposeProject("x".to_owned())
