@@ -245,6 +245,7 @@ async fn one_view(
 /// layers. `plain` values for Owners and Operators only.
 #[utoipa::path(
     get,
+    operation_id = "vault_keys_list",
     path = "/api/vault/projects/{p}/keys",
     params(("p" = String, Path, description = "Project slug"), VaultKeysQuery),
     responses(
@@ -297,6 +298,7 @@ pub(crate) async fn list(
 /// key also needs sudo.
 #[utoipa::path(
     post,
+    operation_id = "vault_keys_create",
     path = "/api/vault/projects/{p}/keys",
     params(("p" = String, Path, description = "Project slug")),
     request_body = VaultNewKey,
@@ -396,6 +398,7 @@ pub(crate) async fn create(
 /// needs sudo. A change that changes nothing writes nothing.
 #[utoipa::path(
     patch,
+    operation_id = "vault_keys_update",
     path = "/api/vault/projects/{p}/keys/{k}",
     params(
         ("p" = String, Path, description = "Project slug"),
@@ -535,6 +538,7 @@ pub(crate) async fn update(
 /// value history stays. Owner and a secrets step-up.
 #[utoipa::path(
     delete,
+    operation_id = "vault_keys_delete",
     path = "/api/vault/projects/{p}/keys/{k}",
     params(
         ("p" = String, Path, description = "Project slug"),

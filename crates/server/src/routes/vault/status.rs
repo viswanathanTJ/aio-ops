@@ -24,6 +24,7 @@ pub(crate) fn state_name(s: VaultState) -> &'static str {
 
 #[utoipa::path(
     get,
+    operation_id = "vault_status",
     path = "/api/vault/status",
     responses(
         (status = 200, description = "The Vault's state", body = VaultStatus),

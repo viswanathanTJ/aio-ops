@@ -410,6 +410,7 @@ async fn read_preview(
 /// comes back.
 #[utoipa::path(
     post,
+    operation_id = "vault_import_preview",
     path = "/api/vault/projects/{p}/import/preview",
     params(("p" = String, Path, description = "Project slug")),
     request_body(content(
@@ -512,6 +513,7 @@ pub(crate) async fn preview(
 /// used up whatever the outcome.
 #[utoipa::path(
     post,
+    operation_id = "vault_import_apply",
     path = "/api/vault/projects/{p}/import/apply",
     params(("p" = String, Path, description = "Project slug")),
     request_body = VaultImportApply,

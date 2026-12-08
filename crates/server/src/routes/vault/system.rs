@@ -13,6 +13,7 @@ use crate::{ApiError, AppState, ErrorBody};
 
 #[utoipa::path(
     get,
+    operation_id = "vault_system_list",
     path = "/api/vault/system",
     responses(
         (status = 200, description = "System credentials, without values", body = Vec<SystemCredential>),

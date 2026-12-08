@@ -34,6 +34,7 @@ fn exists() -> ApiError {
 /// Creates the recovery kit, once. Owner, sudo and a secrets step-up.
 #[utoipa::path(
     post,
+    operation_id = "vault_kit_generate",
     path = "/api/vault/recovery-kit",
     responses(
         (status = 200, description = "The recovery kit. Shown once; it is not stored", body = RecoveryKit,

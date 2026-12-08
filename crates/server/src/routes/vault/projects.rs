@@ -166,6 +166,7 @@ async fn write_gate(state: &AppState, auth: &AuthSession) -> Result<(), ApiError
 /// Every live project, by slug.
 #[utoipa::path(
     get,
+    operation_id = "vault_projects_list",
     path = "/api/vault/projects",
     responses(
         (status = 200, description = "Projects that are not archived", body = [VaultProjectSummary]),
@@ -201,6 +202,7 @@ pub(crate) async fn list(
 /// One live project and its policy.
 #[utoipa::path(
     get,
+    operation_id = "vault_projects_get",
     path = "/api/vault/projects/{p}",
     params(("p" = String, Path, description = "Project slug")),
     responses(
@@ -227,6 +229,7 @@ pub(crate) async fn get(
 /// policy. Owner and a secrets step-up.
 #[utoipa::path(
     post,
+    operation_id = "vault_projects_create",
     path = "/api/vault/projects",
     request_body = VaultNewProject,
     responses(
@@ -308,6 +311,7 @@ pub(crate) async fn create(
 /// policy change also needs sudo. A change that changes nothing writes nothing.
 #[utoipa::path(
     patch,
+    operation_id = "vault_projects_update",
     path = "/api/vault/projects/{p}",
     params(("p" = String, Path, description = "Project slug")),
     request_body = VaultProjectChange,
@@ -406,6 +410,7 @@ pub(crate) async fn update(
 /// taken. Owner and a secrets step-up.
 #[utoipa::path(
     delete,
+    operation_id = "vault_projects_archive",
     path = "/api/vault/projects/{p}",
     params(("p" = String, Path, description = "Project slug")),
     responses(
@@ -448,6 +453,7 @@ pub(crate) async fn archive(
 /// step-up.
 #[utoipa::path(
     post,
+    operation_id = "vault_projects_add_environment",
     path = "/api/vault/projects/{p}/environments",
     params(("p" = String, Path, description = "Project slug")),
     request_body = VaultNewEnvironment,
@@ -541,6 +547,7 @@ pub(crate) async fn add_environment(
 /// an Operator's write access. Owner and a secrets step-up.
 #[utoipa::path(
     delete,
+    operation_id = "vault_projects_remove_environment",
     path = "/api/vault/projects/{p}/environments/{e}",
     params(
         ("p" = String, Path, description = "Project slug"),

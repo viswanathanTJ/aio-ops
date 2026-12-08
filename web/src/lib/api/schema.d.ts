@@ -197,7 +197,7 @@ export interface paths {
          * Checks the assertion and opens the secrets window (and, with `with_sudo`,
          *     a sudo window on a rotated session).
          */
-        post: operations["vault_post_api_auth_secrets_finish"];
+        post: operations["vault_secrets_finish"];
         delete?: never;
         options?: never;
         head?: never;
@@ -217,7 +217,7 @@ export interface paths {
          * Starts a passkey assertion for the secrets step-up. The passkey sign-in
          *     setting does not apply: this is not sign-in (R19).
          */
-        post: operations["vault_post_api_auth_secrets_start"];
+        post: operations["vault_secrets_start"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1032,13 +1032,13 @@ export interface paths {
             cookie?: never;
         };
         /** Every live project, by slug. */
-        get: operations["vault_get_api_vault_projects"];
+        get: operations["vault_projects_list"];
         put?: never;
         /**
          * Creates a project with the `development` environment and the default
          *     policy. Owner and a secrets step-up.
          */
-        post: operations["vault_post_api_vault_projects"];
+        post: operations["vault_projects_create"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1053,21 +1053,21 @@ export interface paths {
             cookie?: never;
         };
         /** One live project and its policy. */
-        get: operations["vault_get_api_vault_projects_p"];
+        get: operations["vault_projects_get"];
         put?: never;
         post?: never;
         /**
          * Archives a project: it leaves every list and route, and its slug stays
          *     taken. Owner and a secrets step-up.
          */
-        delete: operations["vault_delete_api_vault_projects_p"];
+        delete: operations["vault_projects_archive"];
         options?: never;
         head?: never;
         /**
          * Renames a project or replaces its policy. Owner and a secrets step-up; a
          *     policy change also needs sudo. A change that changes nothing writes nothing.
          */
-        patch: operations["vault_patch_api_vault_projects_p"];
+        patch: operations["vault_projects_update"];
         trace?: never;
     };
     "/api/vault/projects/{p}/environments": {
@@ -1083,7 +1083,7 @@ export interface paths {
          * Adds an environment after the project's others. Owner and a secrets
          *     step-up.
          */
-        post: operations["vault_post_api_vault_projects_p_environments"];
+        post: operations["vault_projects_add_environment"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1107,7 +1107,7 @@ export interface paths {
          *     The environment also leaves the policy, so adding it again never restores
          *     an Operator's write access. Owner and a secrets step-up.
          */
-        delete: operations["vault_delete_api_vault_projects_p_environments_e"];
+        delete: operations["vault_projects_remove_environment"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1126,7 +1126,7 @@ export interface paths {
          * Applies a preview in one transaction with one audit row. The preview is
          *     used up whatever the outcome.
          */
-        post: operations["vault_post_api_vault_projects_p_import_apply"];
+        post: operations["vault_import_apply"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1146,7 +1146,7 @@ export interface paths {
          * Previews a pasted or uploaded `.env` text. No value is written, and none
          *     comes back.
          */
-        post: operations["vault_post_api_vault_projects_p_import_preview"];
+        post: operations["vault_import_preview"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1164,13 +1164,13 @@ export interface paths {
          * The project's live keys by name, each with the current version of its
          *     layers. `plain` values for Owners and Operators only.
          */
-        get: operations["vault_get_api_vault_projects_p_keys"];
+        get: operations["vault_keys_list"];
         put?: never;
         /**
          * Creates a key with no value. Owner and a secrets step-up; a revealable
          *     key also needs sudo.
          */
-        post: operations["vault_post_api_vault_projects_p_keys"];
+        post: operations["vault_keys_create"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1191,7 +1191,7 @@ export interface paths {
          * Deletes a key softly: it leaves the list and its name is free again; its
          *     value history stays. Owner and a secrets step-up.
          */
-        delete: operations["vault_delete_api_vault_projects_p_keys_k"];
+        delete: operations["vault_keys_delete"];
         options?: never;
         head?: never;
         /**
@@ -1199,7 +1199,7 @@ export interface paths {
          *     and a secrets step-up; a kind change or turning `revealable` on also
          *     needs sudo. A change that changes nothing writes nothing.
          */
-        patch: operations["vault_patch_api_vault_projects_p_keys_k"];
+        patch: operations["vault_keys_update"];
         trace?: never;
     };
     "/api/vault/projects/{p}/keys/{k}/reveal": {
@@ -1215,7 +1215,7 @@ export interface paths {
          * Reveals one stored version of one layer (spec §7.3). See the module docs
          *     for who may.
          */
-        post: operations["vault_post_api_vault_projects_p_keys_k_reveal"];
+        post: operations["vault_values_reveal"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1231,13 +1231,13 @@ export interface paths {
         };
         get?: never;
         /** Stores a new version of one layer of a key. */
-        put: operations["vault_put_api_vault_projects_p_keys_k_values_env"];
+        put: operations["vault_values_set"];
         post?: never;
         /**
          * Removes a layer's value with a tombstone: an environment's tombstone hides
          *     the shared value there. Removing an already removed value writes nothing.
          */
-        delete: operations["vault_delete_api_vault_projects_p_keys_k_values_env"];
+        delete: operations["vault_values_remove"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1254,7 +1254,7 @@ export interface paths {
          * The versions of one layer of a key, newest first. Every role; never a
          *     value.
          */
-        get: operations["vault_get_api_vault_projects_p_keys_k_versions"];
+        get: operations["vault_values_versions"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1276,7 +1276,7 @@ export interface paths {
          * Writes version `n`'s value again as the layer's next version
          *     (`source = restore`). History is never rewritten.
          */
-        post: operations["vault_post_api_vault_projects_p_keys_k_versions_n_restore"];
+        post: operations["vault_values_restore"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1293,7 +1293,7 @@ export interface paths {
         get?: never;
         put?: never;
         /** Creates the recovery kit, once. Owner, sudo and a secrets step-up. */
-        post: operations["vault_post_api_vault_recovery_kit"];
+        post: operations["vault_kit_generate"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1307,7 +1307,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["vault_get_api_vault_status"];
+        get: operations["vault_status"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1323,7 +1323,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["vault_get_api_vault_system"];
+        get: operations["vault_system_list"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2669,7 +2669,7 @@ export interface operations {
             };
         };
     };
-    vault_post_api_auth_secrets_finish: {
+    vault_secrets_finish: {
         parameters: {
             query?: never;
             header?: never;
@@ -2720,7 +2720,7 @@ export interface operations {
             };
         };
     };
-    vault_post_api_auth_secrets_start: {
+    vault_secrets_start: {
         parameters: {
             query?: never;
             header?: never;
@@ -4891,7 +4891,7 @@ export interface operations {
             };
         };
     };
-    vault_get_api_vault_projects: {
+    vault_projects_list: {
         parameters: {
             query?: never;
             header?: never;
@@ -4920,7 +4920,7 @@ export interface operations {
             };
         };
     };
-    vault_post_api_vault_projects: {
+    vault_projects_create: {
         parameters: {
             query?: never;
             header?: never;
@@ -4989,7 +4989,7 @@ export interface operations {
             };
         };
     };
-    vault_get_api_vault_projects_p: {
+    vault_projects_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -5030,7 +5030,7 @@ export interface operations {
             };
         };
     };
-    vault_delete_api_vault_projects_p: {
+    vault_projects_archive: {
         parameters: {
             query?: never;
             header?: never;
@@ -5096,7 +5096,7 @@ export interface operations {
             };
         };
     };
-    vault_patch_api_vault_projects_p: {
+    vault_projects_update: {
         parameters: {
             query?: never;
             header?: never;
@@ -5177,7 +5177,7 @@ export interface operations {
             };
         };
     };
-    vault_post_api_vault_projects_p_environments: {
+    vault_projects_add_environment: {
         parameters: {
             query?: never;
             header?: never;
@@ -5258,7 +5258,7 @@ export interface operations {
             };
         };
     };
-    vault_delete_api_vault_projects_p_environments_e: {
+    vault_projects_remove_environment: {
         parameters: {
             query?: never;
             header?: never;
@@ -5335,7 +5335,7 @@ export interface operations {
             };
         };
     };
-    vault_post_api_vault_projects_p_import_apply: {
+    vault_import_apply: {
         parameters: {
             query?: never;
             header?: never;
@@ -5434,7 +5434,7 @@ export interface operations {
             };
         };
     };
-    vault_post_api_vault_projects_p_import_preview: {
+    vault_import_preview: {
         parameters: {
             query?: never;
             header?: never;
@@ -5534,7 +5534,7 @@ export interface operations {
             };
         };
     };
-    vault_get_api_vault_projects_p_keys: {
+    vault_keys_list: {
         parameters: {
             query?: {
                 /**
@@ -5600,7 +5600,7 @@ export interface operations {
             };
         };
     };
-    vault_post_api_vault_projects_p_keys: {
+    vault_keys_create: {
         parameters: {
             query?: never;
             header?: never;
@@ -5681,7 +5681,7 @@ export interface operations {
             };
         };
     };
-    vault_delete_api_vault_projects_p_keys_k: {
+    vault_keys_delete: {
         parameters: {
             query?: never;
             header?: never;
@@ -5749,7 +5749,7 @@ export interface operations {
             };
         };
     };
-    vault_patch_api_vault_projects_p_keys_k: {
+    vault_keys_update: {
         parameters: {
             query?: never;
             header?: never;
@@ -5841,7 +5841,7 @@ export interface operations {
             };
         };
     };
-    vault_post_api_vault_projects_p_keys_k_reveal: {
+    vault_values_reveal: {
         parameters: {
             query: {
                 /**
@@ -5948,7 +5948,7 @@ export interface operations {
             };
         };
     };
-    vault_put_api_vault_projects_p_keys_k_values_env: {
+    vault_values_set: {
         parameters: {
             query?: never;
             header?: never;
@@ -6042,7 +6042,7 @@ export interface operations {
             };
         };
     };
-    vault_delete_api_vault_projects_p_keys_k_values_env: {
+    vault_values_remove: {
         parameters: {
             query?: never;
             header?: never;
@@ -6112,7 +6112,7 @@ export interface operations {
             };
         };
     };
-    vault_get_api_vault_projects_p_keys_k_versions: {
+    vault_values_versions: {
         parameters: {
             query: {
                 /** @description A live environment slug, or `shared`. */
@@ -6167,7 +6167,7 @@ export interface operations {
             };
         };
     };
-    vault_post_api_vault_projects_p_keys_k_versions_n_restore: {
+    vault_values_restore: {
         parameters: {
             query: {
                 /** @description A live environment slug, or `shared`. */
@@ -6260,7 +6260,7 @@ export interface operations {
             };
         };
     };
-    vault_post_api_vault_recovery_kit: {
+    vault_kit_generate: {
         parameters: {
             query?: never;
             header?: never;
@@ -6318,7 +6318,7 @@ export interface operations {
             };
         };
     };
-    vault_get_api_vault_status: {
+    vault_status: {
         parameters: {
             query?: never;
             header?: never;
@@ -6347,7 +6347,7 @@ export interface operations {
             };
         };
     };
-    vault_get_api_vault_system: {
+    vault_system_list: {
         parameters: {
             query?: never;
             header?: never;

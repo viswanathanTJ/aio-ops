@@ -68,6 +68,7 @@ fn mismatch() -> ApiError {
 /// setting does not apply: this is not sign-in (R19).
 #[utoipa::path(
     post,
+    operation_id = "vault_secrets_start",
     path = "/api/auth/secrets/start",
     responses(
         (status = 200, description = "Answer `options` with a passkey", body = SecretsStart),
@@ -110,6 +111,7 @@ pub(crate) async fn start(
 /// a sudo window on a rotated session).
 #[utoipa::path(
     post,
+    operation_id = "vault_secrets_finish",
     path = "/api/auth/secrets/finish",
     request_body = SecretsFinish,
     responses(

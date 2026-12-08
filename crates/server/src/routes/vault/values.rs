@@ -253,6 +253,7 @@ fn origin<'a>(source: Source, from: Option<u32>, by: &'a str, now: i64) -> Origi
 /// Stores a new version of one layer of a key.
 #[utoipa::path(
     put,
+    operation_id = "vault_values_set",
     path = "/api/vault/projects/{p}/keys/{k}/values/{env}",
     params(
         ("p" = String, Path, description = "Project slug"),
@@ -329,6 +330,7 @@ pub(crate) async fn set(
 /// the shared value there. Removing an already removed value writes nothing.
 #[utoipa::path(
     delete,
+    operation_id = "vault_values_remove",
     path = "/api/vault/projects/{p}/keys/{k}/values/{env}",
     params(
         ("p" = String, Path, description = "Project slug"),
@@ -417,6 +419,7 @@ fn open_row(keys: &Keys, row: &ValueRow) -> Result<SecretValue, ApiError> {
 /// (`source = restore`). History is never rewritten.
 #[utoipa::path(
     post,
+    operation_id = "vault_values_restore",
     path = "/api/vault/projects/{p}/keys/{k}/versions/{n}/restore",
     params(
         ("p" = String, Path, description = "Project slug"),
@@ -523,6 +526,7 @@ async fn writer_names(
 /// value.
 #[utoipa::path(
     get,
+    operation_id = "vault_values_versions",
     path = "/api/vault/projects/{p}/keys/{k}/versions",
     params(
         ("p" = String, Path, description = "Project slug"),
@@ -576,6 +580,7 @@ pub(crate) async fn versions(
 /// for who may.
 #[utoipa::path(
     post,
+    operation_id = "vault_values_reveal",
     path = "/api/vault/projects/{p}/keys/{k}/reveal",
     params(
         ("p" = String, Path, description = "Project slug"),
