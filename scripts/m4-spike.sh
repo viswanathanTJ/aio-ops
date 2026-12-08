@@ -263,6 +263,7 @@ deny() {
 }
 
 tree() {
+  mkdir -p "$SCRATCH"
   cargo build --locked -p aio-ops-backup-engine
   cargo tree -e features -p aio-ops-backup-engine > "$SCRATCH/tree-features.txt"
   local bad=0 c out rc lst

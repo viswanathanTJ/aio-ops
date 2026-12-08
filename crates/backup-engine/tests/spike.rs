@@ -808,7 +808,14 @@ impl WriteBackend for Flaky {
 static PANICS: AtomicUsize = AtomicUsize::new(0);
 
 /// Counts panics on any thread (rustic_core's worker threads included).
-fn count_panics() {
+/// The counter is process-wide, so tests that read it hold the returned
+/// guard for their whole body; otherwise a panic another test provokes on
+/// purpose (rustic's restore) would be counted against them.
+fn count_panics() -> std::sync::MutexGuard<'static, ()> {
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let guard = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     static HOOK: std::sync::Once = std::sync::Once::new();
     HOOK.call_once(|| {
         let prev = std::panic::take_hook();
@@ -817,6 +824,7 @@ fn count_panics() {
             prev(info);
         }));
     });
+    guard
 }
 
 /// A repo with the small fixture and an engine whose backend fails after
@@ -841,7 +849,7 @@ fn flaky_setup(tmp: &Path, reads: bool) -> (Engine, Engine, Arc<AtomicI64>, Stri
 
 #[test]
 fn backend_failure_mid_backup_is_err() {
-    count_panics();
+    let _serial = count_panics();
     let tmp = tempdir();
     let (good, flaky, budget, pass, src) = flaky_setup(tmp.path(), false);
     good.init(&pass).unwrap();
@@ -863,7 +871,7 @@ fn backend_failure_mid_backup_is_err() {
 
 #[test]
 fn backend_failure_mid_forget_is_err() {
-    count_panics();
+    let _serial = count_panics();
     let tmp = tempdir();
     let (good, flaky, budget, pass, src) = flaky_setup(tmp.path(), false);
     let base = good
@@ -896,7 +904,7 @@ fn backend_failure_mid_forget_is_err() {
 
 #[test]
 fn backend_failure_mid_restore() {
-    count_panics();
+    let _serial = count_panics();
     let tmp = tempdir();
     let (good, flaky, budget, pass, src) = flaky_setup(tmp.path(), true);
     let snap = good
