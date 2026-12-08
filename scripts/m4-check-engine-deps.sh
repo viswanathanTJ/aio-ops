@@ -7,23 +7,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 ENGINE=aio-ops-backup-engine
-command -v jq >/dev/null || { echo "m4-check-engine-deps: jq is required" >&2; exit 2; }
 bad=0
 
-in_workspace() {
-  cargo metadata --no-deps --format-version 1 --locked \
-    | jq -e --arg p "$1" 'any(.packages[]; .name == $p)' >/dev/null
-}
-
 for pkg in aio-ops-server aio-ops-backup; do
-  if ! in_workspace "$pkg"; then
-    if [[ $pkg == aio-ops-server ]]; then
-      echo "m4-check-engine-deps: $pkg not found in the workspace" >&2
-      exit 2
-    fi
-    echo "m4-check-engine-deps: $pkg is not in the workspace yet; skipped"
-    continue
-  fi
   closure=$(cargo tree --locked -p "$pkg" -e normal --all-features --target all --prefix none)
   if awk -v e="$ENGINE" '$1 == e { found = 1 } END { exit !found }' <<<"$closure"; then
     echo "m4-check-engine-deps: $pkg depends on $ENGINE (normal edges):" >&2
