@@ -27,6 +27,7 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 
 use aio_ops_core::Config;
+use aio_ops_db::sqlx::Connection;
 use aio_ops_vault::crypto::Key32;
 use aio_ops_vault::keyring::{self, KeyringError};
 use aio_ops_vault::repo::meta::{self, MetaState};
@@ -103,14 +104,33 @@ pub fn run(rotate: bool, config: Option<PathBuf>) -> ExitCode {
     };
     finish(
         "vault init",
-        init(&cfg, &mut child, rotate, &Paths::system()),
+        init(
+            &cfg,
+            &mut child,
+            rotate,
+            &rerun_hint(config.as_deref()),
+            &Paths::system(),
+        ),
     )
+}
+
+/// The command a user re-runs to finish or retry a rotation, keeping
+/// `--config` when it was given (another config may name another database).
+pub(crate) fn rerun_hint(config: Option<&std::path::Path>) -> String {
+    match config {
+        Some(c) => format!(
+            "sudo aio-ops vault init --rotate-unlock --config {}",
+            c.display()
+        ),
+        None => "sudo aio-ops vault init --rotate-unlock".to_owned(),
+    }
 }
 
 fn init(
     cfg: &Config,
     rw: &mut dyn Rewrapper,
     rotate: bool,
+    rerun: &str,
     paths: &Paths,
 ) -> anyhow::Result<Outcome> {
     let mut out = Vec::new();
@@ -139,7 +159,7 @@ fn init(
             ));
             cred
         }
-        Some(cred) => match rotate_credential(rw, &cred)? {
+        Some(cred) => match rotate_credential(rw, &cred, rerun)? {
             Some(msg) => {
                 out.push(msg);
                 cred
@@ -191,9 +211,14 @@ fn apply_units(paths: &Paths, kind: creds::Kind, out: &mut Vec<String>) -> anyho
 /// Rotates `cred` under the store lock (see the module docs). `Some(message)`
 /// when the credential now holds a key that opens the vault and differs from
 /// before; `None` when nothing changed (the child printed why).
+///
+/// "No vault" is never proof here: the child creates an empty database when
+/// the config points somewhere else, so it never leads to a promote or to a
+/// staged key being deleted.
 pub(crate) fn rotate_credential(
     rw: &mut dyn Rewrapper,
     cred: &Credential,
+    rerun: &str,
 ) -> anyhow::Result<Option<String>> {
     let _lock = creds::lock_store(cred)?;
     let old = creds::read(cred).context("cannot read the current unlock key")?;
@@ -202,7 +227,7 @@ pub(crate) fn rotate_credential(
             format!(
                 "{} is left from an interrupted rotation, and it could not be checked \
                  against the vault. Nothing was changed and both files are kept. Check the \
-                 database is in place, then run `sudo aio-ops vault init --rotate-unlock` \
+                 database is in place (and the same --config is used), then run `{rerun}` \
                  again; if the vault is sealed, stop the server and run \
                  `sudo aio-ops vault recover` with your recovery kit.",
                 left.path.display()
@@ -223,8 +248,8 @@ pub(crate) fn rotate_credential(
                 )));
             }
             // The vault does not depend on the leftover: drop it, rotate afresh.
-            Opens::First | Opens::NoVault => creds::discard(&left)?,
-            Opens::Neither | Opens::Unknown => bail!(interrupted()),
+            Opens::First => creds::discard(&left)?,
+            Opens::NoVault | Opens::Neither | Opens::Unknown => bail!(interrupted()),
         }
     }
     let new = Key32::random();
@@ -234,11 +259,10 @@ pub(crate) fn rotate_credential(
         Rotated::NothingWritten => false,
         Rotated::Unknown => match rw.which(&old, &new) {
             Opens::Second => true,
-            Opens::First | Opens::NoVault => false,
-            Opens::Neither | Opens::Unknown => bail!(
+            Opens::First => false,
+            Opens::NoVault | Opens::Neither | Opens::Unknown => bail!(
                 "The rotation did not report back and its result could not be checked. \
-                 {} is kept; run `sudo aio-ops vault init --rotate-unlock` again to finish \
-                 or undo it.",
+                 {} is kept; run `{rerun}` again to finish or undo it.",
                 staged.path.display()
             ),
         },
@@ -249,8 +273,8 @@ pub(crate) fn rotate_credential(
     }
     creds::promote(&staged, cred).with_context(|| {
         format!(
-            "the vault now opens with the key in {}; run `sudo aio-ops vault init \
-             --rotate-unlock` again to move it into place",
+            "the vault now opens with the key in {}; run `{rerun}` again to move it \
+             into place",
             staged.path.display()
         )
     })?;
@@ -334,10 +358,12 @@ pub fn run_child(op: ChildOp, config: Option<PathBuf>) -> ExitCode {
                 Ok(match op {
                     ChildOp::Rotate => match rotate_in(&db, &a, &b).await? {
                         (Rotated::Committed, _) => EXIT_COMMITTED,
-                        (_, msg) => {
+                        (Rotated::NothingWritten, msg) => {
                             eprintln!("{msg}");
                             EXIT_NOTHING_WRITTEN
                         }
+                        // Never claim "nothing written" without knowing it.
+                        (Rotated::Unknown, _) => 1,
                     },
                     ChildOp::Which => match which_in(&db, &a, &b).await? {
                         Opens::First => EXIT_FIRST_OPENS,
@@ -388,13 +414,20 @@ pub(crate) async fn rotate_in(
 ) -> anyhow::Result<(Rotated, String)> {
     let now = db.clock.now().unix_timestamp();
     let by = format!("cli:{}", db.actor);
-    let mut tx = db.tx().await?;
+    let mut conn = durable_conn(db).await?;
+    let mut tx = conn
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .context("cannot start a write transaction")?;
     match meta::get(&mut tx).await?.map(|r| r.state) {
-        // No keyring: the server creates one under whatever key it finds.
+        // An empty database is no proof the old key is unused: this child
+        // may have opened (and created) another database than the server's.
         None => {
             return Ok((
-                Rotated::Committed,
-                "The vault has no keys yet; the server creates them under the new key.".to_owned(),
+                Rotated::NothingWritten,
+                "This database has no vault, so there is nothing to rewrap. Check the data \
+                 directory and --config; the existing unlock key is kept."
+                    .to_owned(),
             ));
         }
         Some(MetaState::NeedsRecoveryKit) => {
@@ -422,11 +455,30 @@ pub(crate) async fn rotate_in(
     }
     db.record_in(&mut tx, ROTATED, None, json!({ "slot": "unlock" }))
         .await?;
+    // With synchronous=FULL the commit reaches the disk before this returns,
+    // so the parent's rename (fsynced) never outlives a lost commit.
     tx.commit().await.context("cannot commit")?;
+    let _ = aio_ops_db::sqlx::query("PRAGMA synchronous=NORMAL")
+        .execute(&mut *conn)
+        .await;
     Ok((
         Rotated::Committed,
         "Rewrapped the vault keys under the new unlock key.".to_owned(),
     ))
+}
+
+/// A pooled connection with `PRAGMA synchronous=FULL`. The pool runs WAL with
+/// `synchronous=NORMAL`, where a commit can be lost on power failure; the
+/// rotation's commit must be durable before the old key file is replaced.
+pub(crate) async fn durable_conn(
+    db: &CliDb,
+) -> anyhow::Result<aio_ops_db::sqlx::pool::PoolConnection<aio_ops_db::sqlx::Sqlite>> {
+    let mut c = db.pool.acquire().await?;
+    aio_ops_db::sqlx::query("PRAGMA synchronous=FULL")
+        .execute(&mut *c)
+        .await
+        .context("cannot make the commit durable")?;
+    Ok(c)
 }
 
 /// Which of `a` and `b` opens the vault. Reads only.
@@ -538,6 +590,8 @@ mod tests {
         existing(&p).unwrap()
     }
 
+    const RERUN: &str = "sudo aio-ops vault init --rotate-unlock";
+
     fn held(cred: &Credential) -> Key32 {
         creds::read(cred).unwrap()
     }
@@ -573,7 +627,7 @@ mod tests {
             keyring::init(&mut c, &uk, 1, "system").await.unwrap();
         });
         let cred = plain_cred(dir.path(), &uk);
-        assert_eq!(rotate_credential(&mut w, &cred).unwrap(), None);
+        assert_eq!(rotate_credential(&mut w, &cred, RERUN).unwrap(), None);
         assert_eq!(held(&cred).expose(), uk.expose(), "credential untouched");
         assert_eq!(creds::leftover_stage(&cred), None, "staged key deleted");
         assert!(w.opens(&uk));
@@ -590,7 +644,7 @@ mod tests {
         let uk = Key32::random();
         w.init_ready(&uk);
         let cred = plain_cred(dir.path(), &uk);
-        let msg = rotate_credential(&mut w, &cred).unwrap().unwrap();
+        let msg = rotate_credential(&mut w, &cred, RERUN).unwrap().unwrap();
         assert!(msg.starts_with("Rotated"), "{msg}");
         let now = held(&cred);
         assert_ne!(now.expose(), uk.expose());
@@ -608,7 +662,7 @@ mod tests {
         w.init_ready(&uk);
         w.commit_then_vanish = true;
         let cred = plain_cred(dir.path(), &uk);
-        assert!(rotate_credential(&mut w, &cred).unwrap().is_some());
+        assert!(rotate_credential(&mut w, &cred, RERUN).unwrap().is_some());
         assert!(w.opens(&held(&cred)));
         assert_eq!(creds::leftover_stage(&cred), None);
     }
@@ -628,7 +682,7 @@ mod tests {
         assert_eq!(w.rotate(&uk, &new), Rotated::Committed);
         assert!(w.opens(&new) && !w.opens(&uk));
         // The re-run.
-        let msg = rotate_credential(&mut w, &cred).unwrap().unwrap();
+        let msg = rotate_credential(&mut w, &cred, RERUN).unwrap().unwrap();
         assert!(msg.starts_with("Finished an interrupted rotation"), "{msg}");
         assert_eq!(held(&cred).expose(), new.expose());
         assert!(!staged.path.exists());
@@ -646,7 +700,7 @@ mod tests {
         let cred = plain_cred(dir.path(), &uk);
         let stale = Key32::random();
         creds::stage(&cred, &stale).unwrap();
-        let msg = rotate_credential(&mut w, &cred).unwrap().unwrap();
+        let msg = rotate_credential(&mut w, &cred, RERUN).unwrap().unwrap();
         assert!(msg.starts_with("Rotated"), "{msg}");
         let now = held(&cred);
         assert_ne!(now.expose(), uk.expose());
@@ -665,22 +719,85 @@ mod tests {
         let cred = plain_cred(dir.path(), &Key32::random());
         let staged = creds::stage(&cred, &Key32::random()).unwrap();
         let before = held(&staged);
-        let err = rotate_credential(&mut w, &cred).err().unwrap().to_string();
+        let err = rotate_credential(&mut w, &cred, RERUN)
+            .err()
+            .unwrap()
+            .to_string();
         assert!(err.contains("interrupted rotation"), "{err}");
         assert_eq!(held(&staged).expose(), before.expose());
         assert_eq!(cred.kind, Kind::Plain);
     }
 
+    /// An empty database (another --config, say) is no proof: the existing
+    /// credential is kept and the staged key is dropped unused.
     #[test]
-    fn rotate_without_keyring_promotes_and_writes_nothing() {
+    fn rotate_without_keyring_keeps_the_credential() {
         let dir = tempfile::tempdir().unwrap();
         let mut w = InProcess::new(dir.path());
         let uk = Key32::random();
         let cred = plain_cred(dir.path(), &uk);
-        assert!(rotate_credential(&mut w, &cred).unwrap().is_some());
-        assert_ne!(held(&cred).expose(), uk.expose());
+        assert_eq!(rotate_credential(&mut w, &cred, RERUN).unwrap(), None);
+        assert_eq!(held(&cred).expose(), uk.expose());
+        assert_eq!(creds::leftover_stage(&cred), None);
+        let (r, msg) =
+            w.rt.block_on(rotate_in(&w.db, &uk, &Key32::random()))
+                .unwrap();
+        assert_eq!(r, Rotated::NothingWritten);
+        assert!(msg.contains("no vault"), "{msg}");
         w.rt.block_on(async {
             assert!(audit_rows(&w.db, ROTATED).await.is_empty());
+        });
+    }
+
+    /// A leftover checked against an empty database is kept, never deleted.
+    #[test]
+    fn leftover_against_an_empty_database_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = InProcess::new(dir.path());
+        let uk = Key32::random();
+        let cred = plain_cred(dir.path(), &uk);
+        let staged = creds::stage(&cred, &Key32::random()).unwrap();
+        let before = held(&staged);
+        let err = rotate_credential(
+            &mut w,
+            &cred,
+            "sudo aio-ops vault init --rotate-unlock --config /etc/aio-ops/other.toml",
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(err.contains("interrupted rotation"), "{err}");
+        assert!(err.contains("--config /etc/aio-ops/other.toml"), "{err}");
+        assert_eq!(held(&staged).expose(), before.expose());
+        assert_eq!(held(&cred).expose(), uk.expose());
+    }
+
+    #[test]
+    fn rerun_hint_keeps_the_config() {
+        assert_eq!(rerun_hint(None), RERUN);
+        assert_eq!(
+            rerun_hint(Some(Path::new("/etc/aio-ops/x.toml"))),
+            "sudo aio-ops vault init --rotate-unlock --config /etc/aio-ops/x.toml"
+        );
+    }
+
+    #[test]
+    fn rotation_commits_on_a_full_synchronous_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = InProcess::new(dir.path());
+        w.rt.block_on(async {
+            let mut c = durable_conn(&w.db).await.unwrap();
+            let level: i64 = aio_ops_db::sqlx::query_scalar("PRAGMA synchronous")
+                .fetch_one(&mut *c)
+                .await
+                .unwrap();
+            assert_eq!(level, 2, "FULL");
+            let mut other = w.db.pool.acquire().await.unwrap();
+            let pool_level: i64 = aio_ops_db::sqlx::query_scalar("PRAGMA synchronous")
+                .fetch_one(&mut *other)
+                .await
+                .unwrap();
+            assert_eq!(pool_level, 1, "the pool itself stays NORMAL");
         });
     }
 }
