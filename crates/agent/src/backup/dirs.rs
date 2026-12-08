@@ -32,6 +32,8 @@ pub const SELF_COPY_BASE: &str = "/var/lib/aio-ops/self-copy";
 pub const RESTORE_BASE: &str = "/var/lib/aio-ops/restore";
 /// User and group that own a self-copy job dir.
 pub const SELF_COPY_OWNER: &str = "aio-ops";
+/// User and group that own a local repo dir (the worker's).
+pub const REPO_OWNER: &str = "aio-ops-backup";
 
 /// Who owns a new self-copy job dir.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,7 +50,9 @@ pub struct Bases {
     pub self_copy: PathBuf,
     pub restore: PathBuf,
     pub self_copy_owner: Owner,
-    /// The uid each base must be owned by: the agent's own euid (root in
+    /// Who owns a local repo dir under `[agent] local_repo_roots`.
+    pub repo_owner: Owner,
+    /// The uid each base (and each local repo root) must be owned by: the agent's own euid (root in
     /// production).
     pub base_owner_uid: u32,
 }
@@ -59,6 +63,7 @@ impl Default for Bases {
             self_copy: PathBuf::from(SELF_COPY_BASE),
             restore: PathBuf::from(RESTORE_BASE),
             self_copy_owner: Owner::Named(SELF_COPY_OWNER.to_owned()),
+            repo_owner: Owner::Named(REPO_OWNER.to_owned()),
             base_owner_uid: geteuid().as_raw(),
         }
     }
@@ -146,6 +151,33 @@ pub fn prepare_self_copy(bases: &Bases, job_id: &str) -> Result<PathBuf, AgentEr
     Ok(bases.self_copy.join(job_id))
 }
 
+/// Create `<root>/<name>/` owned by [`Bases::repo_owner`] with mode 0700
+/// and return it (spec §6.3: local repo dirs). The root is checked like a
+/// base ([`open_base`]); the dir is created and fixed up through its fd, so
+/// a symlink in its place is refused. Idempotent: an existing repo keeps
+/// its contents.
+///
+/// # Errors
+/// `BadRequest` for an invalid `name`; `Internal` when the owner is
+/// unknown, the root fails the base checks or the name is not a plain
+/// directory.
+pub fn prepare_repo_dir(bases: &Bases, root: &Path, name: &str) -> Result<PathBuf, AgentError> {
+    if !aio_ops_proto::backup::validate_repo_name(name) {
+        return Err(AgentError::BadRequest("invalid repo name".to_owned()));
+    }
+    let (uid, gid) = owner_ids(&bases.repo_owner)?;
+    let base = open_base(root, bases.base_owner_uid)?;
+    match mkdirat(&base, name, Mode::from_bits_truncate(0o700)) {
+        Ok(()) | Err(Errno::EEXIST) => {}
+        Err(e) => return Err(internal("create repo dir", e)),
+    }
+    let dir =
+        openat(&base, name, DIR_FLAGS, Mode::empty()).map_err(|e| internal("open repo dir", e))?;
+    fchown(&dir, Some(uid), Some(gid)).map_err(|e| internal("chown repo dir", e))?;
+    fchmod(&dir, Mode::from_bits_truncate(0o700)).map_err(|e| internal("chmod repo dir", e))?;
+    Ok(root.join(name))
+}
+
 fn is_dir_at<Fd: AsFd>(parent: Fd, name: &CStr) -> nix::Result<bool> {
     let st = fstatat(parent, name, AtFlags::AT_SYMLINK_NOFOLLOW)?;
     Ok(SFlag::from_bits_truncate(st.st_mode & SFlag::S_IFMT.bits()) == SFlag::S_IFDIR)
@@ -203,6 +235,7 @@ mod tests {
         assert_eq!(b.self_copy, Path::new("/var/lib/aio-ops/self-copy"));
         assert_eq!(b.restore, Path::new("/var/lib/aio-ops/restore"));
         assert_eq!(b.self_copy_owner, Owner::Named("aio-ops".to_owned()));
+        assert_eq!(b.repo_owner, Owner::Named("aio-ops-backup".to_owned()));
         assert_eq!(b.base_owner_uid, geteuid().as_raw());
     }
 
@@ -213,6 +246,7 @@ mod tests {
             self_copy: t.path().join("absent"),
             restore: t.path().join("absent2"),
             self_copy_owner: Owner::Ids(geteuid().as_raw(), nix::unistd::getegid().as_raw()),
+            repo_owner: Owner::Ids(geteuid().as_raw(), nix::unistd::getegid().as_raw()),
             base_owner_uid: geteuid().as_raw(),
         };
         let j = "01JF3Q9V7K2M4N6P8R0S1T2W3X";
@@ -241,5 +275,61 @@ mod tests {
         remove_tree_at(&fd, c"j").unwrap();
         assert!(!base.join("j").exists());
         assert!(outside.join("keep").is_file());
+    }
+
+    fn test_bases() -> Bases {
+        let me = (geteuid().as_raw(), nix::unistd::getegid().as_raw());
+        Bases {
+            self_copy: PathBuf::from("/nonexistent"),
+            restore: PathBuf::from("/nonexistent"),
+            self_copy_owner: Owner::Ids(me.0, me.1),
+            repo_owner: Owner::Ids(me.0, me.1),
+            base_owner_uid: me.0,
+        }
+    }
+
+    #[test]
+    fn repo_dir_is_created_0700_and_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("repos");
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o711)).unwrap();
+        let b = test_bases();
+        let p = prepare_repo_dir(&b, &root, "main").unwrap();
+        assert_eq!(p, root.join("main"));
+        let m = fs::metadata(&p).unwrap();
+        assert!(m.is_dir());
+        assert_eq!(m.mode() & 0o7777, 0o700);
+        fs::write(p.join("config"), b"x").unwrap();
+        prepare_repo_dir(&b, &root, "main").unwrap();
+        assert!(p.join("config").is_file());
+        assert!(matches!(
+            prepare_repo_dir(&b, &root, "Main").unwrap_err(),
+            AgentError::BadRequest(_)
+        ));
+    }
+
+    #[test]
+    fn repo_dir_refuses_a_symlink_or_a_writable_root() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("repos");
+        let outside = t.path().join("outside");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o711)).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("main")).unwrap();
+        let b = test_bases();
+        assert!(matches!(
+            prepare_repo_dir(&b, &root, "main").unwrap_err(),
+            AgentError::Internal(_)
+        ));
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(matches!(
+            prepare_repo_dir(&b, &root, "other").unwrap_err(),
+            AgentError::Internal(_)
+        ));
+        assert!(!root.join("other").exists());
     }
 }

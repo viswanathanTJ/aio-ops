@@ -74,6 +74,75 @@ pub fn deny_list() -> Vec<String> {
         .collect()
 }
 
+/// Docker's state dir: denied except `volumes/*/_data`.
+const DOCKER_ROOT: &str = "/var/lib/docker";
+
+fn entry_names(dir: &Path) -> Vec<std::ffi::OsString> {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<_> = rd.filter_map(|e| e.ok().map(|e| e.file_name())).collect();
+    names.sort();
+    names
+}
+
+/// `prefix` as listed under `sysroot`, and, on the real root, its canonical
+/// form when that differs (a `/home` that is a symlink, say).
+fn prefixes(sysroot: &Path, prefix: &str) -> Vec<(PathBuf, PathBuf)> {
+    let listed = sysroot.join(prefix.trim_start_matches('/'));
+    let mut out = vec![(listed.clone(), PathBuf::from(prefix))];
+    if sysroot == Path::new("/")
+        && let Ok(c) = fs::canonicalize(&listed)
+        && c != Path::new(prefix)
+    {
+        out.push((c.clone(), c));
+    }
+    out
+}
+
+/// The deny-listed paths that exist as separate paths right now, for
+/// masking inside a source that contains them (`InaccessiblePaths=`):
+/// each literal entry, `/home/*/.ssh` for every entry of `/home`, and
+/// every entry of `/var/lib/docker` except the volume data
+/// (`volumes/<name>/_data`). Paths are absolute in the real root;
+/// `sysroot` is only where the directories are listed.
+#[must_use]
+pub fn deny_candidates(sysroot: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for d in ALWAYS_DENY.iter().chain(BACKUP_DENY) {
+        if *d == DOCKER_ROOT {
+            for (listed, shown) in prefixes(sysroot, DOCKER_ROOT) {
+                for n in entry_names(&listed) {
+                    if n != "volumes" {
+                        out.push(shown.join(&n));
+                        continue;
+                    }
+                    for v in entry_names(&listed.join("volumes")) {
+                        let vdir = listed.join("volumes").join(&v);
+                        let shown_v = shown.join("volumes").join(&v);
+                        if fs::symlink_metadata(&vdir).is_ok_and(|m| m.is_dir()) {
+                            for c in entry_names(&vdir).into_iter().filter(|c| c != "_data") {
+                                out.push(shown_v.join(c));
+                            }
+                        } else {
+                            out.push(shown_v);
+                        }
+                    }
+                }
+            }
+        } else if let Some((prefix, suffix)) = d.split_once("/*/") {
+            for (listed, shown) in prefixes(sysroot, prefix) {
+                for n in entry_names(&listed) {
+                    out.push(shown.join(n).join(suffix));
+                }
+            }
+        } else {
+            out.push(PathBuf::from(d));
+        }
+    }
+    out
+}
+
 fn open_error_detail(e: &io::Error) -> &'static str {
     match e.raw_os_error().map(Errno::from_raw) {
         Some(Errno::ELOOP | Errno::EXDEV) => "symlink_or_escape",
@@ -145,6 +214,48 @@ mod tests {
         assert!(!is_docker_volume_data(Path::new(
             "/var/lib/docker/volumes/_data"
         )));
+    }
+
+    #[test]
+    fn deny_candidates_expand_home_and_docker() {
+        let t = tempfile::tempdir().unwrap();
+        let r = t.path();
+        for d in [
+            "home/alice/.ssh",
+            "home/bob",
+            "var/lib/docker/image",
+            "var/lib/docker/volumes/v/_data",
+            "var/lib/docker/volumes/v/opts",
+        ] {
+            fs::create_dir_all(r.join(d)).unwrap();
+        }
+        fs::write(r.join("var/lib/docker/engine-id"), b"x").unwrap();
+        fs::write(r.join("var/lib/docker/volumes/metadata.db"), b"x").unwrap();
+        let got = deny_candidates(r);
+        let has = |p: &str| got.contains(&PathBuf::from(p));
+        for p in [
+            "/etc/aio-ops",
+            "/var/lib/aio-ops",
+            "/run",
+            "/home/alice/.ssh",
+            "/home/bob/.ssh",
+            "/var/lib/docker/image",
+            "/var/lib/docker/engine-id",
+            "/var/lib/docker/volumes/metadata.db",
+            "/var/lib/docker/volumes/v/opts",
+        ] {
+            assert!(has(p), "missing {p}: {got:?}");
+        }
+        for p in [
+            "/var/lib/docker",
+            "/var/lib/docker/volumes",
+            "/var/lib/docker/volumes/v",
+            "/var/lib/docker/volumes/v/_data",
+            "/home/*/.ssh",
+        ] {
+            assert!(!has(p), "unexpected {p}");
+        }
+        assert!(got.iter().all(|p| !p.starts_with(r)));
     }
 
     #[test]
