@@ -67,6 +67,7 @@ dependencies = [
  "aio-ops-cli",
  "aio-ops-core",
  "aio-ops-db",
+ "aio-ops-vault",
  "assert_cmd",
  "clap",
  "nix",
@@ -207,6 +208,7 @@ dependencies = [
  "aio-ops-db",
  "aio-ops-proto",
  "aio-ops-server",
+ "aio-ops-vault",
  "anyhow",
  "clap",
  "futures-util",
@@ -217,6 +219,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]

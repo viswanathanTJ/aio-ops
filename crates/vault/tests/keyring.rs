@@ -75,6 +75,37 @@ async fn recover_rewraps_under_new_uk() {
 }
 
 #[tokio::test]
+async fn rotate_unlock_rewraps_and_needs_the_current_key() {
+    let (_d, pool) = db().await;
+    let (uk1, uk2) = (Key32::random(), Key32::random());
+    let mut c = pool.acquire().await.unwrap();
+    assert!(
+        keyring::rotate_unlock(&mut c, &uk1, &uk2, 90, "cli:root")
+            .await
+            .unwrap()
+            .is_none(),
+        "nothing to rotate without a vault"
+    );
+    let keys = keyring::init(&mut c, &uk1, 100, "system").await.unwrap();
+    assert!(matches!(
+        keyring::rotate_unlock(&mut c, &Key32::random(), &uk2, 110, "cli:root").await,
+        Err(KeyringError::WrongUnlockKey)
+    ));
+    assert!(keyring::load(&mut c, &uk1).await.unwrap().is_some());
+    let rotated = keyring::rotate_unlock(&mut c, &uk1, &uk2, 120, "cli:root")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rotated.verifier(), keys.verifier());
+    let again = keyring::load(&mut c, &uk2).await.unwrap().unwrap();
+    assert_eq!(again.skek().expose(), keys.skek().expose());
+    assert!(matches!(
+        keyring::load(&mut c, &uk1).await,
+        Err(KeyringError::WrongUnlockKey)
+    ));
+}
+
+#[tokio::test]
 async fn recover_without_vault_is_not_set_up() {
     let (_d, pool) = db().await;
     let mut c = pool.acquire().await.unwrap();

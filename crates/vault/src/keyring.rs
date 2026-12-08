@@ -244,6 +244,26 @@ pub async fn add_recovery(
     Ok(())
 }
 
+/// Opens the unlock slots with `old_uk` and rewraps them under `new_uk`
+/// (`aio-ops vault init --rotate-unlock`). `None` when the Vault has no meta
+/// row: there is nothing to rewrap.
+///
+/// # Errors
+/// [`KeyringError::WrongUnlockKey`] when `old_uk` does not open the Vault.
+pub async fn rotate_unlock(
+    db: &mut SqliteConnection,
+    old_uk: &Key32,
+    new_uk: &Key32,
+    now: i64,
+    by: &str,
+) -> Result<Option<Keys>, KeyringError> {
+    let Some(keys) = load(db, old_uk).await? else {
+        return Ok(None);
+    };
+    put_pair(db, Slot::Unlock, new_uk, &keys, now, by).await?;
+    Ok(Some(keys))
+}
+
 /// Opens the recovery slots with `rk` and rewraps the unlock slots under `new_uk`.
 ///
 /// # Errors

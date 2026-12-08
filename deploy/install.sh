@@ -72,7 +72,61 @@ install_m1() { :; }
 install_m2() { :; }
 # <<< M2 install
 # >>> M3 install
-install_m3() { :; }
+install_m3() {
+	# The vault unlock key as a systemd credential, the same way
+	# `aio-ops vault init` makes it: encrypted by systemd-creds when it can
+	# (TPM2 and host key, else the host key), otherwise 32 random bytes in
+	# /etc/credstore. Root 0400 in a 0700 directory, never replaced once it
+	# exists. The key is piped, never held in a shell variable.
+	local enc=/etc/credstore.encrypted/aio-ops-vault plain=/etc/credstore/aio-ops-vault
+	local dropins="$UNIT_DIR/aio-ops-server.service.d" tmp with_key=host
+	if [ -e "$enc" ] || [ -e "$plain" ]; then
+		:
+	elif [ -f "$CONF_DIR/config.toml" ] && grep -Eq '^[[:space:]]*unlock_key_file[[:space:]]*=' "$CONF_DIR/config.toml"; then
+		echo "vault.unlock_key_file is set in $CONF_DIR/config.toml; no vault credential was created."
+	else
+		install -d -m 0700 -o root -g root /etc/credstore.encrypted
+		tmp=$(mktemp /etc/credstore.encrypted/.aio-ops-vault.XXXXXX)
+		if systemd-creds has-tpm2 >/dev/null 2>&1; then with_key=auto; fi
+		if command -v systemd-creds >/dev/null 2>&1 &&
+			head -c 32 /dev/urandom | systemd-creds encrypt --name=aio-ops-vault --with-key="$with_key" - - >"$tmp" 2>/dev/null &&
+			[ -s "$tmp" ]; then
+			chmod 0400 "$tmp"
+			mv -f "$tmp" "$enc"
+			echo "Created the vault unlock key $enc (encrypted by systemd-creds)."
+		else
+			rm -f "$tmp"
+			rmdir /etc/credstore.encrypted 2>/dev/null || true
+			install -d -m 0700 -o root -g root /etc/credstore
+			tmp=$(mktemp /etc/credstore/.aio-ops-vault.XXXXXX)
+			head -c 32 /dev/urandom >"$tmp"
+			[ "$(wc -c <"$tmp")" -eq 32 ] || { rm -f "$tmp"; die "could not create the vault unlock key"; }
+			chmod 0400 "$tmp"
+			mv -f "$tmp" "$plain"
+			echo "Created the vault unlock key $plain (unencrypted: systemd-creds could not encrypt it)."
+		fi
+	fi
+	# Kept identical to deploy/systemd/aio-ops-server.service.d/30-m3-vault.conf.
+	cat >"$dropins/30-m3-vault.conf" <<'M3_DROPIN_EOF'
+[Service]
+LoadCredentialEncrypted=aio-ops-vault
+LimitCORE=0
+M3_DROPIN_EOF
+	chmod 0644 "$dropins/30-m3-vault.conf"
+	# LoadCredentialEncrypted= refuses an unencrypted file, so a plain key
+	# needs its own line.
+	if [ ! -e "$enc" ] && [ -e "$plain" ]; then
+		cat >"$dropins/31-m3-vault-plain.conf" <<'M3_PLAIN_EOF'
+[Service]
+# The vault unlock key is stored unencrypted in /etc/credstore.
+LoadCredentialEncrypted=
+LoadCredential=aio-ops-vault:/etc/credstore/aio-ops-vault
+M3_PLAIN_EOF
+		chmod 0644 "$dropins/31-m3-vault-plain.conf"
+	else
+		rm -f "$dropins/31-m3-vault-plain.conf"
+	fi
+}
 # <<< M3 install
 # >>> M4 install
 install_m4() { :; }
@@ -88,7 +142,17 @@ uninstall_m1() { :; }
 uninstall_m2() { :; }
 # <<< M2 uninstall
 # >>> M3 uninstall
-uninstall_m3() { :; }
+uninstall_m3() {
+	# The drop-ins go; the unlock key stays: without it (or the recovery kit)
+	# the vault cannot be opened again.
+	rm -f "$UNIT_DIR/aio-ops-server.service.d/30-m3-vault.conf" "$UNIT_DIR/aio-ops-server.service.d/31-m3-vault-plain.conf"
+	local f
+	for f in /etc/credstore.encrypted/aio-ops-vault /etc/credstore/aio-ops-vault; do
+		if [ -e "$f" ]; then
+			echo "Kept $f: delete it only if you have your recovery kit."
+		fi
+	done
+}
 # <<< M3 uninstall
 # >>> M4 uninstall
 uninstall_m4() { :; }

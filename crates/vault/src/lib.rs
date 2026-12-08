@@ -14,5 +14,6 @@ pub mod repo;
 pub mod store;
 pub mod sys;
 pub mod system_list;
+pub mod tty;
 pub mod unlock;
 pub mod values;

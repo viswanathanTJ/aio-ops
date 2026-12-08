@@ -1,0 +1,70 @@
+# Owned by M3 (contracts §h). Other lanes: do not edit.
+# The vault lane's extra checks: the systemd container install test and 60 s
+# of the .env codec fuzzer.
+name: ci-m3
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-m3-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  m3-container:
+    runs-on: ubuntu-latest
+    env:
+      SQLX_OFFLINE: "true"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - name: Cache cargo-zigbuild
+        id: zigbuild
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-zigbuild
+          key: cargo-zigbuild-${{ runner.os }}-v1
+      - name: Install cargo-zigbuild
+        if: steps.zigbuild.outputs.cache-hit != 'true'
+        run: cargo install cargo-zigbuild --locked
+      # Docker runs the shipped server unit unchanged (no rootless override).
+      - run: make m3-container-test M3_ENGINE=docker
+      - run: make m3-container-test M3_ENGINE=docker M3_BASE=debian:12-slim
+
+  m3-fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install nightly for cargo-fuzz
+        run: rustup toolchain install nightly --profile minimal
+      - name: Cache cargo-fuzz
+        id: cargo-fuzz
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-${{ runner.os }}-v1
+      - name: Install cargo-fuzz
+        if: steps.cargo-fuzz.outputs.cache-hit != 'true'
+        run: cargo install cargo-fuzz --locked
+      - run: make m3-fuzz
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: m3-fuzz-artifacts
+          path: fuzz/artifacts
+          if-no-files-found: ignore
