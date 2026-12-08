@@ -19,7 +19,7 @@
   <Otp bind:digits disabled={m.busy} />
   {#if m.message}<Note kind="bad">{m.message}</Note>{/if}
   <div class="actions">
-    <Button type="submit" busy={m.busy}>{t('access.signin.totp.verify')}</Button>
+    <Button type="submit" busy={m.busy} disabled={digits.join('').length < 6}>{t('access.signin.totp.verify')}</Button>
     <Button variant="link" onclick={() => m.back()}>{t('access.signin.back')}</Button>
   </div>
 </form>

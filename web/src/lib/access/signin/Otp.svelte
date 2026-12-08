@@ -30,10 +30,16 @@
       el.value = '';
       return;
     }
-    // A digit typed into a filled box arrives next to the old one: keep only the new one.
-    // Anything longer is a pasted or autofilled code and spreads from here.
-    const replaced = typed.length === 2 && digits[i] ? typed.replace(digits[i], '') || typed[1] : null;
-    fill(i, replaced ?? typed);
+    if (typed.length > 2) {
+      // A pasted or autofilled code, maybe next to a digit already in the box: its last six
+      // digits are the code, written from the first box.
+      const code = typed.slice(-LENGTH);
+      if (code.length === LENGTH) digits = Array(LENGTH).fill('');
+      fill(code.length === LENGTH ? 0 : i, code);
+    } else {
+      // A digit typed into a filled box arrives next to the old one: keep only the new one.
+      fill(i, typed.length === 2 && digits[i] ? typed.replace(digits[i], '') || typed[1] : typed);
+    }
     el.value = digits[i];
   }
 
@@ -97,7 +103,7 @@
     background: var(--b-card-2);
     color: var(--b-ink);
     text-align: center;
-    font: 500 22px var(--b-mono);
+    font: 500 var(--b-t-lg) var(--b-mono);
     outline: 0;
     transition: opacity var(--dur-1) var(--ease-out);
   }

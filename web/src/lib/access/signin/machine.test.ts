@@ -193,6 +193,43 @@ describe('sign-in machine', () => {
     expect(goto).toHaveBeenCalledWith('/deploy?tab=1');
   });
 
+  it('a next that goto cannot open falls back to the dashboard', async () => {
+    vi.mocked(goto).mockRejectedValueOnce(new Error('Cannot use reserved route')).mockResolvedValueOnce(undefined);
+    const { call } = transport({ '/api/auth/recovery': [signedIn] });
+    const m = createSigninMachine(call, { next: '/nowhere' });
+    await m.submitRecovery('ABCDE12345', 'owner');
+    expect(vi.mocked(goto).mock.calls).toEqual([['/nowhere'], ['/']]);
+    expect(m.message).toBeNull();
+  });
+
+  it('an expired password-step ticket goes back to the password view', async () => {
+    const expired = () => new SigninFailure(401, 'unauthorized', 'Sign in to continue.', null);
+    const { call, calls } = transport({
+      '/api/auth/password': [{ ticket: 'tk', methods: ['totp', 'recovery'] }, { ticket: 'tk2', methods: ['recovery'] }],
+      '/api/auth/totp': [expired()],
+      '/api/auth/recovery': [expired(), expired()]
+    });
+    const m = createSigninMachine(call);
+    await m.submitPassword('owner', 'pw');
+    await m.submitTotp('123456');
+    expect(m.view).toBe('pw');
+    expect(m.direction).toBe('back');
+    expect(m.hasTicket).toBe(false);
+    expect(m.message).toBe(en['access.signin.expired']);
+    // Same on the recovery view after the password step.
+    await m.submitPassword('owner', 'pw');
+    expect(m.view).toBe('rec');
+    await m.submitRecovery('ABCDE12345');
+    expect(m.view).toBe('pw');
+    expect(m.message).toBe(en['access.signin.expired']);
+    // Without a ticket (recovery by username) a 401 is just a mismatch.
+    m.view = 'rec';
+    await m.submitRecovery('ABCDE12345', 'owner');
+    expect(m.view).toBe('rec');
+    expect(m.message).toBe(en['access.signin.mismatch']);
+    expect(calls.map(([p]) => p)).toContain('/api/auth/recovery');
+  });
+
   it('a network failure shows the network copy', async () => {
     const { call } = transport({ '/api/auth/password': [new TypeError('Failed to fetch')] });
     const m = createSigninMachine(call);
@@ -229,7 +266,11 @@ describe('safeNext', () => {
     ['/\t/evil.example', null],
     ['deploy', null],
     ['/signin', null],
-    ['/signin?next=/x', null]
+    ['/signin?next=/x', null],
+    ['/.//evil.example', null],
+    ['/..//evil.example', null],
+    ['/a/..//evil.example', null],
+    ['/%2e//evil.example', null]
   ])('%s -> %s', (raw, want) => {
     expect(safeNext(raw, origin)).toBe(want);
   });

@@ -73,6 +73,7 @@ export const access = {
   'access.signin.back': 'Back',
   'access.signin.pageTitle': 'Sign in',
   'access.signin.waiting': 'Waiting for your device',
+  'access.signin.expired': 'Your sign-in timed out. Enter your password again.',
   'access.signin.totp.group': '6-digit code',
   'access.signin.totp.digit': 'Digit {n} of 6',
   'access.passkey.detail.NotAllowedError':
