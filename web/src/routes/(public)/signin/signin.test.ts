@@ -133,6 +133,7 @@ describe('sign-in page', () => {
     expect(alert).toHaveTextContent(en['access.passkey.detail.NotAllowedError']);
     expect(alert).toHaveTextContent('Error: NotAllowedError');
     expect(otherToggle()).toHaveAttribute('aria-expanded', 'true');
+    await waitFor(() => expect(passkeyButton()).toHaveFocus());
     expect(screen.getByRole('button', { name: en['access.signin.pwAndCode'] })).toBeVisible();
     expect(screen.getByRole('button', { name: en['access.signin.recoveryCode'] })).toBeVisible();
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -209,6 +210,22 @@ describe('sign-in page', () => {
     for (const b of boxes) await fireEvent.input(b, { target: { value: '' } });
     await fireEvent.input(boxes[0], { target: { value: '135790' } });
     expect(boxes.map((b) => b.value).join('')).toBe('135790');
+    // Into a box that already holds a digit: the last six digits are the code.
+    await fireEvent.input(boxes[3], { target: { value: '7246810' } });
+    expect(boxes.map((b) => b.value).join('')).toBe('246810');
+  });
+
+  it('verify stays disabled until all six digits are in', async () => {
+    fetchMock.mockResolvedValueOnce(json(200, { ticket: 'tk', methods: ['totp'] }));
+    render(Page);
+    await submitPassword();
+    await waitFor(() => expect(step('totp')).toBeVisible());
+    const verify = within(step('totp')).getByRole('button', { name: en['access.signin.totp.verify'] });
+    expect(verify).toBeDisabled();
+    await fireEvent.input(digits()[0], { target: { value: '12345' } });
+    expect(verify).toBeDisabled();
+    await fireEvent.input(digits()[5], { target: { value: '6' } });
+    expect(verify).toBeEnabled();
   });
 
   it('totp_wrong_shows_tries_left, from the response message', async () => {
@@ -222,6 +239,7 @@ describe('sign-in page', () => {
     await fireEvent.click(within(step('totp')).getByRole('button', { name: en['access.signin.totp.verify'] }));
     expect(await within(step('totp')).findByRole('alert')).toHaveTextContent("That didn't match. 2 tries left.");
     expect(digits().map((b) => b.value).join('')).toBe('');
+    await waitFor(() => expect(digits()[0]).toHaveFocus());
   });
 
   it('locked_423_shows_countdown_from_retry_after', async () => {

@@ -43,6 +43,15 @@ function totpMismatch(message: string): string {
 }
 
 /**
+ * Whether a 401 is a wrong code rather than a dead ticket. Both are `unauthorized`; only the wrong
+ * code carries the server's mismatch copy ("That didn't match. …", `ApiError::mismatch`), so the
+ * test keys on that prefix and never on the wording of the expiry message.
+ */
+function isMismatch(message: string): boolean {
+  return message.startsWith("That didn't match");
+}
+
+/**
  * The sign-in state machine: which view shows, which way the last move went, the busy flag and the
  * message, and the countdown for lockout and rate limiting. A successful sign-in stores the session
  * and goes to `opts.next` (already checked by the page) or the dashboard. Call `destroy` on unmount.
@@ -101,6 +110,11 @@ export function createSigninMachine(call: SigninCall = signinPost, opts: { next?
     } else if (e.code === 'rate_limited' || e.status === 429) {
       show('rate');
       countdown(wait ?? RATE_DEFAULT_S);
+    } else if (e.status === 401 && ticket && (context === 'totp' || context === 'rec') && !isMismatch(e.serverMessage)) {
+      // The password-step ticket ran out (or was used): the password has to be entered again.
+      ticket = null;
+      show('pw', 'back');
+      message = t('access.signin.expired');
     } else if (e.status === 401 && !e.sessionEnded) {
       message = context === 'totp' ? totpMismatch(e.serverMessage) : t('access.signin.mismatch');
     } else {
@@ -130,8 +144,16 @@ export function createSigninMachine(call: SigninCall = signinPost, opts: { next?
     if (viaRecovery) sessionStorage.setItem('aio.recoveryLeft', String(signedIn.recovery_codes_left));
     const next = opts.next;
     // `next` is a same-origin path checked by `safeNext`; resolve() takes route ids only.
-    // eslint-disable-next-line svelte/no-navigation-without-resolve
-    await goto(next ?? resolve('/(app)'));
+    if (next) {
+      try {
+        // eslint-disable-next-line svelte/no-navigation-without-resolve
+        await goto(next);
+        return;
+      } catch {
+        // An unknown route or an outside URL: the session is live, so go home instead.
+      }
+    }
+    await goto(resolve('/(app)'));
   }
 
   return {

@@ -64,6 +64,8 @@
     // A wrong code starts over from the first box.
     if (m.view === 'totp' && m.message) {
       digits = blank();
+      // The boxes were disabled while the call ran; let them come back first.
+      await tick();
       document.querySelector<HTMLInputElement>('[data-step="totp"] input')?.focus();
     }
   }

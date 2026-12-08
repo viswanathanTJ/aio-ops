@@ -7,6 +7,13 @@
   import type { SigninMachine } from './machine.svelte.ts';
 
   let { m }: { m: SigninMachine } = $props();
+
+  let actions = $state<HTMLElement>();
+
+  // After the browser refuses a passkey, focus returns to the passkey button once it is usable again.
+  $effect(() => {
+    if (m.passkeyError && !m.busy) actions?.querySelector<HTMLButtonElement>('button')?.focus();
+  });
 </script>
 
 <StepHead title={t('access.signin.title')} sub={t('access.signin.sub')} />
@@ -16,7 +23,7 @@
 {:else if m.message}
   <Note kind="bad">{m.message}</Note>
 {/if}
-<div class="actions">
+<div class="actions" bind:this={actions}>
   <Button icon="fingerprint" busy={m.busy} onclick={() => void m.signInWithPasskey()}>
     {m.busy ? t('access.signin.waiting') : t('access.signin.passkey')}
   </Button>

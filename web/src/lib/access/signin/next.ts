@@ -11,6 +11,8 @@ export function safeNext(raw: string | null | undefined, origin: string): string
     return null;
   }
   if (url.origin !== origin) return null;
+  // Dot segments normalise away: `/.//host` and `/a/..//host` come out as `//host`.
+  if (url.pathname.startsWith('//') || url.pathname.startsWith('/\\')) return null;
   if (url.pathname === '/signin' || url.pathname.startsWith('/signin/')) return null;
   return url.pathname + url.search + url.hash;
 }
