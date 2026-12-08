@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { en } from '../../web/src/lib/i18n/en.ts';
-import { ensureOwner } from '../fixtures/owner.ts';
+import { ensureOwner, signin } from '../fixtures/owner.ts';
 import { expect, test } from '../fixtures/server.ts';
 import { addAuthenticator, type VirtualAuthenticator, type VirtualCredential } from '../fixtures/webauthn.ts';
 
@@ -23,7 +23,7 @@ async function swapAuthenticator(
 
 async function tryPasskeySignIn(page: Page) {
   await page.goto('/signin');
-  await button(page, en['signin.passkey']).click();
+  await button(page, en['access.signin.passkey']).click();
 }
 
 test('reset-passkeys link re-enrols a passkey and shows new recovery codes', async ({ page, server }) => {
@@ -59,7 +59,7 @@ test('reset-passkeys link re-enrols a passkey and shows new recovery codes', asy
   // The old credential no longer works...
   auth = await swapAuthenticator(page, auth, owner.credentials);
   await tryPasskeySignIn(page);
-  await expect(page.getByRole('alert')).toContainText(en['error.mismatch']);
+  await expect(page.getByRole('alert')).toContainText(en['access.signin.mismatch']);
   await expect(page).toHaveURL(/\/signin$/);
 
   // ...the new one does.
@@ -71,11 +71,9 @@ test('reset-passkeys link re-enrols a passkey and shows new recovery codes', asy
   // An old recovery code is rejected.
   await page.context().clearCookies();
   await page.goto('/signin');
-  await button(page, en['signin.recovery.link']).click();
-  await page.getByLabel(en['signin.username']).fill(owner.username);
-  await page.getByLabel(en['signin.recovery.code']).fill(owner.recoveryCodes[0]);
-  await button(page, en['signin.verify']).click();
-  await expect(page.getByRole('alert')).toContainText(en['error.mismatch']);
+  await signin.other(page, en['access.signin.recoveryCode']);
+  await signin.recovery(page, owner.username, owner.recoveryCodes[0]);
+  await expect(page.getByRole('alert')).toContainText(en['access.signin.mismatch']);
 
   // The link works once.
   await page.goto(link!);
