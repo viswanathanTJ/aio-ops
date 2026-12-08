@@ -56,12 +56,14 @@ export function templateRegex(template: string, flags?: string): RegExp {
  * attribute (`unexpectedInlineStyles`). Call it on every page a test visits, in every browser
  * context: the observer lives in that page only.
  *
- * Exactly two things are exempt from the inline-style check:
+ * Exactly three things are exempt from the inline-style check:
  * - `#svelte-announcer`: SvelteKit's route announcer carries an inline style it sets itself,
  *   and the CSP report for it cannot be told apart from an app-made one.
  * - `[data-cssom-style]`: an element a script positions through the CSSOM (`el.style.x = ...`),
  *   which CSP does not govern but which still shows up as a `style` attribute. Only
  *   UserRow.svelte's popover menu uses it.
+ * - `[data-brand-dynamic]`: the same, for the brand components that set CSS variables at run time
+ *   (`Progress`, `CodeGrid`, `SuccessCheck`; see web/src/lib/brand/README.md).
  */
 export async function collectCspViolations(
   page: Page
@@ -78,7 +80,7 @@ export async function collectCspViolations(
     // element through the CSSOM marks it `data-cssom-style` to say so. Anything else is reported.
     const report = (window as unknown as Record<string, (v: string) => void>).__aioInlineStyle;
     const check = (el: Element) => {
-      if (el.id === 'svelte-announcer' || el.hasAttribute('data-cssom-style')) return;
+      if (el.id === 'svelte-announcer' || el.hasAttribute('data-cssom-style') || el.hasAttribute('data-brand-dynamic')) return;
       report(`${el.tagName.toLowerCase()}#${el.id}.${el.className} style="${el.getAttribute('style')}"`);
     };
     new MutationObserver((records) => {
