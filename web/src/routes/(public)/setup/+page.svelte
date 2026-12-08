@@ -187,8 +187,9 @@
         return;
       }
       await call('POST', '/api/setup/passkey/finish', { challenge_id: start.challenge_id, credential });
-      await refresh();
       passkeyCreated = true;
+      // The passkey is saved; a failed state refresh must not offer "Try again" for it.
+      await refresh().catch(() => {});
       advanceTimer = setTimeout(() => {
         if (flow.step !== 'pk') return;
         flow.next();
@@ -263,11 +264,11 @@
 
 <BrandShell>
   {#if phase === 'loading'}
-    <p class="status" role="status">{t('setup.loading')}</p>
+    <p class="status" role="status">{t('access.setup.loading')}</p>
   {:else if phase === 'not-found'}
     <NotFound />
   {:else if phase === 'failed'}
-    <Note kind="bad">{t('setup.error.load')}</Note>
+    <Note kind="bad">{t('access.setup.loadFailed')}</Note>
   {:else}
     {#if flow.progress}
       <Progress
@@ -313,6 +314,7 @@
           ondownload={downloadKit}
           onack={acknowledge}
           onfinish={finish}
+          onretry={prepareRecovery}
         />
       </section>
       <section data-step="done">

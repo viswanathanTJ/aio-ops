@@ -35,7 +35,7 @@
 <StepHead title={t('access.setup.passkey.title')} sub={t('access.setup.passkey.sub')}>
   {#if p.created}<SuccessCheck size={72} sparks={false} />{:else}<Badge icon="passkey" />{/if}
 </StepHead>
-<div class="msg" aria-live="polite">
+<div class="msg">
   {#if p.failureText}
     <Note kind="bad">{p.failureText}</Note>
   {:else if p.failure !== null}
