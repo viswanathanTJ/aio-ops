@@ -26,6 +26,8 @@ export const access = {
   'access.setup.passkey.waiting': 'Waiting for your device',
   'access.setup.passkey.created': 'Passkey created',
   'access.setup.passkey.retry': 'Try again',
+  'access.setup.loading': 'Loading…',
+  'access.setup.loadFailed': "Setup couldn't be loaded. Reload the page to try again.",
   'access.setup.passkey.cancelled':
     'Cancelled. Nothing was saved. Try again, or use another browser or a security key.',
   'access.setup.recovery.title': 'Save your recovery codes',
@@ -35,6 +37,7 @@ export const access = {
   'access.setup.recovery.ack': 'I saved them somewhere safe',
   'access.setup.recovery.finish': 'Finish',
   'access.setup.recovery.copied': 'Codes copied',
+  'access.setup.recovery.retry': 'Try again',
   'access.setup.recovery.kitDone': 'Recovery kit downloaded',
   'access.setup.done.title': "You're all set",
   'access.setup.done.sub': 'Your panel is ready.',

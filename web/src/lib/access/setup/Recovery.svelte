@@ -18,6 +18,7 @@
     ondownload: () => void;
     onack: (checked: boolean) => void;
     onfinish: () => void;
+    onretry: () => void;
   } = $props();
 </script>
 
@@ -47,6 +48,9 @@
   </label>
 {/if}
 {#if p.error}<Note kind="bad">{p.error}</Note>{/if}
+{#if p.error && !p.saved && p.codes.length === 0}
+  <Button variant="ghost" busy={p.busy} onclick={p.onretry}>{t('access.setup.recovery.retry')}</Button>
+{/if}
 <Button busy={p.busy} disabled={!p.canFinish} onclick={p.onfinish}>{t('access.setup.recovery.finish')}</Button>
 
 <style>
@@ -66,10 +70,10 @@
     margin: 0;
     accent-color: var(--b-accent);
   }
-  /* Two buttons share a 360 px phone row: trim the side padding so the labels fit. */
+  /* Two buttons do not fit one 360 px phone row ("Download kit" would wrap): stack them. */
   @media (max-width: 480px) {
-    .tools :global(.b-btn) {
-      padding: 0 var(--b-s3);
+    .tools :global(.b-pair) {
+      grid-template-columns: 1fr;
     }
   }
 </style>

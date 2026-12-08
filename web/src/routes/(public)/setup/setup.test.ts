@@ -188,6 +188,20 @@ describe('setup page', () => {
     expect(calls()).not.toContain('POST /api/setup/passkey/finish');
   });
 
+  it('a non-cancel passkey rejection shows the error detail and retry, not "Cancelled"', async () => {
+    serve({ ...base, owner });
+    vi.mocked(startRegistration).mockRejectedValue(new DOMException('Invalid domain.', 'SecurityError'));
+    render(Page);
+    await visibleHeading(en['access.setup.passkey.title']);
+    await fireEvent.click(button(en['access.setup.passkey.cta']));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).not.toHaveTextContent('Cancelled');
+    expect(alert).toHaveTextContent(en['access.passkey.detail.SecurityError']);
+    expect(alert).toHaveTextContent('Error: SecurityError');
+    expect(button('Try again')).toBeEnabled();
+  });
+
   it('a server failure on the passkey step shows the server text, not the device detail', async () => {
     serve({ ...base, owner }, [], (route) =>
       route === 'POST /api/setup/passkey/finish' ? json(409, { error: 'conflict', message: 'That passkey did not verify.' }) : undefined
