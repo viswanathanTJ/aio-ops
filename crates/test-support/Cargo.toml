@@ -31,6 +31,7 @@ tokio = { version = "1.54.1", features = ["net", "io-util", "rt", "macros", "tim
 # >>> M3 deps (lane-owned block; single-lane deps only)
 # <<< M3 deps
 # >>> M4 deps (lane-owned block; single-lane deps only)
+aio-ops-backup = { path = "../backup" }
 # <<< M4 deps
 
 [dev-dependencies]

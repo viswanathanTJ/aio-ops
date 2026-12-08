@@ -5,5 +5,6 @@
 //! `fake_agent/<lane>.rs` file.
 
 pub mod fake_agent;
+pub mod fake_worker;
 
 pub use fake_agent::{FakeAgent, FakeAgentHandle};

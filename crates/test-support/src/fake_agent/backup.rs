@@ -12,12 +12,20 @@
 //!   tests with distinct ids do not interfere.
 //!
 //! Any other scenario name is an `Internal` error.
+//!
+//! In every scenario `WorkerStart` is first checked as the real agent checks
+//! it without a filesystem (a 32-byte nonce, `include_local_key` only with a
+//! `SelfData` source, a backup with sources and a probe without), answering
+//! `BadRequest` with the agent's message. An accepted start hands its nonce
+//! to [`crate::fake_worker`], so `FakeWorker::for_job` can present it.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
 use aio_ops_proto::AgentError;
-use aio_ops_proto::backup::{BackupOp, BackupResult, JobPhase, JobState};
+use aio_ops_proto::backup::{
+    BackupOp, BackupResult, JobPhase, JobState, Source, WorkerKind, WorkerStart,
+};
 
 /// `JobStatus` calls seen per job id, for `job_running_then_succeeded`.
 static POLLS: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None);
@@ -95,6 +103,33 @@ fn poll(job_id: &str) -> u32 {
     seen
 }
 
+/// The real agent's filesystem-free `WorkerStart` checks, in its order and
+/// with its messages (agent `backup::validate`), minus the ULID and root
+/// checks (scenario tests use short ids).
+fn validate_start(start: &WorkerStart) -> Result<(), AgentError> {
+    if start.nonce.expose().len() != 32 {
+        return Err(AgentError::BadRequest("nonce must be 32 bytes".to_owned()));
+    }
+    let self_data = start
+        .sources
+        .iter()
+        .any(|s| matches!(s, Source::SelfData { .. }));
+    if start.include_local_key && !self_data {
+        return Err(AgentError::BadRequest(
+            "include_local_key needs a SelfData source".to_owned(),
+        ));
+    }
+    match start.kind {
+        WorkerKind::Backup if start.sources.is_empty() => Err(AgentError::BadRequest(
+            "a backup needs at least one source".to_owned(),
+        )),
+        WorkerKind::Probe if !start.sources.is_empty() => Err(AgentError::BadRequest(
+            "a probe takes no sources".to_owned(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Answer one `Backup` op as the named scenario says (`"default"` when none is set).
 pub fn handle(op: BackupOp, scenario_name: &str) -> Result<BackupResult, AgentError> {
     let s = scenario(scenario_name)?;
@@ -104,12 +139,18 @@ pub fn handle(op: BackupOp, scenario_name: &str) -> Result<BackupResult, AgentEr
             local_repo_roots: strings(&["/var/backups/aio-ops"]),
             deny: strings(DENY),
         }),
-        BackupOp::WorkerStart(start) => match s {
-            Scenario::Busy => Err(AgentError::Busy),
-            _ => Ok(BackupResult::Started {
-                job_id: start.job_id,
-            }),
-        },
+        BackupOp::WorkerStart(start) => {
+            validate_start(&start)?;
+            match s {
+                Scenario::Busy => Err(AgentError::Busy),
+                _ => {
+                    crate::fake_worker::record_nonce(&start.job_id, &start.nonce);
+                    Ok(BackupResult::Started {
+                        job_id: start.job_id,
+                    })
+                }
+            }
+        }
         BackupOp::JobStatus { job_id } => Ok(match s {
             Scenario::Ok | Scenario::Busy => job(job_id, JobPhase::Succeeded, Some(0), ""),
             Scenario::WorkerFails => job(job_id, JobPhase::Failed, Some(1), "worker failed"),
@@ -130,7 +171,6 @@ pub fn handle(op: BackupOp, scenario_name: &str) -> Result<BackupResult, AgentEr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aio_ops_proto::backup::{WorkerKind, WorkerStart};
     use aio_ops_proto::secret::SecretBytes;
 
     fn start(job_id: &str) -> BackupOp {
@@ -221,6 +261,78 @@ mod tests {
             phase(handle(status("JA"), s)),
             (JobPhase::Succeeded, Some(0))
         );
+    }
+
+    #[test]
+    fn worker_start_checked_like_the_agent() {
+        let with = |f: &dyn Fn(&mut WorkerStart)| {
+            let BackupOp::WorkerStart(mut w) = start("JV") else {
+                unreachable!()
+            };
+            f(&mut w);
+            handle(BackupOp::WorkerStart(w), "ok")
+        };
+        let bad = |r: Result<BackupResult, AgentError>, msg: &str| {
+            assert_eq!(r.unwrap_err(), AgentError::BadRequest(msg.to_owned()));
+        };
+        let path = || {
+            Source::Path(aio_ops_proto::rooted::RootedPath {
+                root_id: 0,
+                rel: "app".into(),
+            })
+        };
+        bad(
+            with(&|w| w.nonce = SecretBytes::from(vec![1u8; 31])),
+            "nonce must be 32 bytes",
+        );
+        bad(
+            with(&|w| w.sources = vec![path()]),
+            "a probe takes no sources",
+        );
+        bad(
+            with(&|w| w.kind = WorkerKind::Backup),
+            "a backup needs at least one source",
+        );
+        bad(
+            with(&|w| {
+                w.kind = WorkerKind::Backup;
+                w.sources = vec![path()];
+                w.include_local_key = true;
+            }),
+            "include_local_key needs a SelfData source",
+        );
+        // Validation comes before Busy, as in the agent.
+        let BackupOp::WorkerStart(mut w) = start("JW") else {
+            unreachable!()
+        };
+        w.kind = WorkerKind::Backup;
+        assert!(matches!(
+            handle(BackupOp::WorkerStart(w), "busy"),
+            Err(AgentError::BadRequest(_))
+        ));
+        assert!(
+            with(&|w| {
+                w.kind = WorkerKind::Backup;
+                w.sources = vec![self_data("JV")];
+                w.include_local_key = true;
+            })
+            .is_ok()
+        );
+    }
+
+    fn self_data(job_id: &str) -> Source {
+        Source::SelfData {
+            job_id: job_id.into(),
+        }
+    }
+
+    #[test]
+    fn accepted_start_hands_the_nonce_to_the_fake_worker() {
+        assert!(handle(start("JN"), "ok").is_ok());
+        let n = crate::fake_worker::take_nonce("JN").unwrap();
+        assert_eq!(n.expose(), &[7u8; 32]);
+        assert!(handle(start("JB"), "busy").is_err());
+        assert!(crate::fake_worker::take_nonce("JB").is_none());
     }
 
     #[test]
