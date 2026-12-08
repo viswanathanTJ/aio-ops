@@ -267,6 +267,13 @@ describe('components', () => {
     expect(container.innerHTML).not.toContain('style=');
   });
 
+  it('metric_tile_label_wraps_instead_of_overflowing', () => {
+    const { getByText } = render(MetricTile, { icon: 'memory', label: 'A very long label '.repeat(8), value: '1' });
+    const label = getByText(/A very long label/);
+    expect(label.tagName).toBe('SPAN');
+    expect(label).toHaveClass('label-text');
+  });
+
   it('range_seg_is_a_radiogroup', async () => {
     const { getByRole, getAllByRole, container } = render(RangeSeg, { value: '24h' });
     expect(getByRole('radiogroup')).toBeInTheDocument();

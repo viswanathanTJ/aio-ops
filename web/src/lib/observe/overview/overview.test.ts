@@ -330,3 +330,23 @@ describe('greeting', () => {
     expect(screen.getByText('Unavailable')).toHaveClass('muted');
   });
 });
+
+describe('recent activity labels', () => {
+  it('recent_activity_maps_event_kinds_to_labels_and_falls_back_to_the_subject', async () => {
+    vi.mocked(getEvents).mockResolvedValue({
+      items: [
+        { id: 4, ts: 400, kind: 'agent.down', severity: 'critical', subject: 'agent', data: {} },
+        { id: 3, ts: 300, kind: 'self.resource_guard', severity: 'warning', subject: 'guard', data: {} },
+        { id: 2, ts: 200, kind: 'metrics.series_limit', severity: 'warning', subject: 'series', data: {} },
+        { id: 1, ts: 100, kind: 'disk.near_full', severity: 'warning', subject: '/ at 91 %', data: {} }
+      ],
+      next_cursor: null
+    });
+    render(Page);
+    expect(await screen.findByText('Agent down')).toBeVisible();
+    expect(screen.getByText('Memory guard active')).toBeVisible();
+    expect(screen.getByText('Too many metric series')).toBeVisible();
+    expect(screen.getByText('/ at 91 %')).toBeVisible();
+    expect(screen.queryByText('agent')).toBeNull();
+  });
+});

@@ -6,5 +6,7 @@ export const observeIcons = [
   { icon: 'hard_drive' },
   { icon: 'swap_vert' },
   { icon: 'monitoring' },
-  { icon: 'pause_circle' }
+  { icon: 'pause_circle' },
+  { icon: 'expand_less' },
+  { icon: 'expand_more' }
 ] as const;

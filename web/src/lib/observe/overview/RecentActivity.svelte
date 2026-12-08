@@ -34,6 +34,12 @@
     return key in en ? en[key as MessageKey] : action;
   };
 
+  // A known event kind gets its own label; any other shows the event's subject.
+  const kindLabel = (e: EventItem) => {
+    const key = `observe.kind.${e.kind}`;
+    return key in en ? en[key as MessageKey] : e.subject;
+  };
+
   function fromEvent(e: EventItem): Row {
     const sev = e.severity === 'critical' || e.severity === 'warning' ? e.severity : 'info';
     return {
@@ -41,7 +47,7 @@
       ts: e.ts,
       icon: ICONS[sev].icon,
       tone: sev,
-      text: e.subject,
+      text: kindLabel(e),
       source: t('observe.activity.event', { kind: e.kind })
     };
   }

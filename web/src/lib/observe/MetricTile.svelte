@@ -19,7 +19,7 @@
 </script>
 
 {#snippet body()}
-  <div class="label"><Icon name={p.icon} />{p.label}</div>
+  <div class="label"><Icon name={p.icon} /><span class="label-text">{p.label}</span></div>
   <div class="value">{p.value}</div>
   {#if p.sub}<div class="sub">{p.sub}</div>{/if}
   {#if p.warn}<div class="warn-note"><Icon name="warning" />{p.warn}</div>{/if}
@@ -76,7 +76,12 @@
     color: var(--b-ink-2);
   }
   .label :global(.ms) {
+    flex: none;
     font-size: 18px;
+  }
+  .label-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .value {
     font-size: var(--b-t-xl);

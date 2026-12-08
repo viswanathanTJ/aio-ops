@@ -81,10 +81,15 @@ export const observe = {
   'observe.activity.event': 'event {kind}',
   'observe.activity.audit': 'audit {action}',
   'observe.activity.empty': 'No recent activity',
+  'observe.kind.agent.down': 'Agent down',
+  'observe.kind.self.resource_guard': 'Memory guard active',
+  'observe.kind.metrics.series_limit': 'Too many metric series',
 
   // Metrics page
   'observe.metrics.target': 'Host',
   'observe.metrics.targetLabel': 'Show metrics for',
+  'observe.metrics.resolution': 'Resolution: {res}',
+  'observe.metrics.unavailable': 'Unavailable',
   'observe.metrics.cpu': 'CPU',
   'observe.metrics.memory': 'Memory',
   'observe.metrics.network': 'Network',
@@ -122,5 +127,8 @@ export const observe = {
   'observe.retention.hint': '{min} to {max}',
   'observe.retention.range': 'Enter a whole number from {min} to {max}',
   'observe.retention.save': 'Save',
-  'observe.retention.saved': 'Metrics retention saved'
+  'observe.retention.saved': 'Metrics retention saved',
+  'observe.retention.loading': 'Loading',
+  'observe.retention.failed': 'Could not save. Try again.',
+  'observe.retention.loadFailed': 'Could not load the current settings.'
 } as const;
