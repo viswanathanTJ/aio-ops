@@ -9,7 +9,9 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use aio_ops_db::sqlx::Connection;
 use aio_ops_vault::crypto::Key32;
+use aio_ops_vault::db as vault_db;
 use aio_ops_vault::keyring::{self, KeyringError};
 use aio_ops_vault::kit::{KitError, decode_kit};
 use aio_ops_vault::tty;
@@ -107,7 +109,16 @@ pub(crate) fn parse_kit(s: &str) -> Result<Key32, &'static str> {
 pub(crate) async fn recover_in(db: &CliDb, rk: &Key32, uk: &Key32) -> anyhow::Result<Outcome> {
     let now = db.clock.now().unix_timestamp();
     let by = format!("cli:{}", db.actor);
-    let mut tx = db.tx().await?;
+    // C42: the replaced unlock slot's bytes are zeroed, then checkpointed
+    // out of the WAL after the commit.
+    let mut conn = db.pool.acquire().await?;
+    vault_db::enable_secure_delete(&mut conn)
+        .await
+        .context("cannot turn on secure delete")?;
+    let mut tx = conn
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .context("cannot start a write transaction")?;
     let refused = match keyring::recover(&mut tx, rk, uk, now, &by).await {
         Ok(_keys) => None,
         Err(KeyringError::NotSetUp) => Some("This database has no vault to recover."),
@@ -121,11 +132,14 @@ pub(crate) async fn recover_in(db: &CliDb, rk: &Key32, uk: &Key32) -> anyhow::Re
         Err(e) => return Err(anyhow::Error::from(e).context("cannot recover the vault")),
     };
     if let Some(msg) = refused {
+        tx.rollback().await.context("cannot roll back")?;
         return Ok(Outcome::Failed(msg.to_owned()));
     }
     db.record_in(&mut tx, ACTION, None, json!({ "slot": "unlock" }))
         .await?;
     tx.commit().await.context("cannot commit")?;
+    // Best effort: the commit stands whatever the checkpoint does.
+    let _ = vault_db::checkpoint_truncate(&mut conn).await;
     Ok(Outcome::Done(format!(
         "Recovered: the vault keys are wrapped under this host's unlock key.\n\
          Next: systemctl start {SERVER_UNIT}"
@@ -213,6 +227,35 @@ mod tests {
         assert_eq!(rows[0].0, "cli");
         assert_eq!(rows[0].1.as_deref(), Some(db.actor.as_str()));
         assert_eq!(rows[0].2, r#"{"slot":"unlock"}"#);
+    }
+
+    /// C42: the replaced unlock slot leaves the database files.
+    #[tokio::test]
+    async fn recover_scrubs_the_old_unlock_slot_from_the_files() {
+        use crate::vault::init::scrub_tests::{files_contain, unlock_blobs};
+        let dir = tempfile::tempdir().unwrap();
+        let db = cli_db(dir.path()).await;
+        let rk = Key32::random();
+        let mut c = db.pool.acquire().await.unwrap();
+        let keys = keyring::init(&mut c, &Key32::random(), 1, "system")
+            .await
+            .unwrap();
+        keyring::add_recovery(&mut c, &keys, &rk, 2, "owner")
+            .await
+            .unwrap();
+        drop(c);
+        let data = dir.path().join("data");
+        let old = unlock_blobs(&db).await;
+        assert_eq!(old.len(), 2);
+        assert!(old.iter().all(|b| files_contain(&data, b)));
+        let done = recover_in(&db, &rk, &Key32::random()).await.unwrap();
+        assert!(matches!(done, Outcome::Done(_)));
+        for b in &old {
+            assert!(
+                !files_contain(&data, b),
+                "an old unlock blob is still on disk"
+            );
+        }
     }
 
     #[tokio::test]

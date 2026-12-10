@@ -27,8 +27,9 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 
 use aio_ops_core::Config;
-use aio_ops_db::sqlx::Connection;
+use aio_ops_db::sqlx::{Connection, SqliteConnection};
 use aio_ops_vault::crypto::Key32;
+use aio_ops_vault::db as vault_db;
 use aio_ops_vault::keyring::{self, KeyringError};
 use aio_ops_vault::repo::meta::{self, MetaState};
 use anyhow::{Context, bail};
@@ -120,9 +121,23 @@ pub(crate) fn rerun_hint(config: Option<&std::path::Path>) -> String {
     match config {
         Some(c) => format!(
             "sudo aio-ops vault init --rotate-unlock --config {}",
-            c.display()
+            shell_quote(&c.to_string_lossy())
         ),
         None => "sudo aio-ops vault init --rotate-unlock".to_owned(),
+    }
+}
+
+/// `s` as one shell word for a copy and paste: as written when it holds only
+/// characters no shell treats specially, else in single quotes (a `'` inside
+/// written as `'\''`).
+fn shell_quote(s: &str) -> String {
+    let plain = !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._-+=:@,%".contains(&b));
+    if plain {
+        s.to_owned()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
     }
 }
 
@@ -249,7 +264,19 @@ pub(crate) fn rotate_credential(
             }
             // The vault does not depend on the leftover: drop it, rotate afresh.
             Opens::First => creds::discard(&left)?,
-            Opens::NoVault | Opens::Neither | Opens::Unknown => bail!(interrupted()),
+            Opens::NoVault => bail!(
+                "{} is left from an interrupted rotation, and the database this command \
+                 opened has no vault, so it cannot tell whether the vault needs that key. \
+                 Nothing was changed and both files are kept. Check the data directory and \
+                 --config are the server's, then run `{rerun}` again. The leftover is safe \
+                 to delete by hand only once the server, restarted so it reads the current \
+                 key (systemctl restart {SERVER_UNIT}), reports a vault state other than \
+                 sealed (GET /api/vault/status or the Vault page): then the current key \
+                 opens the vault. While it reports sealed, keep the leftover: it may be \
+                 the key the vault needs.",
+                left.path.display()
+            ),
+            Opens::Neither | Opens::Unknown => bail!(interrupted()),
         }
     }
     let new = Key32::random();
@@ -412,73 +439,94 @@ pub(crate) async fn rotate_in(
     old: &Key32,
     new: &Key32,
 ) -> anyhow::Result<(Rotated, String)> {
+    let mut conn = db.pool.acquire().await?;
+    rotate_on(db, &mut conn, old, new).await
+}
+
+/// [`rotate_in`] on one connection: made [`durable`] for the transaction,
+/// handed back at the pool's `synchronous=NORMAL` on every path, and after a
+/// commit the WAL is checkpointed so the old slot's bytes leave the files.
+async fn rotate_on(
+    db: &CliDb,
+    conn: &mut SqliteConnection,
+    old: &Key32,
+    new: &Key32,
+) -> anyhow::Result<(Rotated, String)> {
+    durable(conn).await?;
+    let result = rotate_tx(db, conn, old, new).await;
+    // Outside any transaction here: a refusal rolled back, and a dropped
+    // transaction's rollback runs before this statement on the connection.
+    let _ = aio_ops_db::sqlx::query("PRAGMA synchronous=NORMAL")
+        .execute(&mut *conn)
+        .await;
+    if matches!(result, Ok((Rotated::Committed, _))) {
+        // Best effort (C42): the commit stands whatever the checkpoint does.
+        let _ = vault_db::checkpoint_truncate(conn).await;
+    }
+    result
+}
+
+async fn rotate_tx(
+    db: &CliDb,
+    conn: &mut SqliteConnection,
+    old: &Key32,
+    new: &Key32,
+) -> anyhow::Result<(Rotated, String)> {
     let now = db.clock.now().unix_timestamp();
     let by = format!("cli:{}", db.actor);
-    let mut conn = durable_conn(db).await?;
     let mut tx = conn
         .begin_with("BEGIN IMMEDIATE")
         .await
         .context("cannot start a write transaction")?;
-    match meta::get(&mut tx).await?.map(|r| r.state) {
+    let refused = match meta::get(&mut tx).await?.map(|r| r.state) {
         // An empty database is no proof the old key is unused: this child
         // may have opened (and created) another database than the server's.
-        None => {
-            return Ok((
-                Rotated::NothingWritten,
-                "This database has no vault, so there is nothing to rewrap. Check the data \
-                 directory and --config; the existing unlock key is kept."
-                    .to_owned(),
-            ));
-        }
-        Some(MetaState::NeedsRecoveryKit) => {
-            return Ok((Rotated::NothingWritten, KIT_FIRST.to_owned()));
-        }
-        Some(_) => {}
-    }
-    match keyring::rotate_unlock(&mut tx, old, new, now, &by).await {
-        Ok(Some(_keys)) => {}
-        Ok(None) => {
-            return Ok((
-                Rotated::NothingWritten,
-                "The vault disappeared while rotating.".to_owned(),
-            ));
-        }
-        Err(KeyringError::WrongUnlockKey) => {
-            return Ok((
-                Rotated::NothingWritten,
+        None => Some(
+            "This database has no vault, so there is nothing to rewrap. Check the data \
+             directory and --config; the existing unlock key is kept.",
+        ),
+        Some(MetaState::NeedsRecoveryKit) => Some(KIT_FIRST),
+        Some(_) => match keyring::rotate_unlock(&mut tx, old, new, now, &by).await {
+            Ok(Some(_keys)) => None,
+            Ok(None) => Some("The vault disappeared while rotating."),
+            Err(KeyringError::WrongUnlockKey) => Some(
                 "The current unlock key does not open this vault, so it cannot be rotated. \
-                 Stop the server and run `sudo aio-ops vault recover` with your recovery kit."
-                    .to_owned(),
-            ));
-        }
-        Err(e) => return Err(anyhow::Error::from(e).context("cannot rotate the unlock key")),
+                 Stop the server and run `sudo aio-ops vault recover` with your recovery kit.",
+            ),
+            Err(e) => return Err(anyhow::Error::from(e).context("cannot rotate the unlock key")),
+        },
+    };
+    if let Some(msg) = refused {
+        tx.rollback().await.context("cannot roll back")?;
+        return Ok((Rotated::NothingWritten, msg.to_owned()));
     }
     db.record_in(&mut tx, ROTATED, None, json!({ "slot": "unlock" }))
         .await?;
     // With synchronous=FULL the commit reaches the disk before this returns,
     // so the parent's rename (fsynced) never outlives a lost commit.
     tx.commit().await.context("cannot commit")?;
-    let _ = aio_ops_db::sqlx::query("PRAGMA synchronous=NORMAL")
-        .execute(&mut *conn)
-        .await;
     Ok((
         Rotated::Committed,
         "Rewrapped the vault keys under the new unlock key.".to_owned(),
     ))
 }
 
-/// A pooled connection with `PRAGMA synchronous=FULL`. The pool runs WAL with
-/// `synchronous=NORMAL`, where a commit can be lost on power failure; the
-/// rotation's commit must be durable before the old key file is replaced.
-pub(crate) async fn durable_conn(
-    db: &CliDb,
-) -> anyhow::Result<aio_ops_db::sqlx::pool::PoolConnection<aio_ops_db::sqlx::Sqlite>> {
-    let mut c = db.pool.acquire().await?;
+/// Readies a connection for the rotation's transaction:
+/// - `synchronous=FULL`: the pool runs WAL with `synchronous=NORMAL`, where a
+///   commit can be lost on power failure, and the rotation's commit must be
+///   durable before the old key file is replaced;
+/// - `secure_delete=ON` (C42, [`vault_db::enable_secure_delete`]): the
+///   replaced unlock slot's bytes are zeroed, not left in free space. It
+///   stays on for the connection's life (only slower).
+pub(crate) async fn durable(conn: &mut SqliteConnection) -> anyhow::Result<()> {
     aio_ops_db::sqlx::query("PRAGMA synchronous=FULL")
-        .execute(&mut *c)
+        .execute(&mut *conn)
         .await
         .context("cannot make the commit durable")?;
-    Ok(c)
+    vault_db::enable_secure_delete(conn)
+        .await
+        .context("cannot turn on secure delete")?;
+    Ok(())
 }
 
 /// Which of `a` and `b` opens the vault. Reads only.
@@ -503,6 +551,7 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    use super::scrub_tests::{files_contain, unlock_blobs};
     use crate::vault::creds::{Kind, existing};
 
     async fn audit_rows(db: &CliDb, action: &str) -> Vec<(String, Option<String>)> {
@@ -768,6 +817,11 @@ mod tests {
         .to_string();
         assert!(err.contains("interrupted rotation"), "{err}");
         assert!(err.contains("--config /etc/aio-ops/other.toml"), "{err}");
+        // It says exactly when deleting the leftover by hand is safe.
+        assert!(err.contains("has no vault"), "{err}");
+        assert!(err.contains("safe to delete"), "{err}");
+        assert!(err.contains("other than sealed"), "{err}");
+        assert!(err.contains(&staged.path.display().to_string()), "{err}");
         assert_eq!(held(&staged).expose(), before.expose());
         assert_eq!(held(&cred).expose(), uk.expose());
     }
@@ -779,6 +833,27 @@ mod tests {
             rerun_hint(Some(Path::new("/etc/aio-ops/x.toml"))),
             "sudo aio-ops vault init --rotate-unlock --config /etc/aio-ops/x.toml"
         );
+        // Quoted for a shell paste: a space, and a single quote escaped.
+        assert_eq!(
+            rerun_hint(Some(Path::new("/etc/aio ops/it's.toml"))),
+            "sudo aio-ops vault init --rotate-unlock --config '/etc/aio ops/it'\\''s.toml'"
+        );
+        assert_eq!(
+            rerun_hint(Some(Path::new("/tmp/$(id);x"))),
+            "sudo aio-ops vault init --rotate-unlock --config '/tmp/$(id);x'"
+        );
+    }
+
+    async fn pragma(c: &mut aio_ops_db::sqlx::SqliteConnection, name: &str) -> i64 {
+        let q = match name {
+            "synchronous" => "PRAGMA synchronous",
+            "secure_delete" => "PRAGMA secure_delete",
+            other => panic!("{other}"),
+        };
+        aio_ops_db::sqlx::query_scalar(q)
+            .fetch_one(c)
+            .await
+            .unwrap()
     }
 
     #[test]
@@ -786,18 +861,101 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let w = InProcess::new(dir.path());
         w.rt.block_on(async {
-            let mut c = durable_conn(&w.db).await.unwrap();
-            let level: i64 = aio_ops_db::sqlx::query_scalar("PRAGMA synchronous")
-                .fetch_one(&mut *c)
-                .await
-                .unwrap();
-            assert_eq!(level, 2, "FULL");
+            let mut c = w.db.pool.acquire().await.unwrap();
+            durable(&mut c).await.unwrap();
+            assert_eq!(pragma(&mut c, "synchronous").await, 2, "FULL");
+            assert_eq!(pragma(&mut c, "secure_delete").await, 1, "C42");
             let mut other = w.db.pool.acquire().await.unwrap();
-            let pool_level: i64 = aio_ops_db::sqlx::query_scalar("PRAGMA synchronous")
-                .fetch_one(&mut *other)
+            assert_eq!(
+                pragma(&mut other, "synchronous").await,
+                1,
+                "the pool itself stays NORMAL"
+            );
+        });
+    }
+
+    /// Refusals and commits alike hand the connection back at NORMAL.
+    #[test]
+    fn rotation_returns_the_connection_at_normal() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = InProcess::new(dir.path());
+        let uk = Key32::random();
+        w.rt.block_on(async {
+            let mut c = w.db.pool.acquire().await.unwrap();
+            // No vault, then the kit is missing, then a commit.
+            let (r, _) = rotate_on(&w.db, &mut c, &uk, &Key32::random())
                 .await
                 .unwrap();
-            assert_eq!(pool_level, 1, "the pool itself stays NORMAL");
+            assert_eq!(r, Rotated::NothingWritten);
+            assert_eq!(pragma(&mut c, "synchronous").await, 1);
+            let keys = keyring::init(&mut c, &uk, 1, "system").await.unwrap();
+            let (r, _) = rotate_on(&w.db, &mut c, &uk, &Key32::random())
+                .await
+                .unwrap();
+            assert_eq!(r, Rotated::NothingWritten);
+            assert_eq!(pragma(&mut c, "synchronous").await, 1);
+            keyring::add_recovery(&mut c, &keys, &Key32::random(), 2, "owner")
+                .await
+                .unwrap();
+            let (r, _) = rotate_on(&w.db, &mut c, &uk, &Key32::random())
+                .await
+                .unwrap();
+            assert_eq!(r, Rotated::Committed);
+            assert_eq!(pragma(&mut c, "synchronous").await, 1);
         });
+    }
+
+    /// C42: the old unlock slot's wrapped keys leave the database files (the
+    /// freed space is zeroed and the WAL checkpointed away).
+    #[test]
+    fn rotation_scrubs_the_old_unlock_slot_from_the_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = InProcess::new(dir.path());
+        let uk = Key32::random();
+        w.init_ready(&uk);
+        let data = dir.path().join("data");
+        let old = w.rt.block_on(unlock_blobs(&w.db));
+        assert_eq!(old.len(), 2);
+        for b in &old {
+            assert!(files_contain(&data, b), "the blob is on disk before");
+        }
+        let (r, _) =
+            w.rt.block_on(rotate_in(&w.db, &uk, &Key32::random()))
+                .unwrap();
+        assert_eq!(r, Rotated::Committed);
+        for b in &old {
+            assert!(
+                !files_contain(&data, b),
+                "an old unlock blob is still on disk"
+            );
+        }
+    }
+}
+
+/// Test helpers shared with `recover`'s tests.
+#[cfg(test)]
+pub(crate) mod scrub_tests {
+    use std::path::Path;
+
+    use crate::db_cmd::CliDb;
+
+    /// The unlock slot's wrapped keys.
+    pub(crate) async fn unlock_blobs(db: &CliDb) -> Vec<Vec<u8>> {
+        aio_ops_db::sqlx::query_scalar("SELECT wrapped FROM vault_keyring WHERE slot = 'unlock'")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap()
+    }
+
+    /// True when any file in `dir` (the database, its WAL and SHM) holds `needle`.
+    pub(crate) fn files_contain(dir: &Path, needle: &[u8]) -> bool {
+        std::fs::read_dir(dir).unwrap().any(|e| {
+            let path = e.unwrap().path();
+            path.is_file()
+                && std::fs::read(&path)
+                    .unwrap()
+                    .windows(needle.len())
+                    .any(|w| w == needle)
+        })
     }
 }
