@@ -11,8 +11,8 @@ use std::time::Duration;
 use aio_ops_backup::nonce::NonceRegistry;
 use aio_ops_backup::socket::{self, ServeOptions, WorkerEvent, WorkerJobs};
 use aio_ops_backup::worker_proto::{
-    DestOutcome, DestinationWire, JobDestination, JobKind, JobSpec, KeepSpec, ServerMsg, WorkerMsg,
-    read_frame, write_frame,
+    DestOutcome, DestinationWire, JobDestination, JobKind, JobSpec, KeepSpec, SavedInfo, ServerMsg,
+    WorkerMsg, read_frame, write_frame,
 };
 use aio_ops_core::Clock;
 use aio_ops_proto::secret::{SecretBytes, SecretString};
@@ -374,6 +374,7 @@ async fn frames_forwarded_and_cancel_sent() {
             outcome: DestOutcome::Failed {
                 auth_expired: false,
                 error: "cancelled".into(),
+                saved: None,
             },
         },
     )
@@ -612,4 +613,42 @@ fn jobspec_validate() {
     probe.sources.clear();
     probe.keep = None;
     assert!(probe.validate().is_ok());
+}
+
+#[test]
+fn failed_outcome_carries_an_optional_saved_snapshot() {
+    // Without `saved` (an older worker, or nothing was saved): None, and it
+    // is not written back.
+    let plain: DestOutcome =
+        serde_json::from_str(r#"{"result":"failed","auth_expired":false,"error":"x"}"#).unwrap();
+    assert_eq!(
+        plain,
+        DestOutcome::Failed {
+            auth_expired: false,
+            error: "x".into(),
+            saved: None,
+        }
+    );
+    assert!(!serde_json::to_string(&plain).unwrap().contains("saved"));
+    let with = DestOutcome::Failed {
+        auth_expired: false,
+        error: "forget failed".into(),
+        saved: Some(SavedInfo {
+            restic_id: "ab".repeat(32),
+            bytes_new: 1,
+            bytes_total: 2,
+            files: 3,
+            error_count: 0,
+            time: 1_800_000_000,
+        }),
+    };
+    let back: DestOutcome = serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+    assert_eq!(back, with);
+    // Still strict.
+    assert!(
+        serde_json::from_str::<DestOutcome>(
+            r#"{"result":"failed","auth_expired":false,"error":"x","extra":1}"#
+        )
+        .is_err()
+    );
 }

@@ -180,7 +180,25 @@ pub enum DestOutcome {
         auth_expired: bool,
         /// Already redacted by the worker; the server redacts it again.
         error: String,
+        /// Set when the snapshot was saved and a later step (`forget`)
+        /// failed: the snapshot exists and is cached, the destination
+        /// still counts as failed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        saved: Option<SavedInfo>,
     },
+}
+
+/// A saved snapshot, reported with a failure that came after it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedInfo {
+    pub restic_id: String,
+    pub bytes_new: u64,
+    pub bytes_total: u64,
+    pub files: u64,
+    pub error_count: u64,
+    /// Unix seconds.
+    pub time: i64,
 }
 
 impl fmt::Debug for DestinationWire {

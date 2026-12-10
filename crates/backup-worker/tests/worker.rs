@@ -488,12 +488,16 @@ async fn forget_error_fails_the_destination_and_names_the_snapshot() {
     let DestOutcome::Failed {
         auth_expired,
         error,
+        saved,
     } = &results(&events)[0].1
     else {
         panic!("expected Failed");
     };
     assert!(!auth_expired);
     assert!(error.contains("forget failed"), "{error}");
+    let saved = saved
+        .as_ref()
+        .expect("the saved snapshot travels with the failure");
     // The snapshot exists; its id is in the error.
     let cfg = DestinationConfig::Local {
         path: h.tmp.path().join("one"),
@@ -505,6 +509,8 @@ async fn forget_error_fails_the_destination_and_names_the_snapshot() {
     let snaps = RusticEngine.snapshots(&repo, None).await.unwrap();
     assert_eq!(snaps.len(), 1);
     assert!(error.contains(&snaps[0].restic_id), "{error}");
+    assert_eq!(saved.restic_id, snaps[0].restic_id);
+    assert!(saved.files >= 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -521,6 +527,7 @@ async fn cancel_frame_stops_and_reports_cancelled() {
         let DestOutcome::Failed {
             auth_expired,
             error,
+            saved: None,
         } = o
         else {
             panic!("expected Failed, got {o:?}");

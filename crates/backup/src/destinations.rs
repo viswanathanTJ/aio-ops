@@ -1122,6 +1122,7 @@ pub async fn probe(deps: &ProbeDeps<'_>, row: &DestinationRow) -> Result<ProbeOu
         Some(DestOutcome::Failed {
             auth_expired,
             error,
+            ..
         }) => ProbeOutcome::failed(redact(error), *auth_expired, true),
         None => {
             let tail = report
