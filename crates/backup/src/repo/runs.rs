@@ -193,3 +193,89 @@ pub async fn interrupted(db: &mut SqliteConnection) -> Result<Vec<RunRow>> {
     .fetch_all(db)
     .await?)
 }
+
+/// Marks a queued run `running` at `now` (a run executed without
+/// [`claim_next_queued`]). Returns whether a queued run matched.
+pub async fn mark_running(db: &mut SqliteConnection, run_id: &str, now: i64) -> Result<bool> {
+    let n = sqlx::query(
+        "UPDATE backup_runs SET state = 'running', started_at = ? WHERE id = ? AND state = 'queued'",
+    )
+    .bind(now)
+    .bind(run_id)
+    .execute(db)
+    .await?
+    .rows_affected();
+    Ok(n > 0)
+}
+
+/// Puts a claimed run back in the queue (the agent was busy): `queued`
+/// again, with no start time and no agent job.
+pub async fn requeue(db: &mut SqliteConnection, run_id: &str) -> Result<bool> {
+    let n = sqlx::query(
+        "UPDATE backup_runs SET state = 'queued', started_at = NULL, agent_job_id = NULL \
+         WHERE id = ? AND state = 'running'",
+    )
+    .bind(run_id)
+    .execute(db)
+    .await?
+    .rows_affected();
+    Ok(n > 0)
+}
+
+/// Whether the plan has a run queued or running.
+pub async fn active_for_plan(db: &mut SqliteConnection, plan_id: &str) -> Result<bool> {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM backup_runs WHERE plan_id = ? AND state IN ('queued', 'running')",
+    )
+    .bind(plan_id)
+    .fetch_one(db)
+    .await?;
+    Ok(n > 0)
+}
+
+/// Records a run that was not queued (for example `already running`): it is
+/// `skipped` from the start and has no destination rows.
+pub async fn insert_skipped(
+    db: &mut SqliteConnection,
+    plan_id: &str,
+    trigger: RunTrigger,
+    requested_by: Option<&str>,
+    reason: &str,
+    now: i64,
+) -> Result<RunRow> {
+    let id = crate::ids::new_id();
+    sqlx::query(
+        "INSERT INTO backup_runs (id, plan_id, \"trigger\", requested_by, state, skip_reason, \
+         queued_at, ended_at) VALUES (?, ?, ?, ?, 'skipped', ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(plan_id)
+    .bind(trigger)
+    .bind(requested_by)
+    .bind(reason)
+    .bind(now)
+    .bind(now)
+    .execute(&mut *db)
+    .await?;
+    Ok(get(db, &id).await?.expect("run just inserted"))
+}
+
+/// Gives every destination row of the run still `pending` the `state`
+/// (and `error`), so no row outlives its run as pending.
+pub async fn settle_pending(
+    db: &mut SqliteConnection,
+    run_id: &str,
+    state: DestState,
+    error: Option<&str>,
+) -> Result<u64> {
+    Ok(sqlx::query(
+        "UPDATE backup_run_destinations SET state = ?, error = ? \
+         WHERE run_id = ? AND state = 'pending'",
+    )
+    .bind(state)
+    .bind(error)
+    .bind(run_id)
+    .execute(db)
+    .await?
+    .rows_affected())
+}

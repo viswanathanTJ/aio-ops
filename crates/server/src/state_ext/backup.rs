@@ -1,14 +1,15 @@
 // Owned by M4 backup (contracts §h). Other lanes: do not edit.
 //! The backup lane's state extension (contracts §d.3): the worker nonce
 //! registry and the specs waiting for their worker, shared by the
-//! `backup.sock` server and the run executor, and the [`AgentPort`] the
-//! backup crate drives the agent through.
+//! `backup.sock` server and the run executor, the [`AgentPort`] the
+//! backup crate drives the agent through, and the executor's [`RunCtx`].
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use aio_ops_backup::agent::{AgentFailure, AgentPort, BoxFuture};
 use aio_ops_backup::nonce::NonceRegistry;
+use aio_ops_backup::run::RunCtx;
 use aio_ops_backup::socket::{self, ServeOptions, WorkerJobs};
 use aio_ops_hub::Hub;
 use aio_ops_proto::backup::{BackupOp, BackupResult};
@@ -62,16 +63,31 @@ pub struct BackupExt {
     pub jobs: Arc<WorkerJobs>,
     /// The agent, for the backup crate's job driver.
     pub agent: Arc<dyn AgentPort>,
-    worker_available: AtomicBool,
+    /// What the run executor and the 30 s tick run on.
+    pub run: Arc<RunCtx>,
+    worker_available: Arc<AtomicBool>,
 }
 
 impl BackupExt {
-    pub fn new(core: &CoreDeps, _hub: &Arc<Hub>, installed: Installed) -> anyhow::Result<Self> {
+    pub fn new(core: &CoreDeps, hub: &Arc<Hub>, installed: Installed) -> anyhow::Result<Self> {
+        let agent: Arc<dyn AgentPort> = Arc::new(AgentAdapter(core.agent.clone()));
+        let worker_available = Arc::new(AtomicBool::new(false));
+        let run = RunCtx::new(
+            core.db.clone(),
+            agent.clone(),
+            hub.clone(),
+            installed.nonces.clone(),
+            installed.jobs.clone(),
+            core.clock.clone(),
+            core.config.data_dir.clone(),
+        )
+        .with_worker_flag(worker_available.clone());
         Ok(Self {
             nonces: installed.nonces,
             jobs: installed.jobs,
-            agent: Arc::new(AgentAdapter(core.agent.clone())),
-            worker_available: AtomicBool::new(false),
+            agent,
+            run: Arc::new(run),
+            worker_available,
         })
     }
 

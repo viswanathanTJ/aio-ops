@@ -76,3 +76,28 @@ pub async fn list_for_plan(db: &mut SqliteConnection, plan_id: &str) -> Result<V
     .fetch_all(db)
     .await?)
 }
+
+/// Marks the destination's cached snapshots with these restic ids as
+/// forgotten at `now` (ids not in the cache are ignored). Returns the rows
+/// changed.
+pub async fn mark_forgotten(
+    db: &mut SqliteConnection,
+    destination_id: &str,
+    restic_ids: &[String],
+    now: i64,
+) -> Result<u64> {
+    let mut n = 0;
+    for id in restic_ids {
+        n += sqlx::query(
+            "UPDATE backup_snapshots SET forgotten_at = ? \
+             WHERE destination_id = ? AND restic_id = ? AND forgotten_at IS NULL",
+        )
+        .bind(now)
+        .bind(destination_id)
+        .bind(id)
+        .execute(&mut *db)
+        .await?
+        .rows_affected();
+    }
+    Ok(n)
+}

@@ -103,3 +103,32 @@ pub async fn default_local(db: &mut SqliteConnection) -> Result<Option<Destinati
     .fetch_optional(db)
     .await?)
 }
+
+/// Moves a destination to `auth_state = 'expired'` with `error`. Returns
+/// whether it changed, so the caller reports each expiry once.
+pub async fn mark_auth_expired(db: &mut SqliteConnection, id: &str, error: &str) -> Result<bool> {
+    let n = sqlx::query(
+        "UPDATE backup_destinations SET auth_state = 'expired', auth_error = ? \
+         WHERE id = ? AND auth_state != 'expired'",
+    )
+    .bind(error)
+    .bind(id)
+    .execute(db)
+    .await?
+    .rows_affected();
+    Ok(n > 0)
+}
+
+/// Clears an `expired` or `error` auth state after the destination worked.
+/// Returns whether it changed.
+pub async fn mark_auth_ok(db: &mut SqliteConnection, id: &str) -> Result<bool> {
+    let n = sqlx::query(
+        "UPDATE backup_destinations SET auth_state = 'ok', auth_error = NULL \
+         WHERE id = ? AND auth_state != 'ok'",
+    )
+    .bind(id)
+    .execute(db)
+    .await?
+    .rows_affected();
+    Ok(n > 0)
+}
