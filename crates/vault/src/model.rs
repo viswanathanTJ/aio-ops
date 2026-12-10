@@ -276,13 +276,23 @@ pub fn valid_key_name(s: &str) -> bool {
 }
 
 /// A character no key note may hold (T9): a control character, a line or
-/// paragraph separator (U+2028, U+2029), or a bidi control (U+202A–U+202E,
+/// paragraph separator (U+2028, U+2029), or a bidi control (every
+/// Bidi_Control character: U+061C, U+200E, U+200F, U+202A–U+202E,
 /// U+2066–U+2069) that could make a note display other than it reads. Key
 /// names are ASCII-only ([`valid_key_name`]), so they never hold one.
 #[must_use]
 pub fn unsafe_text_char(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+        )
 }
 
 /// The longest key note, in characters (SQLite `length()`).
@@ -310,8 +320,8 @@ mod tests {
     #[test]
     fn unsafe_text_chars() {
         for c in [
-            '\n', '\t', '\u{7f}', '\u{2028}', '\u{2029}', '\u{202A}', '\u{202E}', '\u{2066}',
-            '\u{2069}',
+            '\n', '\t', '\u{7f}', '\u{061C}', '\u{200E}', '\u{200F}', '\u{2028}', '\u{2029}',
+            '\u{202A}', '\u{202E}', '\u{2066}', '\u{2069}',
         ] {
             assert!(unsafe_text_char(c), "{c:?}");
             assert!(!valid_key_name(&format!("API{c}KEY")), "{c:?}");

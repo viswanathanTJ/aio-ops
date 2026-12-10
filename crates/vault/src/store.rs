@@ -106,21 +106,24 @@ impl Feed {
         self.fed.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Remembers `values` and rebuilds the matcher from a copy on the
-    /// blocking pool, still holding `guard`. Returns once the matcher masks
-    /// them. If the caller is cancelled while waiting, the build still
-    /// finishes, and the next rebuild waits for it.
+    /// Rebuilds the matcher from `values` on the blocking pool, still
+    /// holding `guard`, and remembers them as `fed` once the build is done
+    /// (a build that panics leaves `fed` matching the matcher it left).
+    /// Returns once the matcher masks them. If the caller is cancelled while
+    /// waiting, the build and the `fed` update still finish before the
+    /// guard is released, so the next rebuild sees both.
     async fn install(
-        &self,
+        self: &Arc<Self>,
         guard: tokio::sync::OwnedMutexGuard<()>,
         values: Vec<Zeroizing<String>>,
     ) {
-        *self.fed() = values.clone();
-        let known = self.known;
+        let feed = self.clone();
         self.rebuilds.fetch_add(1, Ordering::Relaxed);
         let built = tokio::task::spawn_blocking(move || {
             let _serialised = guard;
-            known.replace_source(feed::SOURCE, values);
+            let copy = values.clone();
+            feed.known.replace_source(feed::SOURCE, values);
+            *feed.fed() = copy;
         })
         .await;
         if let Err(e) = built {
@@ -716,8 +719,10 @@ impl VaultStore {
 
     /// Adds a batch of new values with one matcher rebuild (ruling C41): the
     /// import calls it once after its commit. Values the feed never takes
-    /// (too short, too long, not UTF-8) or fed already are skipped; with none
-    /// left nothing is rebuilt. The update runs in its own task, so a request dropped
+    /// (too short, too long, not UTF-8; a property of the caller's own value
+    /// only) are skipped, and with none left nothing is rebuilt. Otherwise
+    /// the call always rebuilds exactly once, whether or not the values were
+    /// fed before (C46: no timing oracle). The update runs in its own task, so a request dropped
     /// while it waits for the rebuild lock still gets its values masked.
     pub async fn feed_many<'a>(&self, values: impl IntoIterator<Item = &'a [u8]>) {
         let fresh: Vec<Zeroizing<String>> = values
@@ -734,16 +739,27 @@ impl VaultStore {
             let guard = feed.rebuild.clone().lock_owned().await;
             let next = {
                 let fed = feed.fed();
-                // A value fed already (a re-import writes identical values
-                // again) is not added twice, so repeats never crowd distinct
-                // values out under the caps.
-                let new: Vec<&Zeroizing<String>> =
-                    fresh.iter().filter(|v| !fed.contains(v)).collect();
-                if new.is_empty() {
-                    return;
+                // Each value once: the batch first (deduplicated, so the
+                // same secret imported into several layers counts once),
+                // then the earlier set without the batch's values (a value
+                // fed again moves to the front). Repeats never crowd
+                // distinct values out under the caps.
+                //
+                // Always one rebuild, even when every value was fed already
+                // (ruling C46): skipping it would make the call measurably
+                // faster exactly when a guess equals a secret held anywhere
+                // in the Vault.
+                let mut batch: Vec<&Zeroizing<String>> = Vec::with_capacity(fresh.len());
+                for v in &fresh {
+                    if !batch.contains(&v) {
+                        batch.push(v);
+                    }
                 }
                 let mut c = feed::Collector::default();
-                for v in new.into_iter().chain(fed.iter()) {
+                for v in &batch {
+                    c.push(v.as_bytes());
+                }
+                for v in fed.iter().filter(|v| !batch.contains(v)) {
                     c.push(v.as_bytes());
                 }
                 c.into_values()

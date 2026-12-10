@@ -784,6 +784,8 @@ async fn note_with_control_characters_refused() {
         format!("a\u{2029}{marker}"),
         format!("a\u{202E}{marker}"),
         format!("a\u{2066}{marker}\u{2069}b"),
+        format!("a\u{200F}{marker}"),
+        format!("a\u{061C}{marker}"),
     ] {
         let mut k = new_key("PAYMENT_KEY", "secret", "server_only");
         k["note"] = json!(bad);

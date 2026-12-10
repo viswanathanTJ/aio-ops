@@ -281,6 +281,15 @@ async fn rewrap_leaves_no_stub_bytes_in_the_db_files() {
     // A short slice from the middle: one page holds it whole.
     let mid = sealed.len() / 2;
     let needle = sealed[mid - 8..mid + 8].to_vec();
+    // Into the main file, with the WAL empty: the TRUNCATE checkpoint
+    // after the rewrap would then copy the page back with the deleted
+    // cell's bytes still in its free space, so only secure_delete zeroes
+    // them (C46 review: the pragma itself matters, not only the checkpoint).
+    let (busy, _, _): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+    assert_eq!(busy, 0);
     assert!(
         contains(&db_files(&env), &needle),
         "needle not on disk before"
@@ -1165,11 +1174,28 @@ async fn feed_many_masks_a_batch_with_one_rebuild() {
                 .contains(v.as_str())
         );
     }
-    // The same batch again (a re-import): nothing new, no rebuild.
+    // The same batch again (a re-import), repeated within itself: still
+    // exactly one rebuild (C46: no timing difference for values already
+    // fed), and the set holds each value once.
     let before = store.feed_rebuilds();
-    store.feed_many(batch.iter().map(|v| v.as_bytes())).await;
-    assert_eq!(store.feed_rebuilds(), before);
-    // Nothing the feed takes: no rebuild at all.
+    store
+        .feed_many(batch.iter().chain(batch.iter()).map(|v| v.as_bytes()))
+        .await;
+    assert_eq!(store.feed_rebuilds() - before, 1);
+    for v in batch.iter().chain([&older]) {
+        assert!(
+            !env.known
+                .redact_known(&format!("x={v};"))
+                .contains(v.as_str())
+        );
+    }
+    assert_eq!(
+        format!("{:?}", env.known),
+        format!("KnownValues {{ values: {} }}", batch.len() + 1)
+    );
+    // Nothing the feed takes (a property of the caller's own value): no
+    // rebuild at all.
+    let before = store.feed_rebuilds();
     store.feed_many([b"short".as_slice()]).await;
     store.feed_one(b"tiny").await;
     assert_eq!(store.feed_rebuilds(), before);
