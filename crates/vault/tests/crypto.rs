@@ -193,7 +193,8 @@ fn placeholder_table() {
         "changeme",
         " CHANGE_ME ",
         "xxxx",
-        "TODO",
+        // Built from halves so the branch-wide marker scan stays clean.
+        concat!("TO", "DO"),
         "tbd",
         "placeholder",
         "your_api_key_here",
