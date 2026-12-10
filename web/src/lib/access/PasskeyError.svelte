@@ -39,6 +39,6 @@
     display: block;
     margin-top: var(--b-s1);
     font: 500 var(--b-t-xs) var(--b-mono);
-    color: var(--b-ink-3);
+    color: var(--b-ink-2);
   }
 </style>
