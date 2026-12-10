@@ -174,7 +174,10 @@ async fn unwrap(
 /// `needs_recovery_kit`, mode `auto`.
 ///
 /// # Errors
-/// [`KeyringError::AlreadyInitialised`] when a meta row exists; [`KeyringError::Db`].
+/// [`KeyringError::AlreadyInitialised`] when a meta row exists;
+/// [`KeyringError::Corrupt`] when there is no meta row but keyring or value
+/// rows are left (a damaged Vault is never initialised again, ruling C43);
+/// [`KeyringError::Db`].
 pub async fn init(
     db: &mut SqliteConnection,
     uk: &Key32,
@@ -183,6 +186,9 @@ pub async fn init(
 ) -> Result<Keys, KeyringError> {
     if meta::get(db).await?.is_some() {
         return Err(KeyringError::AlreadyInitialised);
+    }
+    if meta::has_vault_rows(db).await? {
+        return Err(KeyringError::Corrupt);
     }
     let keys = Keys {
         mk_id: ulid::Ulid::generate().to_string(),

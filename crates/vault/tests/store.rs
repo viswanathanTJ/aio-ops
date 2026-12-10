@@ -757,6 +757,88 @@ async fn damaged_keyring_is_sealed_not_reinitialised() {
     assert_eq!(meta_before, meta_after);
 }
 
+/// Ruling C43: a missing `vault_meta` row with keyring or value rows left is
+/// damage, never a fresh Vault: sealed `keyring_damaged` with or without a
+/// key, `Sealed` before start, and nothing written.
+#[tokio::test]
+async fn missing_meta_with_vault_rows_is_sealed_not_reinitialised() {
+    // (a) Keyring rows left, meta gone.
+    let env = Env::new().await;
+    let uk = Key32::random();
+    env.store()
+        .start(Some(Key32::from_slice(uk.expose()).unwrap()))
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM vault_meta")
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    let slots: Vec<(String, String, Vec<u8>)> =
+        sqlx::query_as("SELECT slot, key_id, wrapped FROM vault_keyring ORDER BY slot, key_kind")
+            .fetch_all(&env.pool)
+            .await
+            .unwrap();
+    let before_start = env.store();
+    assert_eq!(
+        before_start.effective_state().await.unwrap(),
+        VaultState::Sealed
+    );
+    let no_key = env.store();
+    let report = no_key.start(None).await.unwrap();
+    assert_eq!(report.state, VaultState::Sealed);
+    assert_eq!(report.reason, Some("keyring_damaged"));
+    let with_key = env.store();
+    let report = with_key
+        .start(Some(Key32::from_slice(uk.expose()).unwrap()))
+        .await
+        .unwrap();
+    assert_eq!(report.state, VaultState::Sealed);
+    assert_eq!(report.reason, Some("keyring_damaged"));
+    assert!(!report.initialized);
+    let report = env.store().start(Some(Key32::random())).await.unwrap();
+    assert_eq!(report.reason, Some("keyring_damaged"));
+    assert_eq!(env.audits("vault.initialized").await, 1);
+    assert_eq!(env.count("SELECT COUNT(*) FROM vault_meta").await, 0);
+    let after: Vec<(String, String, Vec<u8>)> =
+        sqlx::query_as("SELECT slot, key_id, wrapped FROM vault_keyring ORDER BY slot, key_kind")
+            .fetch_all(&env.pool)
+            .await
+            .unwrap();
+    assert_eq!(slots, after);
+
+    // (b) Only value rows left: still damage.
+    let env = Env::new().await;
+    let store = env.store();
+    store.start(Some(Key32::random())).await.unwrap();
+    let project_id = add_project(&env).await;
+    add_value(
+        &env,
+        &store,
+        &project_id,
+        "PAYMENT_KEY",
+        "secret",
+        &value(24),
+    )
+    .await;
+    sqlx::query("DELETE FROM vault_keyring")
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM vault_meta")
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    let report = env.store().start(Some(Key32::random())).await.unwrap();
+    assert_eq!(report.state, VaultState::Sealed);
+    assert_eq!(report.reason, Some("keyring_damaged"));
+    assert_eq!(env.audits("vault.initialized").await, 1);
+    assert_eq!(env.count("SELECT COUNT(*) FROM vault_keyring").await, 0);
+    assert_eq!(
+        env.store().effective_state().await.unwrap(),
+        VaultState::Sealed
+    );
+}
+
 #[tokio::test]
 async fn feed_rows_skip_tombstones_and_plain_and_split_deleted_keys() {
     let env = Env::new().await;

@@ -98,3 +98,15 @@ pub async fn set_recovery_kit_at(db: &mut SqliteConnection, at: i64) -> Result<(
         .await?;
     Ok(())
 }
+
+/// Whether any keyring slot or stored value exists. With no meta row, that
+/// is a damaged Vault, never a fresh one (ruling C43).
+pub async fn has_vault_rows(db: &mut SqliteConnection) -> Result<bool, sqlx::Error> {
+    let found = sqlx::query_scalar!(
+        "SELECT (EXISTS (SELECT 1 FROM vault_keyring) \
+                 OR EXISTS (SELECT 1 FROM vault_values)) AS \"found!: bool\""
+    )
+    .fetch_one(db)
+    .await?;
+    Ok(found)
+}

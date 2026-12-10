@@ -244,8 +244,9 @@ impl VaultStore {
     }
 
     /// The state other modules should act on. Before [`VaultStore::start`]
-    /// has decided the state, a keyring in the database means `Sealed` (reason
-    /// [`REASON_STARTING`]), else `NotSetUp`; afterwards it equals
+    /// has decided the state, a keyring in the database (a meta row, or
+    /// keyring or value rows) means `Sealed` (reason [`REASON_STARTING`]),
+    /// else `NotSetUp`; afterwards it equals
     /// [`SecretStore::state`].
     ///
     /// # Errors
@@ -270,7 +271,8 @@ impl VaultStore {
             }
         }
         let mut c = self.pool.acquire().await.map_err(db_err)?;
-        let has_keyring = meta::get(&mut c).await.map_err(db_err)?.is_some();
+        let has_keyring = meta::get(&mut c).await.map_err(db_err)?.is_some()
+            || meta::has_vault_rows(&mut c).await.map_err(db_err)?;
         drop(c);
         // `start` may have finished meanwhile.
         let inner = self.read();
@@ -334,10 +336,14 @@ impl VaultStore {
 
     /// The keyring step of [`VaultStore::start`] alone (no rewrap, no feed, no
     /// event):
+    /// - no meta row but keyring or value rows left: `Sealed`
+    ///   (`keyring_damaged`), with or without a key; nothing is written
+    ///   (ruling C43);
     /// - no unlock key: `Sealed` (`no_unlock_key`) when a keyring exists, else
     ///   `NotSetUp`;
-    /// - no keyring: creates it and appends `vault.initialized` in one
-    ///   `BEGIN IMMEDIATE` transaction → `NeedsRecoveryKit`;
+    /// - no keyring and no value rows: creates it and appends
+    ///   `vault.initialized` in one `BEGIN IMMEDIATE` transaction →
+    ///   `NeedsRecoveryKit`;
     /// - a keyring: loads it → `Unlocked` when its state is `ready`, else
     ///   `NeedsRecoveryKit`; a foreign key → `Sealed` (`wrong_unlock_key`) with
     ///   nothing written.
@@ -348,8 +354,12 @@ impl VaultStore {
         let Some(uk) = uk else {
             let mut c = self.pool.acquire().await.map_err(db_err)?;
             let has_keyring = meta::get(&mut c).await.map_err(db_err)?.is_some();
+            let damaged = !has_keyring && meta::has_vault_rows(&mut c).await.map_err(db_err)?;
             drop(c);
-            return Ok(if has_keyring {
+            return Ok(if damaged {
+                tracing::warn!("the vault keyring is damaged (no meta row); sealed");
+                self.sealed(REASON_KEYRING_DAMAGED)
+            } else if has_keyring {
                 self.sealed(REASON_NO_UNLOCK_KEY)
             } else {
                 self.set(VaultState::NotSetUp, None, None);
@@ -375,7 +385,12 @@ impl VaultStore {
                 }
             }
             None => {
+                let damaged = meta::has_vault_rows(&mut tx).await.map_err(db_err)?;
                 let _ = tx.rollback().await;
+                if damaged {
+                    tracing::warn!("the vault keyring is damaged (no meta row); sealed");
+                    return Ok(self.sealed(REASON_KEYRING_DAMAGED));
+                }
                 match self.init_keyring(&uk).await? {
                     Ok(k) => k,
                     Err(report) => return Ok(report),
@@ -415,9 +430,15 @@ impl VaultStore {
             let _ = tx.rollback().await;
             return self.loaded_outcome(loaded, row.state);
         }
-        let keys = keyring::init(&mut tx, uk, now, SYSTEM_BY)
-            .await
-            .map_err(|e| SecretError::Db(e.to_string()))?;
+        let keys = match keyring::init(&mut tx, uk, now, SYSTEM_BY).await {
+            Ok(k) => k,
+            Err(KeyringError::Corrupt) => {
+                let _ = tx.rollback().await;
+                tracing::warn!("the vault keyring is damaged (no meta row); sealed");
+                return Ok(Err(self.sealed(REASON_KEYRING_DAMAGED)));
+            }
+            Err(e) => return Err(SecretError::Db(e.to_string())),
+        };
         self.audit
             .append_in(
                 &mut tx,

@@ -36,6 +36,25 @@ async fn init_then_load_returns_same_keys() {
     ));
 }
 
+/// Ruling C43: keyring rows without a meta row are damage; `init` refuses
+/// rather than starting a second Vault over them.
+#[tokio::test]
+async fn init_refuses_leftover_keyring_rows() {
+    let (_d, pool) = db().await;
+    let mut c = pool.acquire().await.unwrap();
+    keyring::init(&mut c, &Key32::random(), 100, "system")
+        .await
+        .unwrap();
+    aio_ops_db::sqlx::query("DELETE FROM vault_meta")
+        .execute(&mut *c)
+        .await
+        .unwrap();
+    assert!(matches!(
+        keyring::init(&mut c, &Key32::random(), 101, "system").await,
+        Err(KeyringError::Corrupt)
+    ));
+}
+
 #[tokio::test]
 async fn load_with_other_uk_is_wrong_unlock_key() {
     let (_d, pool) = db().await;
