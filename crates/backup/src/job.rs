@@ -152,13 +152,19 @@ async fn cancelled(rx: &mut Option<watch::Receiver<bool>>) {
     }
 }
 
-/// Best effort: tells the agent to stop the unit.
+/// How long a best-effort `JobCancel` may take.
+const CANCEL_WAIT: Duration = Duration::from_secs(2);
+
+/// Best effort: tells the agent to stop the unit, waiting at most
+/// [`CANCEL_WAIT`].
 async fn job_cancel(agent: &dyn AgentPort, job_id: &str) {
     let op = BackupOp::JobCancel {
         job_id: job_id.to_owned(),
     };
-    if let Err(e) = agent.call(op).await {
-        debug!(job_id, error = %e, "JobCancel failed");
+    match tokio::time::timeout(CANCEL_WAIT, agent.call(op)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => debug!(job_id, error = %e, "JobCancel failed"),
+        Err(_) => debug!(job_id, "JobCancel timed out"),
     }
 }
 
@@ -210,7 +216,10 @@ async fn run_job(
         nonces,
         job_id: job_id.clone(),
     };
-    // 3. The worker.
+    // 3. The worker. The overall bound starts here and covers every agent
+    // call below.
+    let t0 = Instant::now();
+    let deadline = t0 + limits.overall;
     let op = BackupOp::WorkerStart(WorkerStart {
         job_id: job_id.clone(),
         kind,
@@ -220,7 +229,13 @@ async fn run_job(
         nonce: SecretBytes::from(&nonce[..]),
     });
     drop(nonce);
-    match agent.call(op).await {
+    let Ok(started) = tokio::time::timeout_at(deadline, agent.call(op)).await else {
+        job_cancel(agent, &job_id).await;
+        return Err(JobError::Agent(AgentFailure::Unavailable(
+            "WorkerStart timed out".to_owned(),
+        )));
+    };
+    match started {
         Ok(BackupResult::Started { .. }) => {}
         Ok(_) => {
             return Err(JobError::Agent(AgentFailure::Unavailable(
@@ -233,8 +248,6 @@ async fn run_job(
     }
 
     // 4. Collect.
-    let t0 = Instant::now();
-    let deadline = t0 + limits.overall;
     let connect_deadline = t0 + limits.connect;
     let mut next_poll = t0 + limits.poll;
     let mut connected = false;
@@ -312,15 +325,16 @@ async fn run_job(
                 if now >= next_poll {
                     next_poll = now + limits.poll;
                     let op = BackupOp::JobStatus { job_id: job_id.clone() };
-                    match agent.call(op).await {
-                        Ok(BackupResult::Job(s)) => {
+                    match tokio::time::timeout_at(deadline, agent.call(op)).await {
+                        Err(_) => debug!(job_id, "JobStatus timed out"),
+                        Ok(Ok(BackupResult::Job(s))) => {
                             if is_terminal(s.state) && ended_at.is_none() {
                                 ended_at = Some(Instant::now());
                             }
                             status = Some(s);
                         }
-                        Ok(_) => debug!(job_id, "unexpected reply to JobStatus"),
-                        Err(e) => debug!(job_id, error = %e, "JobStatus failed"),
+                        Ok(Ok(_)) => debug!(job_id, "unexpected reply to JobStatus"),
+                        Ok(Err(e)) => debug!(job_id, error = %e, "JobStatus failed"),
                     }
                 }
             }
