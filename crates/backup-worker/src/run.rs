@@ -16,8 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use aio_ops_backup::worker_proto::{
-    DestOutcome, DestinationWire, JobDestination, JobKind, JobSpec, KeepSpec, NONCE_LEN, ServerMsg,
-    WorkerMsg, read_frame, write_frame,
+    DestOutcome, DestinationWire, JobDestination, JobKind, JobSpec, KeepSpec, NONCE_LEN, SavedInfo,
+    ServerMsg, WorkerMsg, read_frame, write_frame,
 };
 use aio_ops_backup_engine::{
     DestinationConfig, EngineError, KeepPolicy, Progress, RepoEngine, SnapshotOutcome,
@@ -346,6 +346,7 @@ fn cancelled() -> DestOutcome {
     DestOutcome::Failed {
         auth_expired: false,
         error: "cancelled".into(),
+        saved: None,
     }
 }
 
@@ -356,6 +357,7 @@ fn failed(e: &EngineError) -> DestOutcome {
         e => DestOutcome::Failed {
             auth_expired: matches!(e, EngineError::Auth(_)),
             error: e.to_string(),
+            saved: None,
         },
     }
 }
@@ -385,6 +387,7 @@ async fn destination(
             return DestOutcome::Failed {
                 auth_expired: false,
                 error,
+                saved: None,
             };
         }
     };
@@ -407,11 +410,19 @@ async fn destination(
         (Some(g), Some(k)) => match engine.forget(&repo, g, &keep_policy(k)).await {
             Ok(ids) => ids,
             Err(e) => {
-                // The snapshot exists; the protocol has no "saved but
-                // failed" outcome, so its id travels in the error.
+                // The snapshot exists: it travels in `saved` (and its id
+                // in the error), so the server still caches it.
                 return DestOutcome::Failed {
                     auth_expired: matches!(e, EngineError::Auth(_)),
                     error: format!("snapshot {} saved, but forget failed: {e}", info.restic_id),
+                    saved: Some(SavedInfo {
+                        restic_id: info.restic_id,
+                        bytes_new: info.bytes_new,
+                        bytes_total: info.bytes_total,
+                        files: info.files,
+                        error_count: info.error_count,
+                        time: info.time,
+                    }),
                 };
             }
         },

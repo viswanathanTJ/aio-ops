@@ -546,6 +546,7 @@ async fn provider_error_redacted() {
                 vec![DestOutcome::Failed {
                     auth_expired: true,
                     error,
+                    saved: None,
                 }],
             )
             .await

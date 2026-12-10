@@ -61,6 +61,7 @@ async fn serve_on_serves_the_worker_protocol() {
     let failed = DestOutcome::Failed {
         auth_expired: true,
         error: "denied".into(),
+        saved: None,
     };
     let worker = tokio::spawn({
         let path = path.clone();
