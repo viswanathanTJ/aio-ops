@@ -8,9 +8,11 @@
 //!
 //! [`worker_proto`], [`nonce`] and [`socket`] are the server's half of the
 //! worker protocol over `backup.sock`. [`job`] drives one worker job over
-//! it and the agent ([`agent::AgentPort`]).
+//! it and the agent ([`agent::AgentPort`]); [`destinations`] is the
+//! destinations service built on both.
 
 pub mod agent;
+pub mod destinations;
 pub mod ids;
 pub mod job;
 pub mod nonce;
