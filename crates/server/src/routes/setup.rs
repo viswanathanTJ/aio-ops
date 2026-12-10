@@ -207,6 +207,11 @@ pub(crate) async fn owner(
     let (display_name, email) = clean_owner(&body)?;
     let now = now_unix(&*state.clock);
     let mut tx = immediate(&state).await?;
+    // The token check ran before the lock; a finish that committed since then
+    // closes setup for this request too.
+    if setup::is_complete(&mut tx).await? {
+        return Err(ApiError::not_found());
+    }
     let st = setup::state(&mut tx).await?;
     let user = match st.owner_user_id {
         Some(id) => {
@@ -286,6 +291,9 @@ pub(crate) async fn passkey_finish(
     // transaction: a rollback must not make it replayable.
     let verified = flows::passkey_register_verify(&state, &owner.id, &body).await?;
     let mut tx = immediate(&state).await?;
+    if setup::is_complete(&mut tx).await? {
+        return Err(ApiError::not_found());
+    }
     let added = flows::passkey_register_finish_in(
         &state,
         &mut tx,
@@ -487,4 +495,121 @@ pub(crate) async fn finish(
             setup_ip: setup_ip.map(|ip| ip.to_string()),
         }),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::IpAddr;
+    use std::sync::Arc;
+
+    use aio_ops_audit::LocalKey;
+    use aio_ops_core::{Config, SystemClock};
+    use aio_ops_db::sqlx;
+    use axum::response::IntoResponse;
+    use webauthn_authenticator_rs::{WebauthnAuthenticator, softpasskey::SoftPasskey};
+
+    use super::*;
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        state: AppState,
+        meta: ReqMeta,
+    }
+
+    async fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let db = aio_ops_db::open(&dir.path().join("t.db")).await.unwrap();
+        let key = Arc::new(LocalKey::load_or_create(&dir.path().join("local.key")).unwrap());
+        let config = Config {
+            public_url: "https://ops.example.com".parse().unwrap(),
+            data_dir: dir.path().to_owned(),
+            ..Config::default()
+        };
+        let state = AppState::new(config, db, key, Arc::new(SystemClock)).unwrap();
+        let meta = ReqMeta {
+            ip: "203.0.113.5".parse::<IpAddr>().unwrap(),
+            user_agent: None,
+        };
+        Fixture {
+            _dir: dir,
+            state,
+            meta,
+        }
+    }
+
+    fn owner_body() -> OwnerBody {
+        OwnerBody {
+            username: "owner".to_owned(),
+            display_name: "Owner".to_owned(),
+            email: None,
+        }
+    }
+
+    /// Stamps setup complete behind the handlers' backs, as a finish that
+    /// committed after the token extractor ran would.
+    async fn close_setup(state: &AppState) {
+        sqlx::query("UPDATE setup_state SET completed_at = 1 WHERE id = 1")
+            .execute(&state.db)
+            .await
+            .unwrap();
+    }
+
+    fn status_of(r: Result<impl IntoResponse, ApiError>) -> StatusCode {
+        match r {
+            Ok(v) => v.into_response().status(),
+            Err(e) => e.into_response().status(),
+        }
+    }
+
+    #[tokio::test]
+    async fn owner_refuses_once_setup_is_complete() {
+        let f = fixture().await;
+        close_setup(&f.state).await;
+        let r = owner(
+            State(f.state.clone()),
+            SetupToken("past-the-extractor".to_owned()),
+            f.meta.clone(),
+            ApiJson(owner_body()),
+        )
+        .await;
+        assert_eq!(status_of(r), StatusCode::NOT_FOUND);
+        let mut c = f.state.db.acquire().await.unwrap();
+        assert!(setup::state(&mut c).await.unwrap().owner_user_id.is_none());
+    }
+
+    #[tokio::test]
+    async fn passkey_finish_refuses_once_setup_is_complete() {
+        let f = fixture().await;
+        let r = owner(
+            State(f.state.clone()),
+            SetupToken("t".to_owned()),
+            f.meta.clone(),
+            ApiJson(owner_body()),
+        )
+        .await;
+        assert_eq!(status_of(r), StatusCode::OK);
+        let user = require_owner(&f.state).await.unwrap();
+        let challenge = flows::passkey_register_start(&f.state, &user)
+            .await
+            .unwrap();
+        let mut key = SoftPasskey::new(true);
+        let credential = key
+            .do_registration(f.state.config.public_url.clone(), challenge.options)
+            .unwrap();
+        close_setup(&f.state).await;
+        let r = passkey_finish(
+            State(f.state.clone()),
+            SetupToken("past-the-extractor".to_owned()),
+            f.meta.clone(),
+            ApiJson(PasskeyFinishBody {
+                challenge_id: challenge.challenge_id,
+                credential,
+                name: None,
+            }),
+        )
+        .await;
+        assert_eq!(status_of(r), StatusCode::NOT_FOUND);
+        let mut c = f.state.db.acquire().await.unwrap();
+        assert!(passkeys::list(&mut c, &user.id).await.unwrap().is_empty());
+    }
 }
