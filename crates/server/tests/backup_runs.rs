@@ -954,3 +954,59 @@ async fn busy_agent_keeps_the_run_queued_and_backs_off() {
     assert_eq!(ticked, Tick::Ran(run_id, RunState::Succeeded));
     assert_eq!(t.rec.worker_starts().len(), 2);
 }
+
+#[tokio::test]
+async fn worker_exit_without_done_fails_the_run_but_caches_the_snapshot() {
+    use aio_ops_backup::worker_proto::{ServerMsg, WorkerMsg, read_frame, write_frame};
+    use aio_ops_proto::secret::SecretBytes;
+
+    let t = setup().await;
+    let local = add_local(&t.st.db, "aio-ops", "local-default").await;
+    let run_id = queue(&t, RunTrigger::Manual).await;
+    let (db, sock, rid_saved) = (t.st.db.clone(), t.sock.clone(), saved(vec![]));
+    let restic = rid_saved.0.clone();
+    let worker = tokio::spawn({
+        let run_id = run_id.clone();
+        async move {
+            // The job id is the run's agent job, recorded before the start.
+            let job = loop {
+                let j: Option<String> =
+                    sqlx::query_scalar("SELECT agent_job_id FROM backup_runs WHERE id = ?")
+                        .bind(&run_id)
+                        .fetch_one(&db)
+                        .await
+                        .unwrap();
+                if let Some(j) = j {
+                    break j;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            let nonce =
+                aio_ops_test_support::fake_worker::wait_nonce(&job, Duration::from_secs(10))
+                    .await
+                    .unwrap();
+            let mut s = tokio::net::UnixStream::connect(&sock).await.unwrap();
+            let hello = WorkerMsg::Hello {
+                nonce: SecretBytes::from(nonce.expose()),
+            };
+            write_frame(&mut s, &hello).await.unwrap();
+            let Some(ServerMsg::Job(spec)) = read_frame::<_, ServerMsg>(&mut s).await.unwrap()
+            else {
+                panic!("no job spec");
+            };
+            let result = WorkerMsg::DestResult {
+                dest_id: spec.destinations[0].dest_id.clone(),
+                outcome: rid_saved.1,
+            };
+            write_frame(&mut s, &result).await.unwrap();
+            // The worker dies here: no Done.
+        }
+    });
+    let state = run::execute(&t.ctx, &run_id).await;
+    worker.await.unwrap();
+    assert_eq!(state, RunState::Failed);
+    let d = run_dests(&t, &run_id).await;
+    assert_eq!(d[&local].state, DestState::Ok);
+    assert!(snaps(&t).await.iter().any(|s| s.restic_id == restic));
+    assert_eq!(t.sink.count("backup.failed"), 1);
+}
