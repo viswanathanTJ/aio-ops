@@ -22,11 +22,6 @@ async function expectNoOverflow(page: Page, info: TestInfo, screen: string) {
   expect(scrollWidth, `scrollWidth on the ${screen} screen`).toBeLessThanOrEqual(nominal);
 }
 
-// Known product defect (reported with this task): the "n of 3" progress and the "(optional)" hint
-// use --b-ink-3 (#737a90 on white, 4.27:1 against the 4.5:1 minimum) on the middle screens. Every
-// other rule still runs there; remove this once the token is darkened.
-const CONTRAST_DEFECT = ['color-contrast'];
-
 /** Lets the finite fade-ins end (axe reads colours mid-fade as low contrast), then runs axe. */
 async function expectAccessible(page: Page, screen: string, skip: string[] = []) {
   await settleAnimations(page);
@@ -120,6 +115,8 @@ test.describe('behind a trusted proxy', () => {
     await expect(heading(page, en['access.setup.done.title'])).toBeVisible();
     const [before, after] = en['access.setup.done.ip'].split('{ip}');
     await expect(page.getByText(`${before}203.0.113.7${after}`)).toBeVisible();
+    // Done with the IP line showing is accessible too.
+    await expectAccessible(page, 'done (with the IP line)');
 
     // The address is saved for later; nothing is enforced yet, so the list holds no entries.
     const list = await server.cli(['allowlist', 'list']);
@@ -148,18 +145,18 @@ test('setup_screens_are_accessible', async ({ page, server }) => {
 
   await page.getByRole('button', { name: en['access.setup.welcome.cta'], exact: true }).click();
   await expect(heading(page, en['access.setup.account.title'])).toBeVisible();
-  await expectAccessible(page, 'account', CONTRAST_DEFECT);
+  await expectAccessible(page, 'account');
   await page.getByLabel(en['access.setup.account.name'], { exact: true }).fill('Test Owner');
   await page.getByLabel(en['access.setup.account.username'], { exact: true }).fill('owner');
   await page.getByRole('button', { name: en['access.setup.continue'], exact: true }).click();
 
   await expect(heading(page, en['access.setup.passkey.title'])).toBeVisible();
-  await expectAccessible(page, 'passkey', CONTRAST_DEFECT);
+  await expectAccessible(page, 'passkey');
   await wizard.passkey(page);
 
   await expect(heading(page, en['access.setup.recovery.title'])).toBeVisible();
   await wizard.codes(page);
-  await expectAccessible(page, 'recovery', CONTRAST_DEFECT);
+  await expectAccessible(page, 'recovery');
   await wizard.ack(page);
   await wizard.kit(page);
   await wizard.finishButton(page).click();

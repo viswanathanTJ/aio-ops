@@ -13,6 +13,15 @@ import { settleAnimations } from '../fixtures/helpers.ts';
 const PASSWORD = 'correct horse battery staple';
 const rawError = (name: string) => en['access.passkey.detail.raw'].replace('{name}', name);
 
+/** Six digits that are not the code for `now` or a step either side. */
+function wrongCode(secret: string, now: number): string {
+  const valid = [-30, 0, 30].map((d) => totp(secret, now + d));
+  for (let i = 0; ; i++) {
+    const c = String(i).padStart(6, '0');
+    if (!valid.includes(c)) return c;
+  }
+}
+
 test('passkey_signin', async ({ page, server }) => {
   const owner = await ensureOwner(page, server);
   await signIn(page, owner);
@@ -66,7 +75,22 @@ test.describe('journeys that change account state', () => {
     await server.clock.advance(30);
     await signin.other(page, en['access.signin.pwAndCode']);
     await signin.password(page, owner.username, PASSWORD);
-    await expect(page.getByRole('heading', { name: en['access.signin.totp.title'] })).toBeVisible();
+    const totpHeading = page.getByRole('heading', { name: en['access.signin.totp.title'] });
+    await expect(totpHeading).toBeVisible();
+
+    // A wrong code says how many tries are left (C3).
+    await signin.totp(page, wrongCode(secret, await server.clock.now()));
+    await expect(page.getByRole('alert')).toContainText(en['access.signin.triesLeft'].replace('{n}', '4'));
+
+    // Past the ticket's five minutes the code view sends the person back to the password (C2).
+    await server.clock.advance(301);
+    await signin.totp(page, totp(secret, await server.clock.now()));
+    const pwHeading = page.getByRole('heading', { name: en['access.signin.pw.title'] });
+    await expect(pwHeading).toBeVisible();
+    await expect(page.getByRole('alert')).toContainText(en['access.signin.expired']);
+
+    await signin.password(page, owner.username, PASSWORD);
+    await expect(totpHeading).toBeVisible();
     await signin.totp(page, totp(secret, await server.clock.now()));
     await page.waitForURL((url) => url.pathname === '/');
     await expect(page.getByRole('navigation', { name: en['nav.label'] })).toBeVisible();

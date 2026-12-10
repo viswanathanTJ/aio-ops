@@ -71,6 +71,11 @@ test.describe('sign-in journeys', () => {
     // The fifth failure locks the account: the lockout view replaces the form.
     await attempt();
     await expect(page.getByRole('heading', { name: en['access.signin.lock.title'] })).toBeVisible();
+    // An attempt while locked, even with the right shape of request, is refused with the lockout view.
+    await page.getByRole('button', { name: en['access.signin.back'], exact: true }).click();
+    await signin.other(page, en['access.signin.pwAndCode']);
+    await attempt();
+    await expect(page.getByRole('heading', { name: en['access.signin.lock.title'] })).toBeVisible();
 
     await server.clock.advance(900);
     await page.getByRole('button', { name: en['access.signin.back'], exact: true }).click();

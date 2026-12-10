@@ -39,9 +39,9 @@ export const wizard = {
     await heading(page, en['access.setup.recovery.title']).waitFor();
   },
 
-  /** The recovery codes on screen (the brand code grid is plain spans with no list role). */
+  /** The recovery codes on screen: the brand code grid is a list named "Recovery codes". */
   async codes(page: Page): Promise<string[]> {
-    const items = page.locator('.b-codes span');
+    const items = page.getByRole('list', { name: en['access.brand.codesLabel'] }).getByRole('listitem');
     await expect(items).toHaveCount(10);
     return items.allTextContents();
   },

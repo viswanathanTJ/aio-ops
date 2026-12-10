@@ -88,7 +88,7 @@ test('closed tab resumes setup at the recovery codes', async ({ page, server, co
   const tab = await context.newPage();
   await tab.goto(server.setupUrl());
   await expect(tab.getByRole('heading', { name: en['access.setup.recovery.title'] })).toBeVisible();
-  await expect(tab.locator('.b-codes span')).toHaveCount(10);
+  await expect(tab.getByRole('list', { name: en['access.brand.codesLabel'] }).getByRole('listitem')).toHaveCount(10);
 });
 
 test('reload after acknowledging the codes but before the kit shows new codes and the kit holds them', async ({ page, server }) => {
