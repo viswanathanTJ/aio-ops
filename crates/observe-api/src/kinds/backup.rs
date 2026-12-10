@@ -19,6 +19,11 @@ pub const KINDS: &[EventKindDef] = &[
         default_severity: Severity::Warning,
         summary: "A backup destination needs you to sign in again",
     },
+    EventKindDef {
+        kind: "backup.no_destination",
+        default_severity: Severity::Warning,
+        summary: "A backup plan has no destination, so nothing is backed up",
+    },
 ];
 
 #[cfg(test)]
@@ -34,6 +39,7 @@ mod tests {
             ("backup.failed", Severity::Critical),
             ("backup.partial", Severity::Warning),
             ("backup.destination_auth_expired", Severity::Warning),
+            ("backup.no_destination", Severity::Warning),
         ];
         assert_eq!(KINDS.len(), want.len());
         for (kind, sev) in want {

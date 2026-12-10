@@ -4,16 +4,25 @@
 //! A self run, in order: `SelfCopyPrepare` → `VACUUM INTO` the job's
 //! self-copy dir → the audit head and group tags → the [`JobDriver`]
 //! (offer the spec, register the nonce, `WorkerStart`, collect the worker's
-//! results while polling `JobStatus`) → `StagingRemove` (always) → one
-//! transaction for the destination results, the snapshot cache, the
-//! forgotten snapshots, auth states and the run's final state → events.
+//! results while polling `JobStatus`) → `StagingRemove` (always) → the
+//! run's final state → events.
+//!
+//! Each destination's result is written in its own transaction as its
+//! `DestResult` frame arrives (its run row, the snapshot cache, the
+//! forgotten snapshots and its auth state), so a crash mid-run keeps every
+//! result the worker already reported. The final transaction only fills in
+//! the destinations without a result and finishes the run.
+//!
+//! An unreachable agent or an unserved worker socket never loses a run: the
+//! run goes back to the queue and pick-up backs off, and the self plan's
+//! `next_run_at` moves on only once a scheduled run actually ran.
 //!
 //! The executor writes no audit row: runs are observations (events), and a
 //! caller that queues a run on someone's behalf audits that in its own
 //! transaction ([`enqueue_in`]). No transaction is held across an agent,
 //! secret-store or event call. Every exit finishes the run, so no run stays
 //! `running` (which would block its plan through the not-queued-twice
-//! rule); only a busy agent puts it back in the queue.
+//! rule); only a busy or unreachable agent puts it back in the queue.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -32,6 +41,7 @@ use serde_json::{Value, json};
 use sqlx::{SqliteConnection, SqlitePool};
 use tracing::{debug, info, warn};
 
+use crate::SELF_PLAN_ID;
 use crate::agent::{AgentFailure, AgentPort};
 use crate::destinations::{self as dest, DestError, redact_error};
 use crate::job::{JobDriver, JobEnd, JobError, JobLimits, JobReport, StartParams};
@@ -66,19 +76,24 @@ pub const TICK_EVERY: Duration = Duration::from_secs(30);
 /// its own, shorter, per-call timeout).
 const AGENT_WAIT: Duration = Duration::from_secs(30);
 
-/// Back-off after the agent answered `Busy`: 30 s, doubling, at most 10 min.
-const BUSY_BACKOFF_FIRST: i64 = 30;
-const BUSY_BACKOFF_MAX: i64 = 600;
+/// Back-off after the agent was busy or unreachable: 30 s, doubling, at
+/// most 5 min.
+const BACKOFF_FIRST: i64 = 30;
+const BACKOFF_MAX: i64 = 300;
+
+/// The only data dir the agent's self-copy and local-key binds work with
+/// (agent `dirs::SELF_COPY_BASE`, `unit_spec::LOCAL_KEY`).
+pub const AGENT_DATA_DIR: &str = "/var/lib/aio-ops";
 
 /// The `error` of an event is at most 1 KB (spec §16.1).
 const EVENT_ERROR_MAX: usize = 1024;
 
 /// Stable run errors.
-pub const ERR_NO_DESTINATION: &str = "no_destination";
 pub const ERR_INTERRUPTED: &str = "interrupted";
-pub const ERR_WORKER_UNAVAILABLE: &str = "worker_unavailable";
+pub const ERR_DATA_DIR_UNSUPPORTED: &str = "data_dir_unsupported";
 /// `skip_reason` values.
 pub const SKIP_NO_CHANGES: &str = "no changes";
+pub const SKIP_NO_DESTINATION: &str = "no_destination";
 pub const SKIP_ALREADY_RUNNING: &str = "already running";
 
 #[derive(Debug, Default)]
@@ -100,6 +115,9 @@ pub struct RunCtx {
     pub clock: Arc<dyn Clock>,
     /// The server's data dir (`/var/lib/aio-ops`).
     pub data_dir: PathBuf,
+    /// The data dir the agent's binds use ([`AGENT_DATA_DIR`] in
+    /// production). Self runs need `data_dir` to equal it.
+    pub agent_data_dir: PathBuf,
     pub limits: JobLimits,
     worker_available: Arc<AtomicBool>,
     backoff: Mutex<Backoff>,
@@ -107,8 +125,11 @@ pub struct RunCtx {
 
 impl RunCtx {
     /// A context whose worker socket counts as served; see
-    /// [`RunCtx::with_worker_flag`].
+    /// [`RunCtx::with_worker_flag`]. `agent_data_dir` is the dir the
+    /// agent's self-copy and local-key paths live in: the server passes
+    /// [`AGENT_DATA_DIR`]; tests on a temp data dir pass that dir.
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         db: SqlitePool,
         agent: Arc<dyn AgentPort>,
@@ -117,6 +138,7 @@ impl RunCtx {
         jobs: Arc<WorkerJobs>,
         clock: Arc<dyn Clock>,
         data_dir: PathBuf,
+        agent_data_dir: PathBuf,
     ) -> Self {
         Self {
             db,
@@ -126,6 +148,7 @@ impl RunCtx {
             jobs,
             clock,
             data_dir,
+            agent_data_dir,
             limits: RUN_LIMITS,
             worker_available: Arc::new(AtomicBool::new(true)),
             backoff: Mutex::new(Backoff::default()),
@@ -133,11 +156,19 @@ impl RunCtx {
     }
 
     /// Shares the server's "worker socket is served" flag: while it is
-    /// false, runs fail with `worker_unavailable` without calling the agent.
+    /// false, runs stay queued (with back-off) and the agent is not called.
     #[must_use]
     pub fn with_worker_flag(mut self, flag: Arc<AtomicBool>) -> Self {
         self.worker_available = flag;
         self
+    }
+
+    /// Whether self runs can work: the server's data dir is the one the
+    /// agent binds from. When not, self runs fail with
+    /// `data_dir_unsupported`.
+    #[must_use]
+    pub fn data_dir_supported(&self) -> bool {
+        self.data_dir == self.agent_data_dir
     }
 
     fn now(&self) -> i64 {
@@ -152,12 +183,22 @@ impl RunCtx {
 /// What one tick did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Tick {
-    /// No run was picked up (none queued, or backing off after `Busy`).
+    /// No run was picked up (none queued, or backing off).
     Idle,
     /// This run was executed and ended in this state.
     Ran(String, RunState),
     /// The agent was busy: the run is queued again and pick-up backs off.
     Busy,
+    /// The agent or the worker socket was unreachable: the run is queued
+    /// again and pick-up backs off.
+    Unavailable,
+}
+
+/// Why a run went back to the queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Requeue {
+    Busy,
+    Unavailable,
 }
 
 // --------------------------------------------------------------- queue --
@@ -202,9 +243,11 @@ pub async fn enqueue_in(
 }
 
 /// The self plan's schedule: on first start `next_run_at` is set to the
-/// next 02:15 UTC; when it is due a `schedule` run is queued and
-/// `next_run_at` moves to the first 02:15 after now, so an overdue plan
-/// runs once after downtime.
+/// next 02:15 UTC. When it is due and the plan has no run queued or
+/// running, a `schedule` run is queued. `next_run_at` is left alone here:
+/// it moves to the first 02:15 after now only once that run actually ran
+/// ([`advance_schedule`]), so an overdue run after downtime is never lost
+/// to an agent that is not up yet, and runs once.
 async fn schedule_self(ctx: &RunCtx) -> crate::Result<()> {
     let now = ctx.clock.now();
     let now_s = now.unix_timestamp();
@@ -215,18 +258,41 @@ async fn schedule_self(ctx: &RunCtx) -> crate::Result<()> {
     if !plan.enabled {
         return Ok(());
     }
-    let next = next_daily_utc(now, SELF_HOUR, SELF_MINUTE).unix_timestamp();
     match plan.next_run_at {
-        None => {}
+        None => {
+            let next = next_daily_utc(now, SELF_HOUR, SELF_MINUTE).unix_timestamp();
+            plans::set_next_run_at(&mut tx, &plan.id, Some(next)).await?;
+        }
         Some(due) if due <= now_s => {
-            let run = enqueue_in(&mut tx, &plan.id, RunTrigger::Schedule, None, now_s).await?;
-            debug!(run_id = run.id, state = run.state.as_str(), "self plan due");
+            if runs::active_for_plan(&mut tx, &plan.id).await? {
+                // Its run is still queued (or another one is running).
+                return Ok(());
+            }
+            let run =
+                runs::insert_queued(&mut tx, &plan.id, RunTrigger::Schedule, None, now_s).await?;
+            debug!(run_id = run.id, "self plan due");
         }
         Some(_) => return Ok(()),
     }
-    plans::set_next_run_at(&mut tx, &plan.id, Some(next)).await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// After a scheduled self run ran (any final state), the next run is the
+/// first 02:15 UTC after now.
+async fn advance_schedule(ctx: &RunCtx, run: &RunRow) {
+    if run.trigger != RunTrigger::Schedule || run.plan_id != SELF_PLAN_ID {
+        return;
+    }
+    let next = next_daily_utc(ctx.clock.now(), SELF_HOUR, SELF_MINUTE).unix_timestamp();
+    let r = async {
+        let mut c = ctx.db.acquire().await?;
+        plans::set_next_run_at(&mut c, &run.plan_id, Some(next)).await
+    }
+    .await;
+    if let Err(e) = r {
+        warn!(error = %e, "cannot move the self plan's next run");
+    }
 }
 
 /// One tick: the self plan's due check, then the oldest queued run
@@ -253,19 +319,19 @@ pub async fn tick(ctx: &RunCtx) -> Tick {
             return Tick::Idle;
         }
     };
-    let state = execute(ctx, &run.id).await;
+    let (state, requeue) = execute_detail(ctx, &run.id).await;
     let mut b = ctx.backoff();
-    if state == RunState::Queued {
-        let delay = BUSY_BACKOFF_FIRST
+    if let Some(why) = requeue {
+        let delay = BACKOFF_FIRST
             .saturating_mul(1 << b.streak.min(5))
-            .min(BUSY_BACKOFF_MAX);
+            .min(BACKOFF_MAX);
         b.streak = b.streak.saturating_add(1);
         b.until = ctx.now() + delay;
-        info!(
-            run_id = run.id,
-            delay, "backup worker busy; run stays queued"
-        );
-        Tick::Busy
+        info!(run_id = run.id, delay, reason = ?why, "backup run stays queued");
+        match why {
+            Requeue::Busy => Tick::Busy,
+            Requeue::Unavailable => Tick::Unavailable,
+        }
     } else {
         *b = Backoff::default();
         Tick::Ran(run.id, state)
@@ -342,6 +408,9 @@ pub async fn recover(ctx: &RunCtx) -> usize {
             staging_remove(ctx, job).await;
         }
         let plan = load_plan(ctx, &run.plan_id).await;
+        // `fail_all` with no destination list touches only rows still
+        // `pending`: results the worker reported before the restart were
+        // written as they arrived and are kept.
         match fail_all(ctx, &run, plan.as_ref(), &[], ERR_INTERRUPTED).await {
             Ok(_) => n += 1,
             Err(e) => warn!(run_id = run.id, error = %e, "cannot finish an interrupted run"),
@@ -362,47 +431,64 @@ enum RunError {
 
 /// Why the job part of a run stopped before it had results.
 enum Abort {
-    /// The agent's worker slot is taken: queue the run again.
-    Busy,
+    /// Queue the run again (the agent was busy or unreachable).
+    Requeue(Requeue),
     /// The run fails with this (redacted) error.
     Fail(String),
 }
 
-/// What went into the worker job.
+/// What went into the worker job, and what came back.
 struct Prepared {
     spec_dests: Vec<String>,
     /// Destinations that could not be loaded (a secret missing, ...).
     load_failures: BTreeMap<String, String>,
     known: Vec<SecretString>,
-    tags: Vec<String>,
-    sources: Vec<PathBuf>,
-    /// Milliseconds per destination, from the worker's frames.
-    durations: HashMap<String, i64>,
+    /// Results written as their frames arrived, by destination id.
+    written: HashMap<String, DestResult>,
+    /// The snapshot cache's `paths` and `tags` (JSON).
+    paths: String,
+    tags: String,
 }
 
 /// Executes a queued or claimed (`running`) run to its final state and
-/// returns it. `Queued` means the agent was busy and the run is queued
-/// again. A run in any other state is left alone and its state returned.
+/// returns it. `Queued` means the agent was busy or unreachable and the run
+/// is queued again. A run in any other state is left alone and its state
+/// returned.
 pub async fn execute(ctx: &RunCtx, run_id: &str) -> RunState {
-    match execute_inner(ctx, run_id).await {
-        Ok(state) => state,
+    execute_detail(ctx, run_id).await.0
+}
+
+async fn execute_detail(ctx: &RunCtx, run_id: &str) -> (RunState, Option<Requeue>) {
+    let (state, requeue) = match execute_inner(ctx, run_id).await {
+        Ok(r) => r,
         Err(e) => {
             warn!(run_id, error = %e, "backup run failed");
-            let run = async {
-                let mut c = ctx.db.acquire().await?;
-                runs::get(&mut c, run_id).await
-            }
-            .await;
-            let Ok(Some(run)) = run else {
-                return RunState::Failed;
+            let state = match get_run(ctx, run_id).await {
+                Some(run) => {
+                    let plan = load_plan(ctx, &run.plan_id).await;
+                    let msg = redact_error(&e.to_string(), &[]);
+                    fail_all(ctx, &run, plan.as_ref(), &[], &msg)
+                        .await
+                        .unwrap_or(RunState::Failed)
+                }
+                None => RunState::Failed,
             };
-            let plan = load_plan(ctx, &run.plan_id).await;
-            let msg = redact_error(&e.to_string(), &[]);
-            fail_all(ctx, &run, plan.as_ref(), &[], &msg)
-                .await
-                .unwrap_or(RunState::Failed)
+            (state, None)
         }
+    };
+    if requeue.is_none()
+        && let Some(run) = get_run(ctx, run_id).await
+        && run.state != RunState::Queued
+        && run.state != RunState::Running
+    {
+        advance_schedule(ctx, &run).await;
     }
+    (state, requeue)
+}
+
+async fn get_run(ctx: &RunCtx, run_id: &str) -> Option<RunRow> {
+    let mut c = ctx.db.acquire().await.ok()?;
+    runs::get(&mut c, run_id).await.ok().flatten()
 }
 
 async fn load_plan(ctx: &RunCtx, plan_id: &str) -> Option<PlanRow> {
@@ -410,36 +496,61 @@ async fn load_plan(ctx: &RunCtx, plan_id: &str) -> Option<PlanRow> {
     plans::get(&mut c, plan_id).await.ok().flatten()
 }
 
-async fn execute_inner(ctx: &RunCtx, run_id: &str) -> Result<RunState, RunError> {
+async fn requeue(
+    ctx: &RunCtx,
+    run_id: &str,
+    why: Requeue,
+) -> Result<(RunState, Option<Requeue>), RunError> {
+    let mut c = ctx.db.acquire().await?;
+    runs::requeue(&mut c, run_id).await?;
+    Ok((RunState::Queued, Some(why)))
+}
+
+async fn execute_inner(
+    ctx: &RunCtx,
+    run_id: &str,
+) -> Result<(RunState, Option<Requeue>), RunError> {
     let mut c = ctx.db.acquire().await?;
     let Some(run) = runs::get(&mut c, run_id).await? else {
         warn!(run_id, "no such backup run");
-        return Ok(RunState::Failed);
+        return Ok((RunState::Failed, None));
     };
     match run.state {
         RunState::Queued => {
-            runs::mark_running(&mut c, run_id, ctx.now()).await?;
+            if !runs::mark_running(&mut c, run_id, ctx.now()).await? {
+                // Someone else took it first.
+                let now = runs::get(&mut c, run_id)
+                    .await?
+                    .map_or(RunState::Failed, |r| r.state);
+                return Ok((now, None));
+            }
         }
         RunState::Running => {}
-        other => return Ok(other),
+        other => return Ok((other, None)),
     }
     let plan = plans::get(&mut c, &run.plan_id).await?;
     let dests = plans::destinations_of(&mut c, &run.plan_id).await?;
     drop(c);
 
+    fn done(s: RunState) -> Result<(RunState, Option<Requeue>), RunError> {
+        Ok((s, None))
+    }
     let Some(plan) = plan else {
-        return fail_all(ctx, &run, None, &dests, "the plan no longer exists").await;
+        return done(fail_all(ctx, &run, None, &dests, "the plan no longer exists").await?);
     };
     if plan.kind != "self" {
         // User plans arrive in M4b.
-        return fail_all(ctx, &run, Some(&plan), &dests, "unsupported plan kind").await;
+        return done(fail_all(ctx, &run, Some(&plan), &dests, "unsupported plan kind").await?);
     }
     // Before any agent call.
+    if !ctx.data_dir_supported() {
+        return done(fail_all(ctx, &run, Some(&plan), &dests, ERR_DATA_DIR_UNSUPPORTED).await?);
+    }
     if dests.is_empty() {
-        return fail_all(ctx, &run, Some(&plan), &dests, ERR_NO_DESTINATION).await;
+        return done(skip_no_destination(ctx, &run, &plan).await?);
     }
     if !ctx.worker_available.load(Ordering::Acquire) {
-        return fail_all(ctx, &run, Some(&plan), &dests, ERR_WORKER_UNAVAILABLE).await;
+        return requeue(ctx, run_id, Requeue::Unavailable).await;
     }
 
     // One job id for the agent job, the self copy, `SelfData` and the spec,
@@ -447,19 +558,71 @@ async fn execute_inner(ctx: &RunCtx, run_id: &str) -> Result<RunState, RunError>
     let job_id = ids::new_id();
     {
         let mut c = ctx.db.acquire().await?;
-        runs::set_running(&mut c, run_id, &job_id).await?;
+        if !runs::set_running(&mut c, run_id, &job_id).await? {
+            // No longer running (finished or requeued elsewhere): leave it.
+            let now = runs::get(&mut c, run_id)
+                .await?
+                .map_or(RunState::Failed, |r| r.state);
+            return Ok((now, None));
+        }
     }
     let outcome = self_job(ctx, &run, &plan, &dests, &job_id).await;
     staging_remove(ctx, &job_id).await;
     match outcome {
-        Err(Abort::Busy) => {
-            let mut c = ctx.db.acquire().await?;
-            runs::requeue(&mut c, run_id).await?;
-            Ok(RunState::Queued)
-        }
-        Err(Abort::Fail(msg)) => fail_all(ctx, &run, Some(&plan), &dests, &msg).await,
-        Ok((prep, report)) => record(ctx, &run, &plan, &dests, prep, &report).await,
+        Err(Abort::Requeue(why)) => requeue(ctx, run_id, why).await,
+        Err(Abort::Fail(msg)) => done(fail_all(ctx, &run, Some(&plan), &dests, &msg).await?),
+        Ok((prep, report)) => done(record(ctx, &run, &plan, &dests, prep, &report).await?),
     }
+}
+
+/// No destination: the run is `skipped` (`no_destination`), nothing goes to
+/// the agent, and one Warning `backup.no_destination` is emitted when the
+/// plan enters that state (its previous run was not skipped for it).
+async fn skip_no_destination(
+    ctx: &RunCtx,
+    run: &RunRow,
+    plan: &PlanRow,
+) -> Result<RunState, RunError> {
+    let now = ctx.now();
+    let mut tx = ctx.db.begin_with("BEGIN IMMEDIATE").await?;
+    let previous = runs::previous_finished(&mut tx, &plan.id, &run.id).await?;
+    runs::settle_pending(&mut tx, &run.id, DestState::Skipped, None).await?;
+    runs::finish(
+        &mut tx,
+        &run.id,
+        &RunFinish {
+            state: RunState::Skipped,
+            ended_at: now,
+            bytes_new: None,
+            bytes_total: None,
+            files: None,
+            error: None,
+            skip_reason: Some(SKIP_NO_DESTINATION.to_owned()),
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    let entering = previous
+        .as_ref()
+        .is_none_or(|p| p.skip_reason.as_deref() != Some(SKIP_NO_DESTINATION));
+    if entering {
+        let data = json!({
+            "plan": plan.name,
+            "destinations": [],
+            "error": "The plan has no destination, so nothing is backed up.",
+            "run_id": run.id,
+        });
+        ctx.hub
+            .events()
+            .emit("backup.no_destination", &plan.name, Severity::Warning, data)
+            .await;
+    }
+    info!(run_id = run.id, "backup run skipped: no destination");
+    Ok(RunState::Skipped)
+}
+
+fn unavailable(e: &AgentFailure) -> bool {
+    matches!(e, AgentFailure::Unavailable(_))
 }
 
 /// The self run's job: copy, tags, spec, worker. Everything returned in
@@ -476,15 +639,21 @@ async fn self_job(
     let op = BackupOp::SelfCopyPrepare {
         job_id: job_id.to_owned(),
     };
-    agent_call(ctx, op)
-        .await
-        .map_err(|e| fail(format!("cannot prepare the self copy: {}", agent_text(&e))))?;
+    agent_call(ctx, op).await.map_err(|e| {
+        if unavailable(&e) {
+            Abort::Requeue(Requeue::Unavailable)
+        } else {
+            fail(format!("cannot prepare the self copy: {}", agent_text(&e)))
+        }
+    })?;
     let copy = selfdata::copy_path(&ctx.data_dir, job_id).map_err(|e| fail(e.to_string()))?;
     selfdata::vacuum_into(&ctx.db, &copy)
         .await
         .map_err(|e| fail(format!("cannot copy the database: {e}")))?;
 
-    // 2. The tags: the group, the run, the audit head.
+    // 2. The tags: the group, the run, the audit head. The head is read
+    //    after `VACUUM INTO`, so `audit-head` may be a row or two ahead of
+    //    the copy, never behind it (accepted, ruling 7).
     let (head, include_key) = async {
         let mut c = ctx.db.acquire().await?;
         let head = selfdata::audit_head(&mut c).await?;
@@ -507,9 +676,10 @@ async fn self_job(
         e => fail(format!("cannot load the repository key: {e}")),
     })?;
     let roots = if dests.iter().any(|d| d.provider == crate::Provider::Local) {
-        dest::local_roots(&*ctx.agent)
-            .await
-            .map_err(|e| fail(format!("cannot read the local repo roots: {e}")))?
+        dest::local_roots(&*ctx.agent).await.map_err(|e| match e {
+            DestError::AgentUnavailable(_) => Abort::Requeue(Requeue::Unavailable),
+            e => fail(format!("cannot read the local repo roots: {e}")),
+        })?
     } else {
         Vec::new()
     };
@@ -563,22 +733,37 @@ async fn self_job(
         jobs: &ctx.jobs,
         nonces: &ctx.nonces,
     };
-    let mut durations = HashMap::new();
-    let mut mark = Instant::now();
-    let on_event = |ev: &WorkerEvent| match ev {
-        WorkerEvent::Connected => mark = Instant::now(),
-        WorkerEvent::DestResult { dest_id, .. } => {
-            let ms = i64::try_from(mark.elapsed().as_millis()).unwrap_or(i64::MAX);
-            durations.insert(dest_id.clone(), ms);
-            mark = Instant::now();
+    // Results go to the writer as they arrive; the sender drops with the
+    // callback when the driver returns, which ends the writer.
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<WorkerEvent>();
+    let on_event = move |ev: &WorkerEvent| {
+        if matches!(ev, WorkerEvent::Connected | WorkerEvent::DestResult { .. }) {
+            let _ = tx.send(ev.clone());
         }
-        WorkerEvent::Progress { .. } | WorkerEvent::Done => {}
     };
-    let report = match driver.run(spec, start, ctx.limits, None, on_event).await {
+    let paths = json_list(sources.iter().map(|p| p.to_string_lossy().into_owned()));
+    let tags = json_list(tags.iter().cloned());
+    let writer = Writer {
+        ctx,
+        run,
+        plan,
+        dests,
+        known: &known,
+        paths: paths.clone(),
+        tags: tags.clone(),
+    };
+    let (report, written) = tokio::join!(
+        driver.run(spec, start, ctx.limits, None, on_event),
+        writer.consume(rx)
+    );
+    let report = match report {
         Ok(r) => r,
-        Err(JobError::Busy) => return Err(Abort::Busy),
+        Err(JobError::Busy) => return Err(Abort::Requeue(Requeue::Busy)),
         Err(JobError::Refused(r)) => {
             return Err(Abort::Fail(format!("the agent refused: {}", r.reason)));
+        }
+        Err(JobError::Agent(e)) if unavailable(&e) => {
+            return Err(Abort::Requeue(Requeue::Unavailable));
         }
         Err(JobError::Agent(e)) => {
             return Err(fail(format!("cannot start the worker: {}", agent_text(&e))));
@@ -596,12 +781,16 @@ async fn self_job(
             spec_dests,
             load_failures,
             known,
+            written,
+            paths,
             tags,
-            sources,
-            durations,
         },
         report,
     ))
+}
+
+fn json_list(items: impl Iterator<Item = String>) -> String {
+    serde_json::to_string(&items.collect::<Vec<_>>()).unwrap_or_else(|_| "[]".to_owned())
 }
 
 fn agent_text(e: &AgentFailure) -> String {
@@ -646,6 +835,7 @@ fn end_message(report: &JobReport, known: &[SecretString]) -> String {
 }
 
 /// One destination's recorded result.
+#[derive(Debug, Clone)]
 struct DestResult {
     id: String,
     label: String,
@@ -655,7 +845,53 @@ struct DestResult {
     forgotten: Vec<String>,
     /// The redacted worker error of an auth failure.
     auth_expired: Option<String>,
+    duration_ms: Option<i64>,
     ok: bool,
+}
+
+impl DestResult {
+    fn plain(d: &DestinationRow, state: DestState, error: Option<String>, ok: bool) -> Self {
+        Self {
+            id: d.id.clone(),
+            label: d.label.clone(),
+            state,
+            error,
+            snapshot: None,
+            forgotten: Vec::new(),
+            auth_expired: None,
+            duration_ms: None,
+            ok,
+        }
+    }
+
+    /// A worker's outcome for `d`, its errors redacted with `known`.
+    fn from_outcome(d: &DestinationRow, o: &DestOutcome, known: &[SecretString]) -> Self {
+        match o {
+            DestOutcome::Saved { forgotten, .. } => Self {
+                snapshot: saved_info(o),
+                forgotten: forgotten.clone(),
+                ..Self::plain(d, DestState::Ok, None, true)
+            },
+            DestOutcome::Unchanged => Self::plain(d, DestState::Skipped, None, true),
+            DestOutcome::Failed {
+                auth_expired,
+                error,
+                ..
+            } => {
+                let redacted = redact_known(error, known);
+                let shown = if *auth_expired {
+                    format!("{} needs you to sign in again.", d.label)
+                } else {
+                    redacted.clone()
+                };
+                Self {
+                    snapshot: saved_info(o),
+                    auth_expired: auth_expired.then_some(redacted),
+                    ..Self::plain(d, DestState::Failed, Some(shown), false)
+                }
+            }
+        }
+    }
 }
 
 fn saved_info(o: &DestOutcome) -> Option<SavedInfo> {
@@ -685,7 +921,156 @@ fn to_i64(v: u64) -> i64 {
     i64::try_from(v).unwrap_or(i64::MAX)
 }
 
-/// Writes the results of a job that ran, then emits the events.
+/// Writes one destination's result on `db`: its run row, the snapshot
+/// cache, the snapshots its `Saved` outcome forgot, and its auth state.
+/// Returns whether its auth state moved to `expired`.
+#[allow(clippy::too_many_arguments)]
+async fn write_dest(
+    db: &mut SqliteConnection,
+    run: &RunRow,
+    plan: &PlanRow,
+    r: &DestResult,
+    paths: &str,
+    tags: &str,
+    now: i64,
+) -> crate::Result<bool> {
+    runs::set_destination_result(
+        db,
+        &run.id,
+        &r.id,
+        r.state,
+        r.snapshot.as_ref().map(|s| s.restic_id.as_str()),
+        r.snapshot.as_ref().map(|s| to_i64(s.bytes_new)),
+        r.duration_ms,
+        r.error.as_deref(),
+    )
+    .await?;
+    if let Some(s) = &r.snapshot {
+        snapshots::upsert_many(
+            db,
+            &[SnapshotRow {
+                id: ids::new_id(),
+                destination_id: r.id.clone(),
+                restic_id: s.restic_id.clone(),
+                plan_id: Some(plan.id.clone()),
+                run_id: Some(run.id.clone()),
+                time: s.time,
+                paths: paths.to_owned(),
+                tags: tags.to_owned(),
+                bytes_total: Some(to_i64(s.bytes_total)),
+                bytes_new: Some(to_i64(s.bytes_new)),
+                files: Some(to_i64(s.files)),
+                error_count: to_i64(s.error_count),
+                pinned: false,
+                keep_until: None,
+                forgotten_at: None,
+            }],
+        )
+        .await?;
+    }
+    // `forgotten` is only ever read from a `Saved` outcome.
+    if r.state == DestState::Ok && !r.forgotten.is_empty() {
+        snapshots::mark_forgotten(db, &r.id, &r.forgotten, now).await?;
+    }
+    if let Some(e) = &r.auth_expired {
+        return dest_rows::mark_auth_expired(db, &r.id, e).await;
+    }
+    if r.ok {
+        dest_rows::mark_auth_ok(db, &r.id).await?;
+    }
+    Ok(false)
+}
+
+/// Emits `backup.destination_auth_expired` for one destination.
+async fn emit_auth_expired(ctx: &RunCtx, run: &RunRow, plan: &PlanRow, r: &DestResult) {
+    let data = json!({
+        "plan": plan.name,
+        "destinations": [{"id": r.id, "label": r.label}],
+        "error": r.auth_expired.as_deref().map(|e| cap(e, EVENT_ERROR_MAX)),
+        "run_id": run.id,
+    });
+    ctx.hub
+        .events()
+        .emit(
+            "backup.destination_auth_expired",
+            &plan.name,
+            Severity::Warning,
+            data,
+        )
+        .await;
+}
+
+/// Writes each destination's result in its own transaction as its frame
+/// arrives.
+struct Writer<'a> {
+    ctx: &'a RunCtx,
+    run: &'a RunRow,
+    plan: &'a PlanRow,
+    dests: &'a [DestinationRow],
+    known: &'a [SecretString],
+    paths: String,
+    tags: String,
+}
+
+impl Writer<'_> {
+    async fn consume(
+        self,
+        mut rx: tokio::sync::mpsc::UnboundedReceiver<WorkerEvent>,
+    ) -> HashMap<String, DestResult> {
+        let mut written = HashMap::new();
+        let mut mark = Instant::now();
+        while let Some(ev) = rx.recv().await {
+            let (dest_id, outcome) = match ev {
+                WorkerEvent::Connected => {
+                    mark = Instant::now();
+                    continue;
+                }
+                WorkerEvent::DestResult { dest_id, outcome } => (dest_id, outcome),
+                WorkerEvent::Progress { .. } | WorkerEvent::Done => continue,
+            };
+            let Some(d) = self.dests.iter().find(|d| d.id == dest_id) else {
+                debug!(dest_id, "result for a destination not in the run");
+                continue;
+            };
+            let mut r = DestResult::from_outcome(d, &outcome, self.known);
+            r.duration_ms = Some(i64::try_from(mark.elapsed().as_millis()).unwrap_or(i64::MAX));
+            mark = Instant::now();
+            match self.write(&r).await {
+                Ok(expired) => {
+                    if expired {
+                        emit_auth_expired(self.ctx, self.run, self.plan, &r).await;
+                    }
+                    written.insert(r.id.clone(), r);
+                }
+                // Left for the final transaction to write.
+                Err(e) => {
+                    warn!(run_id = self.run.id, dest_id, error = %e, "cannot write a destination result")
+                }
+            }
+        }
+        written
+    }
+
+    async fn write(&self, r: &DestResult) -> crate::Result<bool> {
+        let now = self.ctx.now();
+        let mut tx = self.ctx.db.begin_with("BEGIN IMMEDIATE").await?;
+        let expired = write_dest(
+            &mut tx,
+            self.run,
+            self.plan,
+            r,
+            &self.paths,
+            &self.tags,
+            now,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(expired)
+    }
+}
+
+/// Finishes a job that ran: the destinations without a written result get
+/// one, the run gets its final state, then the run's event.
 async fn record(
     ctx: &RunCtx,
     run: &RunRow,
@@ -696,59 +1081,38 @@ async fn record(
 ) -> Result<RunState, RunError> {
     let now = ctx.now();
     let end_msg = end_message(report, &prep.known);
-    let results: Vec<DestResult> = dests
+    // (result, already written)
+    let results: Vec<(DestResult, bool)> = dests
         .iter()
         .map(|d| {
-            let base = |state, error: Option<String>, ok| DestResult {
-                id: d.id.clone(),
-                label: d.label.clone(),
-                state,
-                error,
-                snapshot: None,
-                forgotten: Vec::new(),
-                auth_expired: None,
-                ok,
-            };
+            if let Some(w) = prep.written.get(&d.id) {
+                return (w.clone(), true);
+            }
             if let Some(e) = prep.load_failures.get(&d.id) {
-                return base(DestState::Failed, Some(redact_known(e, &prep.known)), false);
+                let e = redact_known(e, &prep.known);
+                return (
+                    DestResult::plain(d, DestState::Failed, Some(e), false),
+                    false,
+                );
             }
-            if !prep.spec_dests.contains(&d.id) {
-                return base(DestState::Failed, Some(end_msg.clone()), false);
+            if prep.spec_dests.contains(&d.id)
+                && let Some(o) = report.outcome(&d.id)
+            {
+                // Reported, but its own write failed: write it now.
+                return (DestResult::from_outcome(d, o, &prep.known), false);
             }
-            match report.outcome(&d.id) {
-                Some(o @ DestOutcome::Saved { forgotten, .. }) => DestResult {
-                    snapshot: saved_info(o),
-                    forgotten: forgotten.clone(),
-                    ..base(DestState::Ok, None, true)
-                },
-                Some(DestOutcome::Unchanged) => base(DestState::Skipped, None, true),
-                Some(
-                    o @ DestOutcome::Failed {
-                        auth_expired,
-                        error,
-                        ..
-                    },
-                ) => {
-                    let redacted = redact_known(error, &prep.known);
-                    let shown = if *auth_expired {
-                        format!("{} needs you to sign in again.", d.label)
-                    } else {
-                        redacted.clone()
-                    };
-                    DestResult {
-                        snapshot: saved_info(o),
-                        auth_expired: auth_expired.then_some(redacted),
-                        ..base(DestState::Failed, Some(shown), false)
-                    }
-                }
-                None => base(DestState::Failed, Some(end_msg.clone()), false),
-            }
+            (
+                DestResult::plain(d, DestState::Failed, Some(end_msg.clone()), false),
+                false,
+            )
         })
         .collect();
 
-    let ok = results.iter().filter(|r| r.ok).count();
+    let ok = results.iter().filter(|(r, _)| r.ok).count();
     let failed = results.len() - ok;
-    let any_saved = results.iter().any(|r| r.ok && r.state == DestState::Ok);
+    let any_saved = results
+        .iter()
+        .any(|(r, _)| r.ok && r.state == DestState::Ok);
     let (state, skip_reason) = if report.end != JobEnd::Done || ok == 0 {
         (RunState::Failed, None)
     } else if failed > 0 {
@@ -761,7 +1125,7 @@ async fn record(
     let error = match state {
         RunState::Failed | RunState::Partial => {
             let mut s = String::new();
-            for r in results.iter().filter(|r| !r.ok) {
+            for (r, _) in results.iter().filter(|(r, _)| !r.ok) {
                 if !s.is_empty() {
                     s.push_str("; ");
                 }
@@ -774,7 +1138,10 @@ async fn record(
         }
         _ => None,
     };
-    let saved: Vec<&SavedInfo> = results.iter().filter_map(|r| r.snapshot.as_ref()).collect();
+    let saved: Vec<&SavedInfo> = results
+        .iter()
+        .filter_map(|(r, _)| r.snapshot.as_ref())
+        .collect();
     let max = |f: fn(&SavedInfo) -> u64| saved.iter().map(|s| to_i64(f(s))).max();
     let finish = RunFinish {
         state,
@@ -786,85 +1153,19 @@ async fn record(
         skip_reason,
     };
 
-    let paths = serde_json::to_string(
-        &prep
-            .sources
-            .iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect::<Vec<_>>(),
-    )
-    .unwrap_or_else(|_| "[]".to_owned());
-    let tags = serde_json::to_string(&prep.tags).unwrap_or_else(|_| "[]".to_owned());
-
     let mut expired = Vec::new();
     let mut tx = ctx.db.begin_with("BEGIN IMMEDIATE").await?;
-    for r in &results {
-        runs::set_destination_result(
-            &mut tx,
-            &run.id,
-            &r.id,
-            r.state,
-            r.snapshot.as_ref().map(|s| s.restic_id.as_str()),
-            r.snapshot.as_ref().map(|s| to_i64(s.bytes_new)),
-            prep.durations.get(&r.id).copied(),
-            r.error.as_deref(),
-        )
-        .await?;
-        if let Some(s) = &r.snapshot {
-            snapshots::upsert_many(
-                &mut tx,
-                &[SnapshotRow {
-                    id: ids::new_id(),
-                    destination_id: r.id.clone(),
-                    restic_id: s.restic_id.clone(),
-                    plan_id: Some(plan.id.clone()),
-                    run_id: Some(run.id.clone()),
-                    time: s.time,
-                    paths: paths.clone(),
-                    tags: tags.clone(),
-                    bytes_total: Some(to_i64(s.bytes_total)),
-                    bytes_new: Some(to_i64(s.bytes_new)),
-                    files: Some(to_i64(s.files)),
-                    error_count: to_i64(s.error_count),
-                    pinned: false,
-                    keep_until: None,
-                    forgotten_at: None,
-                }],
-            )
-            .await?;
-        }
-        // `forgotten` is only ever read from a `Saved` outcome.
-        if r.state == DestState::Ok && !r.forgotten.is_empty() {
-            snapshots::mark_forgotten(&mut tx, &r.id, &r.forgotten, now).await?;
-        }
-        if let Some(e) = &r.auth_expired {
-            if dest_rows::mark_auth_expired(&mut tx, &r.id, e).await? {
-                expired.push(r);
-            }
-        } else if r.ok {
-            dest_rows::mark_auth_ok(&mut tx, &r.id).await?;
+    for (r, written) in &results {
+        if !*written && write_dest(&mut tx, run, plan, r, &prep.paths, &prep.tags, now).await? {
+            expired.push(r);
         }
     }
     runs::settle_pending(&mut tx, &run.id, DestState::Skipped, None).await?;
     runs::finish(&mut tx, &run.id, &finish).await?;
     tx.commit().await?;
 
-    let events = ctx.hub.events();
     for r in expired {
-        let data = json!({
-            "plan": plan.name,
-            "destinations": [{"id": r.id, "label": r.label}],
-            "error": r.auth_expired.as_deref().map(|e| cap(e, EVENT_ERROR_MAX)),
-            "run_id": run.id,
-        });
-        events
-            .emit(
-                "backup.destination_auth_expired",
-                &plan.name,
-                Severity::Warning,
-                data,
-            )
-            .await;
+        emit_auth_expired(ctx, run, plan, r).await;
     }
     let kind = match state {
         RunState::Failed => Some(("backup.failed", Severity::Critical)),
@@ -874,7 +1175,7 @@ async fn record(
     if let Some((kind, severity)) = kind {
         let list: Vec<Value> = results
             .iter()
-            .map(|r| json!({"id": r.id, "label": r.label, "state": r.state.as_str()}))
+            .map(|(r, _)| json!({"id": r.id, "label": r.label, "state": r.state.as_str()}))
             .collect();
         let data = json!({
             "plan": plan.name,
@@ -882,7 +1183,10 @@ async fn record(
             "error": finish.error.as_deref().map(|e| cap(e, EVENT_ERROR_MAX)),
             "run_id": run.id,
         });
-        events.emit(kind, &plan.name, severity, data).await;
+        ctx.hub
+            .events()
+            .emit(kind, &plan.name, severity, data)
+            .await;
     }
     info!(
         run_id = run.id,
@@ -895,7 +1199,8 @@ async fn record(
 }
 
 /// Finishes a run as `failed` with `error` (already safe to store) for
-/// every destination, and emits `backup.failed`.
+/// every destination in `dests` and every row still pending, and emits
+/// `backup.failed`. Rows already final are kept.
 async fn fail_all(
     ctx: &RunCtx,
     run: &RunRow,
