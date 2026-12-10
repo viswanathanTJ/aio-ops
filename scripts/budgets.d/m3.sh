@@ -3,7 +3,7 @@
 # M3a Vault budgets, sourced by scripts/budgets.sh (contracts §g.3), which
 # provides report(), BIN, TMP and FAILED:
 #   - the idle RSS increase with 5,000 stored values (500 keys x 10 layers)
-#     is at most 3 MB;
+#     is at most M3_RSS_LIMIT_KB (amended by ruling C38, see below);
 #   - GET /api/vault/projects/{p}/keys answers in under 50 ms at p95 with
 #     500 keys.
 # It runs its own server (own port, data dir and unlock key under $TMP),
@@ -13,16 +13,28 @@
 
 M3_KEYS=500
 M3_LAYERS=10
-M3_RSS_LIMIT_KB=3072
+# Ruling C38: the plan's 3 MB cannot hold. The frozen `redact` crate's
+# known-value matcher for 5,000 x 48 B secrets is about 3.3 MB live, and its
+# build peaks near 10 MB; glibc keeps most of that freed heap. M3 cannot
+# release it without unsafe code. Limit = worst of three `make budgets` runs
+# after the M3 fixes (9,524 kB on 2026-12-10) + 25%.
+M3_RSS_LIMIT_KB=11905
 M3_P95_LIMIT_MS=50
 M3_SAMPLES=100
 M3_IDLE_SECS=10
 M3_DIR="$TMP/m3"
 M3_PID=""
 
+# Stops the server: TERM, then KILL if it is still running after about 10 s.
 m3_cleanup() {
+  local i
   if [[ -n "$M3_PID" ]]; then
     kill "$M3_PID" 2>/dev/null || true
+    for ((i = 0; i < 100; i++)); do
+      kill -0 "$M3_PID" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill -9 "$M3_PID" 2>/dev/null || true
     wait "$M3_PID" 2>/dev/null || true
     M3_PID=""
   fi
@@ -72,8 +84,9 @@ import base64, hashlib, hmac, json, secrets, sqlite3, sys, time, urllib.request
 cmd, data_dir, url = sys.argv[1], sys.argv[2], sys.argv[3]
 
 def ulid():
+    # A valid ULID starts with 0-7 (its first character holds 3 bits).
     alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-    return "".join(secrets.choice(alphabet) for _ in range(26))
+    return secrets.choice("01234567") + "".join(secrets.choice(alphabet) for _ in range(25))
 
 if cmd == "mint":
     now = int(time.time())
@@ -189,7 +202,7 @@ m3_budgets_run() {
   samples="$M3_DIR/samples.txt"
   : >"$samples"
   for ((i = 0; i < M3_SAMPLES + 10; i++)); do
-    read -r code t < <(curl -s -o /dev/null -w '%{http_code} %{time_total}\n' --max-time 5 \
+    read -r code t < <(LC_ALL=C curl -s -o /dev/null -w '%{http_code} %{time_total}\n' --max-time 5 \
       -H "Cookie: aio_session=$token" "$M3_URL/api/vault/projects/shop/keys" || echo "000 0")
     if [[ "$code" != "200" ]]; then
       echo "budgets m3: GET keys answered $code" >&2
@@ -198,7 +211,7 @@ m3_budgets_run() {
     ((i < 10)) || echo "$t" >>"$samples"
     sleep 0.03
   done
-  p95="$(sort -n "$samples" | awk -v n="$M3_SAMPLES" '{a[NR]=$1} END {i=int(n*0.95+0.999); printf "%d", a[i]*1000 + 0.5}')"
+  p95="$(LC_ALL=C sort -n "$samples" | LC_ALL=C awk -v n="$M3_SAMPLES" '{a[NR]=$1} END {i=int(n*0.95+0.999); printf "%d", a[i]*1000 + 0.5}')"
   report "m3-keys-list-p95-ms ($M3_KEYS keys, $M3_SAMPLES samples)" "$p95" "<$M3_P95_LIMIT_MS" \
     "$((p95 < M3_P95_LIMIT_MS ? 0 : 1))"
   m3_cleanup
