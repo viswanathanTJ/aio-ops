@@ -24,7 +24,7 @@
   <Note kind="bad">{m.message}</Note>
 {/if}
 <div class="actions" bind:this={actions}>
-  <Button icon="fingerprint" busy={m.busy} onclick={() => void m.signInWithPasskey()}>
+  <Button icon="fingerprint" busy={m.busy} disabled={!m.ready} onclick={() => void m.signInWithPasskey()}>
     {m.busy ? t('access.signin.waiting') : t('access.signin.passkey')}
   </Button>
   <button
@@ -38,8 +38,8 @@
   </button>
 </div>
 <div class="actions" id="signin-other" hidden={!m.otherOpen}>
-  <Button variant="ghost" icon="password" disabled={m.busy} onclick={() => (m.view = 'pw')}>{t('access.signin.pwAndCode')}</Button>
-  <Button variant="ghost" icon="safety_check" disabled={m.busy} onclick={() => (m.view = 'rec')}>
+  <Button variant="ghost" icon="password" disabled={m.busy || !m.ready} onclick={() => (m.view = 'pw')}>{t('access.signin.pwAndCode')}</Button>
+  <Button variant="ghost" icon="safety_check" disabled={m.busy || !m.ready} onclick={() => (m.view = 'rec')}>
     {t('access.signin.recoveryCode')}
   </Button>
 </div>

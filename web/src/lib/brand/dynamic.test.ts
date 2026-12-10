@@ -1,5 +1,6 @@
-import { render } from "@testing-library/svelte";
+import { render, within } from "@testing-library/svelte";
 import { describe, expect, it } from "vitest";
+import { en } from "#lib/i18n/en.ts";
 import { CodeGrid, Progress, SuccessCheck } from "./index.ts";
 
 // M0d-4 relaxes the dashboard "only the announcer has a style attribute" check for
@@ -18,5 +19,18 @@ describe("data-brand-dynamic", () => {
       expect(root.querySelectorAll("[style]").length).toBeGreaterThan(0);
       expect(unmarkedStyled(root)).toEqual([]);
     }
+  });
+});
+
+describe("CodeGrid", () => {
+  it("is a named list of codes", async () => {
+    const { getByRole, unmount } = render(CodeGrid, { codes: ["AAAA-1111", "BBBB-2222"] });
+    const list = getByRole("list", { name: en["access.brand.codesLabel"] });
+    const items = within(list).getAllByRole("listitem");
+    expect(items.map((el) => el.textContent)).toEqual(["AAAA-1111", "BBBB-2222"]);
+    for (const el of items) expect(el).toHaveAttribute("data-brand-dynamic");
+    unmount();
+    const custom = render(CodeGrid, { codes: ["CCCC-3333"], label: "Backup codes" });
+    expect(custom.getByRole("list", { name: "Backup codes" })).toBeInTheDocument();
   });
 });

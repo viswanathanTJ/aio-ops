@@ -40,7 +40,7 @@
     } catch (e) {
       if (e instanceof BrowserRejection) passkeyFailure = { error: e.reason };
       else if (e instanceof ApiFailure) error = errorText(e);
-      else error = e instanceof Error && e.message === t('sudo.cancelled') ? e.message : t('error.network');
+      else error = t('error.network');
     } finally {
       busy = false;
     }

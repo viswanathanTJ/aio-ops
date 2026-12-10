@@ -29,6 +29,13 @@ const step = (id: string) => document.querySelector<HTMLElement>(`[data-step="${
 const passkeyButton = () => screen.getByRole('button', { name: en['access.signin.passkey'] });
 const otherToggle = () => screen.getByRole('button', { name: en['access.signin.other'] });
 
+/** Renders the page and waits for the session load that enables the sign-in actions. */
+async function renderPage() {
+  const view = render(Page);
+  await waitFor(() => expect(passkeyButton()).toBeEnabled());
+  return view;
+}
+
 async function openPassword() {
   await fireEvent.click(otherToggle());
   await fireEvent.click(screen.getByRole('button', { name: en['access.signin.pwAndCode'] }));
@@ -64,14 +71,14 @@ describe('sign-in page', () => {
   it('loads the session on mount and goes home when already signed in', async () => {
     fetchMock.mockReset();
     fetchMock.mockResolvedValueOnce(json(200, { csrf_token: 'csrf-live', user }));
-    render(Page);
+    await renderPage();
     await waitFor(() => expect(goto).toHaveBeenCalledWith('/'));
     expect(session.csrf).toBe('csrf-live');
     expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual(['/api/session']);
   });
 
   it('stays on the page when signed out', async () => {
-    render(Page);
+    await renderPage();
     await waitFor(() => expect(session.loaded).toBe(true));
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(goto).not.toHaveBeenCalled();
@@ -80,7 +87,7 @@ describe('sign-in page', () => {
   });
 
   it('chip_shows_server_host', async () => {
-    render(Page);
+    await renderPage();
     expect(await screen.findByText(location.host)).toBeInTheDocument();
     await openPassword();
     // The chip belongs to the main view only.
@@ -88,7 +95,7 @@ describe('sign-in page', () => {
   });
 
   it('foot_line_always_present', async () => {
-    render(Page);
+    await renderPage();
     expect(screen.getByText(en['access.signin.foot'])).toBeInTheDocument();
     await openPassword();
     expect(screen.getByText(en['access.signin.foot'])).toBeVisible();
@@ -102,7 +109,7 @@ describe('sign-in page', () => {
       .mockResolvedValueOnce(json(200, { challenge_id: 'ch1', options }))
       .mockReturnValueOnce(new Promise((r) => (finish = r)));
     vi.mocked(startAuthentication).mockResolvedValue(credential as never);
-    render(Page);
+    await renderPage();
     await waitFor(() => expect(session.loaded).toBe(true));
     const button = passkeyButton();
     // Both clicks land before the page re-renders the button as busy.
@@ -124,7 +131,7 @@ describe('sign-in page', () => {
   it('cancel_expands_other_ways_and_names_error', async () => {
     fetchMock.mockResolvedValueOnce(json(200, { challenge_id: 'ch1', options: { publicKey: {} } }));
     vi.mocked(startAuthentication).mockRejectedValue(Object.assign(new Error('x'), { name: 'NotAllowedError' }));
-    render(Page);
+    await renderPage();
     expect(otherToggle()).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByRole('button', { name: en['access.signin.pwAndCode'] })).toBeNull();
     await fireEvent.click(passkeyButton());
@@ -140,7 +147,7 @@ describe('sign-in page', () => {
   });
 
   it('other ways is a disclosure', async () => {
-    render(Page);
+    await renderPage();
     const toggle = otherToggle();
     const panel = document.getElementById(toggle.getAttribute('aria-controls')!)!;
     expect(panel).not.toBeVisible();
@@ -156,7 +163,7 @@ describe('sign-in page', () => {
       .mockResolvedValueOnce(json(200, { challenge_id: 'ch1', options: { publicKey: {} } }))
       .mockResolvedValueOnce(json(401, { error: 'unauthorized', message: "That didn't match. Try again." }));
     vi.mocked(startAuthentication).mockResolvedValue({ id: 'cred' } as never);
-    render(Page);
+    await renderPage();
     await fireEvent.click(passkeyButton());
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent(en['access.signin.mismatch']);
@@ -168,7 +175,7 @@ describe('sign-in page', () => {
     fetchMock
       .mockResolvedValueOnce(json(200, { ticket: 'tk', methods: ['totp', 'recovery'] }))
       .mockResolvedValueOnce(json(200, signedIn));
-    render(Page);
+    await renderPage();
     await submitPassword();
     await waitFor(() => expect(step('totp')).toBeVisible());
     const boxes = digits();
@@ -189,7 +196,7 @@ describe('sign-in page', () => {
 
   it('the code boxes auto-advance, go back on backspace and take a pasted code', async () => {
     fetchMock.mockResolvedValueOnce(json(200, { ticket: 'tk', methods: ['totp'] }));
-    render(Page);
+    await renderPage();
     await submitPassword();
     await waitFor(() => expect(step('totp')).toBeVisible());
     const boxes = digits();
@@ -217,7 +224,7 @@ describe('sign-in page', () => {
 
   it('verify stays disabled until all six digits are in', async () => {
     fetchMock.mockResolvedValueOnce(json(200, { ticket: 'tk', methods: ['totp'] }));
-    render(Page);
+    await renderPage();
     await submitPassword();
     await waitFor(() => expect(step('totp')).toBeVisible());
     const verify = within(step('totp')).getByRole('button', { name: en['access.signin.totp.verify'] });
@@ -232,7 +239,7 @@ describe('sign-in page', () => {
     fetchMock
       .mockResolvedValueOnce(json(200, { ticket: 'tk', methods: ['totp'] }))
       .mockResolvedValueOnce(json(401, { error: 'unauthorized', message: "That didn't match. 2 tries left." }));
-    render(Page);
+    await renderPage();
     await submitPassword();
     await waitFor(() => expect(step('totp')).toBeVisible());
     await fireEvent.input(digits()[0], { target: { value: '000000' } });
@@ -247,7 +254,7 @@ describe('sign-in page', () => {
     fetchMock.mockResolvedValueOnce(
       json(429, { error: 'locked', message: 'Too many attempts. Try again in 15 minutes.' }, { 'retry-after': '900' })
     );
-    render(Page);
+    await renderPage();
     await submitPassword();
     await waitFor(() => expect(step('lock')).toBeVisible());
     const lock = within(step('lock'));
@@ -262,7 +269,7 @@ describe('sign-in page', () => {
   it('rate_429_disables_retry_for_retry_after_seconds', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     fetchMock.mockResolvedValueOnce(json(429, { error: 'rate_limited', message: 'Too many requests.' }, { 'retry-after': '3' }));
-    render(Page);
+    await renderPage();
     await fireEvent.click(passkeyButton());
     await waitFor(() => expect(step('rate')).toBeVisible());
     const rate = within(step('rate'));
@@ -281,7 +288,7 @@ describe('sign-in page', () => {
 
   it('recovery_code_signs_in by username from the first screen, and remembers how many are left', async () => {
     fetchMock.mockResolvedValueOnce(json(200, signedIn));
-    render(Page);
+    await renderPage();
     await fireEvent.click(otherToggle());
     await fireEvent.click(screen.getByRole('button', { name: en['access.signin.recoveryCode'] }));
     const rec = within(step('rec'));
@@ -297,7 +304,7 @@ describe('sign-in page', () => {
   it('goes to a same-origin next path after sign-in, never an outside one', async () => {
     history.replaceState(null, '', '/signin?next=%2Fdeploy%3Fx%3D1');
     fetchMock.mockResolvedValueOnce(json(200, signedIn));
-    render(Page);
+    await renderPage();
     await fireEvent.click(otherToggle());
     await fireEvent.click(screen.getByRole('button', { name: en['access.signin.recoveryCode'] }));
     const rec = within(step('rec'));
@@ -312,27 +319,87 @@ describe('sign-in page', () => {
     history.replaceState(null, '', '/signin?next=%2F%2Fevil.example');
     fetchMock.mockReset();
     fetchMock.mockResolvedValueOnce(json(200, { csrf_token: 'csrf-live', user }));
-    render(Page);
+    await renderPage();
     await waitFor(() => expect(goto).toHaveBeenCalledWith('/'));
     history.replaceState(null, '', '/');
   });
 
+  it('an already signed-in visitor with a next goto cannot open goes home', async () => {
+    history.replaceState(null, '', '/signin?next=%2Fnowhere');
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValueOnce(json(200, { csrf_token: 'csrf-live', user }));
+    vi.mocked(goto).mockRejectedValueOnce(new Error('Not found')).mockResolvedValueOnce(undefined);
+    render(Page);
+    await waitFor(() => expect(vi.mocked(goto).mock.calls).toEqual([['/nowhere'], ['/']]));
+    history.replaceState(null, '', '/');
+  });
+
+  it('keeps the sign-in actions disabled until the session has loaded', async () => {
+    fetchMock.mockReset();
+    let answer!: (r: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    render(Page);
+    expect(passkeyButton()).toBeDisabled();
+    await fireEvent.click(otherToggle());
+    expect(screen.getByRole('button', { name: en['access.signin.pwAndCode'] })).toBeDisabled();
+    expect(screen.getByRole('button', { name: en['access.signin.recoveryCode'] })).toBeDisabled();
+    await fireEvent.click(passkeyButton());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    answer(signedOut());
+    await waitFor(() => expect(passkeyButton()).toBeEnabled());
+    expect(screen.getByRole('button', { name: en['access.signin.pwAndCode'] })).toBeEnabled();
+  });
+
+  it('a timed-out ticket on the code view goes back to the password view', async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(200, { ticket: 'tk', methods: ['totp'] }))
+      .mockResolvedValueOnce(json(401, { error: 'ticket_expired', message: 'Your sign-in timed out. Start again.' }));
+    await renderPage();
+    await submitPassword();
+    await waitFor(() => expect(step('totp')).toBeVisible());
+    await fireEvent.input(digits()[0], { target: { value: '123456' } });
+    await fireEvent.click(within(step('totp')).getByRole('button', { name: en['access.signin.totp.verify'] }));
+    await waitFor(() => expect(step('pw')).toBeVisible());
+    expect(await within(step('pw')).findByRole('alert')).toHaveTextContent(en['access.signin.expired']);
+  });
+
+  it('a passkey-only account is told to use its passkey', async () => {
+    fetchMock.mockResolvedValueOnce(json(200, { ticket: 'tk', methods: ['passkey'] }));
+    await renderPage();
+    await submitPassword();
+    await waitFor(() => expect(step('main')).toBeVisible());
+    expect(await within(step('main')).findByRole('alert')).toHaveTextContent(en['access.signin.passkeyOnly']);
+  });
+
+  it('recovery from the first screen starts from the username typed for the password', async () => {
+    await renderPage();
+    await openPassword();
+    await fireEvent.input(within(step('pw')).getByLabelText(en['access.signin.pw.username']), { target: { value: ' owner ' } });
+    await fireEvent.click(within(step('pw')).getByRole('button', { name: en['access.signin.usePasskey'] }));
+    await fireEvent.click(screen.getByRole('button', { name: en['access.signin.recoveryCode'] }));
+    const field = within(step('rec')).getByLabelText(en['access.signin.pw.username']) as HTMLInputElement;
+    await waitFor(() => expect(field.value).toBe('owner'));
+    // Still editable.
+    await fireEvent.input(field, { target: { value: 'admin' } });
+    expect(field.value).toBe('admin');
+  });
+
   it('shows the forbidden copy when passkey sign-in is turned off', async () => {
     fetchMock.mockResolvedValueOnce(json(403, { error: 'forbidden', message: 'Passkey sign-in is turned off.' }));
-    render(Page);
+    await renderPage();
     await fireEvent.click(passkeyButton());
     expect(await screen.findByRole('alert')).toHaveTextContent(en['error.forbidden']);
   });
 
   it('shows the network copy when a password submit cannot reach the server', async () => {
     fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
-    render(Page);
+    await renderPage();
     await submitPassword();
     expect(await within(step('pw')).findByRole('alert')).toHaveTextContent(en['error.network']);
   });
 
   it('moves focus to the new view heading, and back', async () => {
-    render(Page);
+    await renderPage();
     await openPassword();
     await waitFor(() => expect(screen.getByRole('heading', { name: en['access.signin.pw.title'] })).toHaveFocus());
     await fireEvent.click(within(step('pw')).getByRole('button', { name: en['access.signin.usePasskey'] }));

@@ -19,7 +19,7 @@ Components (props are exact; `children` is a Svelte snippet):
 - `OptionGroup<T extends string>`: `{ label: string; options: { value: T; title: string; sub?: string }[]; value: T (bindable) }`
 - `SuccessCheck`: `{ size?: 72|88; sparks?: boolean }`
 - `Kv`: `{ rows: [string, string, boolean?][] }` (label, value, mono)
-- `CodeGrid`: `{ codes: string[] }`
+- `CodeGrid`: `{ codes: string[]; label?: string }` (a `role="list"` named by `label`, default "Recovery codes" from `access.brand.codesLabel`; each code is a `listitem`)
 - `CopyLine`: `{ label?: string; value: string; copiedMsg: string; mono?: boolean }` (toasts `copiedMsg` on success; if the clipboard rejects, toasts `access.brand.copyFailed` instead)
 - `Toaster`: no props. Mounted once by the root layout (`routes/+layout.svelte`); do not mount it again. `toast()` renders into it.
 

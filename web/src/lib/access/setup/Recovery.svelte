@@ -5,11 +5,14 @@
 
   /**
    * `saved` means an earlier visit already acknowledged the codes and downloaded the kit: the codes
-   * are gone from this browser, so only Finish is left.
+   * are gone from this browser, so only Finish is left. `replaced` means these codes replaced a set
+   * an earlier visit generated. `passkeys` is how many passkeys the owner has.
    */
   const p: {
     codes: string[];
     saved: boolean;
+    replaced: boolean;
+    passkeys: number;
     acked: boolean;
     busy: boolean;
     canFinish: boolean;
@@ -23,6 +26,16 @@
 </script>
 
 <StepHead title={t('access.setup.recovery.title')} sub={t('access.setup.recovery.sub')} left />
+{#if p.passkeys > 0}
+  <Note kind="ok">
+    {p.passkeys === 1
+      ? t('access.setup.recovery.passkeyOne', { n: p.passkeys })
+      : t('access.setup.recovery.passkeyMany', { n: p.passkeys })}
+  </Note>
+{/if}
+{#if p.replaced && !p.saved && p.codes.length > 0}
+  <Note kind="warn">{t('access.setup.recovery.replaced')}</Note>
+{/if}
 {#if p.saved}
   <Note kind="ok">{t('access.setup.recovery.kitDone')}</Note>
 {:else}

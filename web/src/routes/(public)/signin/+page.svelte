@@ -1,8 +1,6 @@
 <script lang="ts">
-  import { goto } from '$app/navigation';
-  import { resolve } from '$app/paths';
   import Lockout from '#lib/access/signin/Lockout.svelte';
-  import { createSigninMachine } from '#lib/access/signin/machine.svelte.ts';
+  import { createSigninMachine, goOn } from '#lib/access/signin/machine.svelte.ts';
   import Main from '#lib/access/signin/Main.svelte';
   import { safeNext } from '#lib/access/signin/next.ts';
   import Password from '#lib/access/signin/Password.svelte';
@@ -12,13 +10,15 @@
   import { loadSession, session } from '#lib/auth/session.svelte.ts';
   import { BrandShell, Chip, Steps } from '#lib/brand/index.ts';
   import { t } from '#lib/i18n/en.ts';
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
 
   const blank = () => Array<string>(6).fill('');
 
   /** Where to go after signing in: a checked same-origin `?next=` path, filled in on mount. */
   const target: { next: string | null } = { next: null };
   const m = createSigninMachine(undefined, target);
+  // No sign-in call until the session has loaded: a live session's POSTs need its CSRF token.
+  m.ready = false;
 
   // No API carries the public URL: the chip names the host this page was served from.
   let host = $state('');
@@ -35,11 +35,13 @@
     target.next = safeNext(new URLSearchParams(location.search).get('next'), location.origin);
     void loadSession()
       .then(() => {
-        // eslint-disable-next-line svelte/no-navigation-without-resolve -- checked by safeNext
-        if (session.value) return goto(target.next ?? resolve('/(app)'));
+        if (session.value) return goOn(target.next);
       })
       .catch(() => {
         // Unreachable server: the form shows the failure when it is used.
+      })
+      .finally(() => {
+        m.ready = true;
       });
     return () => m.destroy();
   });
@@ -50,6 +52,10 @@
     const view = m.view;
     if (shown !== undefined && shown !== view) {
       void tick().then(() => document.querySelector<HTMLElement>(`[data-step="${view}"] h1`)?.focus());
+      // Recovery by username: start from the name already typed for the password, if any.
+      untrack(() => {
+        if (view === 'rec' && !m.hasTicket && !recUsername.trim()) recUsername = username.trim();
+      });
     }
     shown = view;
   });
