@@ -284,6 +284,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "aio-ops-backup-worker"
+version = "0.0.2"
+dependencies = [
+ "aio-ops-backup",
+ "aio-ops-backup-engine",
+ "aio-ops-core",
+ "aio-ops-netguard",
+ "aio-ops-proto",
+ "async-trait",
+ "getrandom 0.4.3",
+ "nix",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "ulid",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "aio-ops-cli"
 version = "0.0.2"
 dependencies = [
