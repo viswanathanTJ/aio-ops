@@ -4,6 +4,7 @@
 
 pub mod aad;
 pub mod crypto;
+pub mod db;
 pub mod feed;
 pub mod flags;
 pub mod import;

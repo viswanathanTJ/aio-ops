@@ -248,6 +248,11 @@ pub async fn add_recovery(
 /// (`aio-ops vault init --rotate-unlock`). `None` when the Vault has no meta
 /// row: there is nothing to rewrap.
 ///
+/// The rewrap replaces the old unlock slot rows: run it on a connection from
+/// [`crate::db::secure_conn`] (or after [`crate::db::enable_secure_delete`])
+/// and checkpoint after commit, so the old wrapped keys are not left in free
+/// pages or the WAL (ruling C42).
+///
 /// # Errors
 /// [`KeyringError::WrongUnlockKey`] when `old_uk` does not open the Vault.
 pub async fn rotate_unlock(
@@ -265,6 +270,7 @@ pub async fn rotate_unlock(
 }
 
 /// Opens the recovery slots with `rk` and rewraps the unlock slots under `new_uk`.
+/// Like [`rotate_unlock`], run it on a [`crate::db::secure_conn`] connection.
 ///
 /// # Errors
 /// [`KeyringError::NotSetUp`] without a meta row; [`KeyringError::NoRecoveryKit`]

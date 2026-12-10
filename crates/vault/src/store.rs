@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use aio_ops_audit::{Actor, Audit, AuditEntry, AuditResult, LocalKey};
 use aio_ops_core::Clock;
-use aio_ops_db::sqlx::{self, SqliteConnection, SqlitePool};
+use aio_ops_db::sqlx::{self, Connection as _, SqliteConnection, SqlitePool};
 use aio_ops_redact::{KnownValues, Zeroizing};
 use aio_ops_secrets::{
     EnvTargetRef, EnvTargetState, LocalSealedStore, OwnerKind, RenderReceipt, SecretError,
@@ -482,10 +482,10 @@ impl VaultStore {
     /// [`VaultStore::rewrap_stub`] returning `(moved, left in the stub)`.
     async fn rewrap(&self) -> Result<(u32, u32), SecretError> {
         let keys = self.keys()?;
-        let groups = {
-            let mut c = self.pool.acquire().await.map_err(db_err)?;
-            LocalSealedStore::stub_groups(&mut c).await?
-        };
+        // One connection with secure_delete on (ruling C42), so the stub
+        // rows each group deletes are zeroed rather than left in free pages.
+        let mut conn = crate::db::secure_conn(&self.pool).await.map_err(db_err)?;
+        let groups = LocalSealedStore::stub_groups(&mut conn).await?;
         let (mut moved, mut failed) = (0, 0);
         for g in groups {
             let bindable = g
@@ -501,7 +501,7 @@ impl VaultStore {
                 failed += 1;
                 continue;
             };
-            match self.rewrap_group(&keys, &r).await {
+            match self.rewrap_group(&mut conn, &keys, &r).await {
                 Ok(true) => moved += 1,
                 Ok(false) => {}
                 Err(e) => {
@@ -516,16 +516,19 @@ impl VaultStore {
                 }
             }
         }
+        // Best effort: the WAL still holds the deleted rows' old pages.
+        conn.finish().await;
         Ok((moved, failed))
     }
 
-    async fn rewrap_group(&self, keys: &Keys, r: &SystemSecretRef) -> Result<bool, SecretError> {
+    async fn rewrap_group(
+        &self,
+        conn: &mut SqliteConnection,
+        keys: &Keys,
+        r: &SystemSecretRef,
+    ) -> Result<bool, SecretError> {
         let kind = r.owner_kind.as_str();
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .map_err(db_err)?;
+        let mut tx = conn.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
         let stub = self.stub.stub_versions(&mut tx, r).await?;
         if stub.is_empty() {
             return Ok(false);

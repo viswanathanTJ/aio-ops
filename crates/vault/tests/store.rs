@@ -251,6 +251,50 @@ async fn stub_rows_readable_in_every_phase() {
     assert_eq!(env.audits("vault.legacy_migrated").await, 1);
 }
 
+/// The db file and its WAL, as bytes.
+fn db_files(env: &Env) -> Vec<u8> {
+    let mut out = Vec::new();
+    for name in ["t.db", "t.db-wal"] {
+        if let Ok(b) = std::fs::read(env._dir.path().join(name)) {
+            out.extend_from_slice(&b);
+        }
+    }
+    out
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Ruling C42: the rewrap deletes the stub rows on a connection with
+/// `secure_delete` on and truncates the WAL after, so the sealed stub bytes
+/// are in neither file afterwards.
+#[tokio::test]
+async fn rewrap_leaves_no_stub_bytes_in_the_db_files() {
+    let env = Env::new().await;
+    let r = sref("chan-1", "secret_json");
+    put(&env.pool, &env.stub(), &r, &value(24)).await.unwrap();
+    let sealed: Vec<u8> = sqlx::query_scalar("SELECT sealed FROM sealed_secrets")
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+    // A short slice from the middle: one page holds it whole.
+    let mid = sealed.len() / 2;
+    let needle = sealed[mid - 8..mid + 8].to_vec();
+    assert!(
+        contains(&db_files(&env), &needle),
+        "needle not on disk before"
+    );
+
+    let report = env.store().start(Some(Key32::random())).await.unwrap();
+    assert_eq!(report.migrated, 1);
+    assert_eq!(env.stub_rows().await, 0);
+    assert!(
+        !contains(&db_files(&env), &needle),
+        "sealed stub bytes are still in the db file or WAL"
+    );
+}
+
 #[tokio::test]
 async fn rewrap_is_idempotent_and_resumes() {
     let env = Env::new().await;
