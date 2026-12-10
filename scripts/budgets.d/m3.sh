@@ -34,7 +34,10 @@ m3_cleanup() {
       kill -0 "$M3_PID" 2>/dev/null || break
       sleep 0.1
     done
-    kill -9 "$M3_PID" 2>/dev/null || true
+    # KILL only a server that outlived the wait.
+    if kill -0 "$M3_PID" 2>/dev/null; then
+      kill -9 "$M3_PID" 2>/dev/null || true
+    fi
     wait "$M3_PID" 2>/dev/null || true
     M3_PID=""
   fi
