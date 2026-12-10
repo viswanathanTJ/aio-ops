@@ -81,11 +81,14 @@
         {#each shown as k (k.name)}
           <tr>
             <td>
-              <div class="name mono" use:copyId={k.name}>{k.name}</div>
-              <div class="chips">
-                <Chip>{k.kind === 'secret' ? t('vault.chip.secret') : t('vault.chip.plain')}</Chip>
-                {#if k.revealable}<Chip>{t('vault.chip.revealable')}</Chip>{/if}
-                <Chip>{k.exposure === 'public' ? t('vault.chip.public') : t('vault.chip.serverOnly')}</Chip>
+              <!-- A column of its own: the cell turns into a wrapping flex row on phones. -->
+              <div class="keycell">
+                <div class="name mono" use:copyId={k.name}>{k.name}</div>
+                <div class="chips">
+                  <Chip>{k.kind === 'secret' ? t('vault.chip.secret') : t('vault.chip.plain')}</Chip>
+                  {#if k.revealable}<Chip>{t('vault.chip.revealable')}</Chip>{/if}
+                  <Chip>{k.exposure === 'public' ? t('vault.chip.public') : t('vault.chip.serverOnly')}</Chip>
+                </div>
               </div>
             </td>
             {#each layers as layer (layer)}
@@ -183,6 +186,13 @@
     vertical-align: top;
     padding: var(--b-s3);
     border-top: 1px solid var(--b-line);
+  }
+  .keycell {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    min-width: 0;
+    max-width: 100%;
   }
   .name {
     font-weight: 600;

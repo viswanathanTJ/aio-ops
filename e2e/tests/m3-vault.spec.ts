@@ -50,6 +50,10 @@ const stepUpDialog = (page: Page) => page.getByRole('dialog', { name: en['vault.
 /** Signs in with a fresh session (so no step-up window is open) and opens the Vault. */
 async function open(page: Page, server: Server) {
   const owner = await ensureOwner(page, server);
+  // The server allows a burst of 100 requests per address and refills 50 a second. A page load
+  // fetches about 35 assets, so back-to-back tests can drain it and get 429s on script chunks:
+  // let it refill before the next sign-in.
+  await page.waitForTimeout(1500);
   active = { owner, auth: await signIn(page, owner) };
   await navTo(page, en['vault.nav']);
   await expect(lockChip(page)).toBeVisible();
@@ -267,7 +271,9 @@ test('axe_passes', async ({ page, server }) => {
     const { violations } = await new AxeBuilder({ page }).withTags(TAGS).analyze();
     for (const v of violations) {
       if (v.impact === 'serious' || v.impact === 'critical') {
-        found.push(`${label}: ${v.id} (${v.impact}): ${v.help} [${v.nodes.map((n) => n.target.join(' ')).join(' | ')}]`);
+        found.push(
+          `${label}: ${v.id} (${v.impact}): ${v.help} [${v.nodes.map((n) => `${n.target.join(' ')} ${n.any.map((c) => c.message).join('; ')}`).join(' | ')}]`
+        );
       }
     }
   };
