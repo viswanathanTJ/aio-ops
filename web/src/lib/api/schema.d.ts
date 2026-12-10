@@ -1826,6 +1826,11 @@ export interface components {
             message: string;
             /** Format: int32 */
             same: number;
+            /**
+             * @description Keys in the text that were not written because only an owner can
+             *     create them, including keys deleted since the preview. Each once.
+             */
+            skipped_keys: string[];
         };
         /** @description Applies a preview. */
         VaultImportApply: {
@@ -5532,6 +5537,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `rate_limited`: 10 previews a minute */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     vault_keys_list: {
@@ -5874,7 +5888,7 @@ export interface operations {
                     "application/json": components["schemas"]["RevealedValue"];
                 };
             };
-            /** @description `validation`: a bad query */
+            /** @description `validation`: a bad query, or an earlier `version` of a plain key */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -6213,7 +6227,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `secrets_required`, `forbidden` (role or environment) or `ip_blocked` */
+            /** @description `secrets_required`, `forbidden` (role, environment, or a plain key and not an owner) or `ip_blocked` */
             403: {
                 headers: {
                     [name: string]: unknown;

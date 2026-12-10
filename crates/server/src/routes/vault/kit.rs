@@ -51,11 +51,12 @@ pub(crate) async fn generate(
     meta: ReqMeta,
 ) -> Result<(HeaderMap, Json<RecoveryKit>), ApiError> {
     let now = now_unix(&*state.clock);
-    require_sudo_too(&auth, now)?;
-    let created_at = rfc3339(now)?;
+    // The role first: a non-owner gets no pointless sudo prompt.
     if auth.user.role != Role::Owner {
         return Err(ApiError::forbidden("Only an owner can do this."));
     }
+    require_sudo_too(&auth, now)?;
+    let created_at = rfc3339(now)?;
     let store = &state.vault.store;
     let keys = store.keys().map_err(|e| match e {
         SecretError::Sealed => errors::vault_sealed(),

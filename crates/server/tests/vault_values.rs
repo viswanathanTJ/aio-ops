@@ -809,6 +809,50 @@ async fn reveal_plain_needs_no_stepup() {
     assert_eq!(audits(&e, "vault.revealed").await.len(), 2);
 }
 
+/// C40: a plain key reveals only its current version (an earlier one may
+/// date from while it was a secret), and only an Owner restores one.
+#[tokio::test]
+async fn plain_key_history_is_owner_only() {
+    let (e, _owner, who) = shop_env().await;
+    let (v1, v2) = (secret(), secret());
+    assert_ok(
+        &put(&e, &who, SITE, "development", &v1).await,
+        StatusCode::OK,
+    );
+    assert_ok(
+        &put(&e, &who, SITE, "development", &v2).await,
+        StatusCode::OK,
+    );
+    let operator = member(&e, "otto", Role::Operator, true).await;
+    for w in [&who, &operator] {
+        let r = reveal(&e, w, SITE, "development", Some(1)).await;
+        assert_error(&r, StatusCode::BAD_REQUEST, "validation");
+        assert!(!r.2.to_string().contains(&v1));
+        // The current version, named or not, still reveals.
+        for version in [Some(2), None] {
+            let r = reveal(&e, w, SITE, "development", version).await;
+            assert_ok(&r, StatusCode::OK);
+            assert_eq!(r.2["value"], v2.as_str());
+        }
+    }
+    // Restore: an Operator may write `development`, but not bring back a
+    // plain key's history.
+    assert_error(
+        &restore(&e, &operator, SITE, "development", 1).await,
+        StatusCode::FORBIDDEN,
+        "forbidden",
+    );
+    let r = restore(&e, &who, SITE, "development", 1).await;
+    assert_ok(&r, StatusCode::OK);
+    assert_eq!(r.2["version"], 3);
+    // A revealable secret's history still reveals with the step-up.
+    assert_ok(&put(&e, &who, TOKEN, "shared", &v1).await, StatusCode::OK);
+    assert_ok(&put(&e, &who, TOKEN, "shared", &v2).await, StatusCode::OK);
+    let r = reveal(&e, &who, TOKEN, "shared", Some(1)).await;
+    assert_ok(&r, StatusCode::OK);
+    assert_eq!(r.2["value"], v1.as_str());
+}
+
 #[tokio::test]
 async fn operator_shared_layer_forbidden() {
     let (e, _owner, who) = shop_env().await;

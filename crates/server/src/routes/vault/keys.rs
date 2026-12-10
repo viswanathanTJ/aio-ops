@@ -62,7 +62,7 @@ fn clean_note(raw: Option<&str>) -> Result<Option<String>, ApiError> {
     let Some(note) = raw.map(str::trim).filter(|n| !n.is_empty()) else {
         return Ok(None);
     };
-    if note.chars().any(char::is_control) {
+    if note.chars().any(model::unsafe_text_char) {
         return Err(ApiError::validation(
             "Keep the note to one line, with no control characters.",
         ));

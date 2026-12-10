@@ -118,10 +118,18 @@ async fn kit_requires_owner_sudo_secrets() {
     let op = add_with_role(&e, "olga", Role::Operator, true, false, false, false).await;
     let viewer = add_with_role(&e, "vic", Role::Viewer, true, false, false, false).await;
 
-    let cases: [(&str, Login, StatusCode, &str); 7] = [
+    let cases: [(&str, Login, StatusCode, &str); 8] = [
         (
             "operator with sudo + secrets",
             login_sudo_secrets(&e, &op).await,
+            StatusCode::FORBIDDEN,
+            "forbidden",
+        ),
+        // T7: the role is checked before sudo, so a non-owner is never
+        // asked for a pointless sudo step-up.
+        (
+            "operator, secrets only",
+            login_secrets(&e, &op).await,
             StatusCode::FORBIDDEN,
             "forbidden",
         ),

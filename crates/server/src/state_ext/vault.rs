@@ -39,6 +39,8 @@ pub struct VaultExt {
     pub stepup_start: KeyedLimiter,
     /// `POST …/keys/{k}/reveal`: 10 a minute per user.
     pub reveal: KeyedLimiter,
+    /// `POST …/import/preview`: 10 a minute per user (C39).
+    pub import_preview: KeyedLimiter,
     /// `.env` import previews waiting for their apply (one per user, 10 min).
     pub imports: Pending,
 }
@@ -49,6 +51,7 @@ impl VaultExt {
             store: installed.store,
             stepup_start: KeyedLimiter::per_minute(core.clock.clone(), 10),
             reveal: KeyedLimiter::per_minute(core.clock.clone(), 10),
+            import_preview: KeyedLimiter::per_minute(core.clock.clone(), 10),
             imports: Pending::default(),
         })
     }

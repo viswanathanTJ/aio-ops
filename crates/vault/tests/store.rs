@@ -894,6 +894,31 @@ async fn feed_rows_skip_tombstones_and_plain_and_split_deleted_keys() {
     );
 }
 
+/// Values written in the same second come out highest id first (the
+/// `id DESC` tie-break), whatever order they were written in (C38 review).
+#[tokio::test]
+async fn feed_rows_break_created_at_ties_by_id_desc() {
+    let env = Env::new().await;
+    let store = env.store();
+    store.start(Some(Key32::random())).await.unwrap();
+    let project_id = add_project(&env).await;
+    // Every `add_value` row has created_at = 1.
+    for name in ["A_KEY", "B_KEY", "C_KEY", "D_KEY"] {
+        add_value(&env, &store, &project_id, name, "secret", &value(20)).await;
+    }
+    let mut c = env.pool.acquire().await.unwrap();
+    let rows: Vec<_> = repo::values::feed_rows(&mut c, false)
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 4);
+    assert!(rows.iter().all(|r| r.created_at == 1));
+    let got: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+    let mut want = got.clone();
+    want.sort_unstable_by(|a, b| b.cmp(a));
+    assert_eq!(got, want);
+}
+
 #[tokio::test]
 async fn deleted_key_stays_masked_but_ranks_below_live_values() {
     let env = Env::new().await;
@@ -1077,9 +1102,9 @@ async fn oversize_values_are_not_fed_and_feeding_stays_fast() {
     let started = std::time::Instant::now();
     store.refresh_feed().await;
     let late = value(24);
-    store.feed_one(huge.as_bytes());
-    store.feed_one(over_cap.as_bytes());
-    store.feed_one(late.as_bytes());
+    store.feed_one(huge.as_bytes()).await;
+    store.feed_one(over_cap.as_bytes()).await;
+    store.feed_one(late.as_bytes()).await;
     let took = started.elapsed();
     assert!(
         took < std::time::Duration::from_secs(5),
@@ -1111,10 +1136,69 @@ async fn feed_one_masks_a_just_written_value() {
     let line = format!("x={fresh} y={older}");
     // Written but not fed yet: not masked.
     assert!(env.known.redact_known(&line).contains(&fresh));
-    store.feed_one(fresh.as_bytes());
+    store.feed_one(fresh.as_bytes()).await;
     let out = env.known.redact_known(&line).into_owned();
     assert!(!out.contains(&fresh));
     assert!(!out.contains(&older));
+}
+
+/// Ruling C41: `feed_many` adds a batch with one matcher rebuild, keeps the
+/// earlier set, and skips values the feed never takes without a rebuild.
+#[tokio::test]
+async fn feed_many_masks_a_batch_with_one_rebuild() {
+    let env = Env::new().await;
+    let store = env.store();
+    store.start(Some(Key32::random())).await.unwrap();
+    let project_id = add_project(&env).await;
+    let older = value(24);
+    add_value(&env, &store, &project_id, "PAYMENT_KEY", "secret", &older).await;
+    store.refresh_feed().await;
+
+    let batch: Vec<String> = (0..20).map(|_| value(24)).collect();
+    let before = store.feed_rebuilds();
+    store.feed_many(batch.iter().map(|v| v.as_bytes())).await;
+    assert_eq!(store.feed_rebuilds() - before, 1);
+    for v in batch.iter().chain([&older]) {
+        assert!(
+            !env.known
+                .redact_known(&format!("x={v};"))
+                .contains(v.as_str())
+        );
+    }
+    // Nothing the feed takes: no rebuild at all.
+    let before = store.feed_rebuilds();
+    store.feed_many([b"short".as_slice()]).await;
+    store.feed_one(b"tiny").await;
+    assert_eq!(store.feed_rebuilds(), before);
+}
+
+/// Rebuilds run off the async worker and are serialised: concurrent
+/// `feed_one` calls all land, none lost to a racing rebuild.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_feeds_lose_no_value() {
+    let env = Env::new().await;
+    let store = Arc::new(env.store());
+    store.start(Some(Key32::random())).await.unwrap();
+    let vals: Vec<String> = (0..16).map(|_| value(24)).collect();
+    let tasks: Vec<_> = vals
+        .iter()
+        .cloned()
+        .map(|v| {
+            let store = store.clone();
+            tokio::spawn(async move { store.feed_one(v.as_bytes()).await })
+        })
+        .collect();
+    for t in tasks {
+        t.await.unwrap();
+    }
+    for v in &vals {
+        assert!(
+            !env.known
+                .redact_known(&format!("x={v};"))
+                .contains(v.as_str()),
+            "a concurrently fed value was lost"
+        );
+    }
 }
 
 #[tokio::test]

@@ -6,10 +6,11 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use aio_ops_auth::token::now_unix;
+use aio_ops_core::Clock;
 use aio_ops_hub::Hub;
 use aio_ops_observe_api::Severity;
 use aio_ops_secrets::{SecretError, VaultEvent};
-use aio_ops_vault::import;
+use aio_ops_vault::import::{self, Pending};
 use aio_ops_vault::store::VaultStore;
 use aio_ops_vault::unlock::{UnlockKeyError, load_unlock_key};
 use serde_json::json;
@@ -70,11 +71,19 @@ const PURGE_FIRST_RUN: Duration = Duration::from_secs(60);
 /// Then once a day.
 const PURGE_INTERVAL: Duration = Duration::from_secs(86_400);
 
+/// How often expired import previews (plaintext) are dropped (C44).
+const PREVIEW_SWEEP: Duration = Duration::from_secs(60);
+
 /// Starts the lane's background tasks: the daily purge of `.env` import
 /// originals older than 90 days (`aio_ops_vault::import::purge_expired`,
-/// one audited transaction per row) and of expired import previews. Errors
-/// are logged.
+/// one audited transaction per row), and a sweep of expired import previews
+/// every 60 s, so a preview's plaintext never outlives its 10 minutes by
+/// more than a minute. Errors are logged.
 pub fn spawn(state: &AppState) {
+    let sweep = state.clone();
+    tokio::spawn(async move {
+        sweep_previews(&sweep.vault.imports, &*sweep.clock, PREVIEW_SWEEP).await;
+    });
     let state = state.clone();
     tokio::spawn(async move {
         tokio::time::sleep(PURGE_FIRST_RUN).await;
@@ -82,8 +91,6 @@ pub fn spawn(state: &AppState) {
         loop {
             tick.tick().await;
             let now = now_unix(&*state.clock);
-            // Expired previews hold plaintext: drop them too.
-            state.vault.imports.sweep(now);
             match import::purge_expired(&state.db, &state.audit, now).await {
                 Ok(p) if p.deleted > 0 || p.failed > 0 => tracing::info!(
                     deleted = p.deleted,
@@ -95,6 +102,19 @@ pub fn spawn(state: &AppState) {
             }
         }
     });
+}
+
+/// Drops expired previews every `period`, by the injected clock, forever.
+async fn sweep_previews(imports: &Pending, clock: &dyn Clock, period: Duration) {
+    let mut tick = tokio::time::interval(period);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        let dropped = imports.sweep(now_unix(clock));
+        if dropped > 0 {
+            tracing::debug!(dropped, "expired vault import previews dropped");
+        }
+    }
 }
 
 /// The variant name of `e` (`TooOpen`, `InsideDataDir`, …): a stable reason to
@@ -138,4 +158,65 @@ fn install_hook(store: &Arc<VaultStore>, hub: &Arc<Hub>) {
         let reason = store.sealed_reason();
         rt.spawn(async move { emit_sealed(&hub, reason).await });
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use aio_ops_vault::import::{ImportSource, PENDING_TTL_S, PendingImport, PrefixMap, TakeError};
+    use time::OffsetDateTime;
+    use zeroize::Zeroizing;
+
+    use super::*;
+
+    struct Fixed(Mutex<OffsetDateTime>);
+
+    impl Clock for Fixed {
+        fn now(&self) -> OffsetDateTime {
+            *self.0.lock().unwrap()
+        }
+    }
+
+    fn pending(id: &str, at: i64) -> PendingImport {
+        PendingImport {
+            id: id.to_owned(),
+            project_id: "p".to_owned(),
+            source: ImportSource::Paste,
+            text: Zeroizing::new(String::from("LOG_LEVEL=debug")),
+            map: PrefixMap::default(),
+            created_at: at,
+        }
+    }
+
+    /// C44: the sweep drops an expired preview on its own (a later take
+    /// finds nothing rather than an expired preview) and keeps a fresh one.
+    #[tokio::test]
+    async fn sweep_drops_expired_previews_on_its_own() {
+        let t0 = 1_800_000_000;
+        let clock = Arc::new(Fixed(Mutex::new(
+            OffsetDateTime::from_unix_timestamp(t0).unwrap(),
+        )));
+        let imports = Arc::new(Pending::default());
+        imports.put("old", pending("a", t0), t0);
+        let later = t0 + PENDING_TTL_S + 1;
+        *clock.0.lock().unwrap() = OffsetDateTime::from_unix_timestamp(later).unwrap();
+        imports.put("new", pending("b", later), later);
+        // `put` sweeps too: put the expired one back past it.
+        imports.put("old", pending("a", t0), t0);
+
+        let task = {
+            let (imports, clock) = (imports.clone(), clock.clone());
+            tokio::spawn(async move {
+                sweep_previews(&imports, &*clock, Duration::from_millis(5)).await;
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        task.abort();
+        assert_eq!(
+            imports.take("old", "a", later).err(),
+            Some(TakeError::NotFound)
+        );
+        assert!(imports.take("new", "b", later).is_ok());
+    }
 }

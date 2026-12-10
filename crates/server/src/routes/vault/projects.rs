@@ -36,6 +36,11 @@ const NAME_MAX: usize = 80;
 
 /// The value layer every environment shares (`…/values/shared`), so no
 /// environment may take its name.
+///
+/// Not the same thing as the `"shared"` sentinel inside value AAD
+/// (`aio_ops_vault::aad::value`): that one is frozen with the ciphertext
+/// format, this one is an API name. Both refuse an environment called
+/// `shared`.
 pub(super) const SHARED: &str = "shared";
 
 const SLUG_RULE: &str =

@@ -404,37 +404,43 @@ async fn import_preview_never_echoes_values() {
     assert_eq!(opened.as_slice(), text.as_bytes());
 }
 
+/// C39: `same` (keyed fingerprint) shows only where the actor could read
+/// the stored value anyway: a plain key, or a revealable secret on a layer
+/// they may reveal. A write-only secret's identical value reads `change`,
+/// and the apply writes it again, so the counts, the audit row and the
+/// version list agree with the preview.
 #[tokio::test]
 async fn same_detected_by_fingerprint() {
     let (e, _owner, who) = shop_env().await;
     new_key(&e, &who, "PAYMENT_KEY", "secret", "server_only").await;
     new_key(&e, &who, "SITE_URL", "plain", "server_only").await;
-    let (pay, site) = (secret(), secret());
+    revealable_key(&e, &who, "API_TOKEN").await;
+    let (pay, site, api) = (secret(), secret(), secret());
     put(&e, &who, "PAYMENT_KEY", "shared", &pay).await;
     put(&e, &who, "SITE_URL", "prod", &site).await;
+    put(&e, &who, "API_TOKEN", "shared", &api).await;
     let text = format!(
-        "PAYMENT_KEY={pay}\nSITE_URL={}\nPROD_SITE_URL={site}\nPROD_PAYMENT_KEY={pay}\n",
+        "PAYMENT_KEY={pay}\nSITE_URL={}\nPROD_SITE_URL={site}\nPROD_PAYMENT_KEY={pay}\n\
+         API_TOKEN={api}\n",
         secret()
     );
     let r = preview(&e, &who, &text, json!({ "PROD_": "prod" })).await;
     assert_ok(&r, StatusCode::OK);
     let ops: Vec<(String, Option<String>, String)> =
         items(&r).into_iter().map(|i| (i.0, i.1, i.2)).collect();
+    let op = |k: &str, env: Option<&str>, op: &str| {
+        (k.to_owned(), env.map(str::to_owned), op.to_owned())
+    };
     assert_eq!(
         ops,
         vec![
-            ("PAYMENT_KEY".to_owned(), None, "same".to_owned()),
-            ("SITE_URL".to_owned(), None, "add".to_owned()),
-            (
-                "SITE_URL".to_owned(),
-                Some("prod".to_owned()),
-                "same".to_owned()
-            ),
-            (
-                "PAYMENT_KEY".to_owned(),
-                Some("prod".to_owned()),
-                "add".to_owned()
-            ),
+            // Write-only: never `same`, even for the owner.
+            op("PAYMENT_KEY", None, "change"),
+            op("SITE_URL", None, "add"),
+            op("SITE_URL", Some("prod"), "same"),
+            op("PAYMENT_KEY", Some("prod"), "add"),
+            // Revealable, and the owner may reveal it.
+            op("API_TOKEN", None, "same"),
         ]
     );
     let r = apply(&e, &who, r.2["preview_id"].as_str().unwrap()).await;
@@ -445,19 +451,114 @@ async fn same_detected_by_fingerprint() {
             r.2["changed"].clone(),
             r.2["same"].clone()
         ),
-        (json!(2), json!(0), json!(2))
+        (json!(2), json!(1), json!(2))
     );
-    // A same value writes no new version.
+    // The identical write-only value is written again; a visible `same`
+    // writes nothing.
     assert_eq!(
         value_rows(&e, "PAYMENT_KEY").await,
         vec![
             (None, 1, "ui".to_owned()),
+            (None, 2, "import".to_owned()),
             (Some("prod".to_owned()), 1, "import".to_owned())
         ]
     );
+    assert_eq!(
+        value_rows(&e, "API_TOKEN").await,
+        vec![(None, 1, "ui".to_owned())]
+    );
     // A different value is a change.
-    let r = preview(&e, &who, &format!("PAYMENT_KEY={}", secret()), json!({})).await;
+    let r = preview(&e, &who, &format!("API_TOKEN={}", secret()), json!({})).await;
     assert_eq!(items(&r)[0].2, "change");
+
+    // An Operator sees `same` for a revealable secret in an environment
+    // they may write, `change` for a write-only one there.
+    put(&e, &who, "PAYMENT_KEY", "development", &pay).await;
+    put(&e, &who, "API_TOKEN", "development", &api).await;
+    let op_acct = add_with_role(&e, "olga", Role::Operator, true, false, false, false).await;
+    let olga = login_secrets(&e, &op_acct).await;
+    let r = preview(
+        &e,
+        &olga,
+        &format!("DEV_PAYMENT_KEY={pay}\nDEV_API_TOKEN={api}\n"),
+        json!({ "DEV_": "development" }),
+    )
+    .await;
+    assert_ok(&r, StatusCode::OK);
+    let ops: Vec<String> = items(&r).into_iter().map(|i| i.2).collect();
+    assert_eq!(ops, vec!["change".to_owned(), "same".to_owned()]);
+}
+
+async fn revealable_key(e: &Env, who: &Login, name: &str) {
+    let r = acct::post(
+        &e.app,
+        &format!("{PROJECT}/keys"),
+        who,
+        json!({ "name": name, "kind": "secret", "exposure": "server_only", "revealable": true }),
+    )
+    .await;
+    assert_ok(&r, StatusCode::CREATED);
+}
+
+/// C39: previews are limited to 10 a minute per user (429 with
+/// Retry-After), and each one is audited `vault.import_previewed` with
+/// counts only.
+#[tokio::test]
+async fn previews_are_rate_limited_and_audited() {
+    let (e, _owner, who) = shop_env().await;
+    new_key(&e, &who, "PAYMENT_KEY", "secret", "server_only").await;
+    let value = secret();
+    put(&e, &who, "PAYMENT_KEY", "shared", &value).await;
+    let text = format!("PAYMENT_KEY={value}\nLOG_LEVEL=debug\nnot a line\n");
+    for _ in 0..10 {
+        let r = preview(&e, &who, &text, json!({})).await;
+        assert_ok(&r, StatusCode::OK);
+    }
+    let r = preview(&e, &who, &text, json!({})).await;
+    assert_error(&r, StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    assert!(r.1.get("retry-after").is_some(), "{:?}", r.1);
+    // Another user has their own budget.
+    let other = add(&e, "bob", true, false, false, false).await;
+    let bob = login_secrets(&e, &other).await;
+    assert_ok(&preview(&e, &bob, &text, json!({})).await, StatusCode::OK);
+    // A token comes back after 6 s.
+    e.clock.advance(6);
+    assert_ok(&preview(&e, &who, &text, json!({})).await, StatusCode::OK);
+
+    let rows = audits(&e, "vault.import_previewed").await;
+    assert_eq!(rows.len(), 12);
+    let (target, summary) = &rows[0];
+    assert_eq!(*target, None);
+    assert_eq!(
+        *summary,
+        json!({
+            "project": "shop",
+            "source": "paste",
+            "counts": { "add": 1, "change": 1, "same": 0 },
+            "refused_lines": 1,
+            "refused_keys": 0,
+        })
+    );
+    assert!(!all_audit_text(&e).await.contains(&value));
+}
+
+/// C41: an import of many secrets rebuilds the redaction matcher once.
+#[tokio::test]
+async fn import_of_many_secrets_rebuilds_the_matcher_once() {
+    let (e, _owner, who) = shop_env().await;
+    let values: Vec<String> = (0..12).map(|_| secret()).collect();
+    let text: String = values
+        .iter()
+        .enumerate()
+        .map(|(i, v)| format!("BULK_{i}_TOKEN={v}\n"))
+        .collect();
+    let id = preview_id(&e, &who, &text, json!({})).await;
+    let before = e.st.vault.store.feed_rebuilds();
+    let r = apply(&e, &who, &id).await;
+    assert_ok(&r, StatusCode::OK);
+    assert_eq!(r.2["added"], 12);
+    // Masking itself is pinned by the vault crate's feed_many test.
+    assert_eq!(e.st.vault.store.feed_rebuilds() - before, 1);
 }
 
 #[tokio::test]
@@ -816,6 +917,7 @@ async fn operator_import_never_creates_keys() {
     let r = apply(&e, &op, r.2["preview_id"].as_str().unwrap()).await;
     assert_ok(&r, StatusCode::OK);
     assert_eq!(r.2["added"], 1);
+    assert_eq!(r.2["skipped_keys"], json!(["NEW_TOKEN", "LOG_LEVEL"]));
     assert_eq!(
         count(&e, "SELECT COUNT(*) FROM vault_keys").await,
         keys_before
@@ -846,6 +948,37 @@ async fn operator_import_never_creates_keys() {
         .await,
         0
     );
+}
+
+/// T11(a): a key deleted between an Operator's preview and apply is not
+/// dropped silently: the apply writes the rest and lists it in
+/// `skipped_keys`.
+#[tokio::test]
+async fn apply_lists_keys_deleted_since_the_preview() {
+    let (e, _owner, owner_s) = shop_env().await;
+    new_key(&e, &owner_s, "PAYMENT_KEY", "secret", "server_only").await;
+    new_key(&e, &owner_s, "API_TOKEN", "secret", "server_only").await;
+    let op = add_with_role(&e, "olga", Role::Operator, true, false, false, false).await;
+    let op = login_secrets(&e, &op).await;
+    let text = format!("DEV_PAYMENT_KEY={}\nDEV_API_TOKEN={}\n", secret(), secret());
+    let id = preview_id(&e, &op, &text, json!({ "DEV_": "development" })).await;
+    let r = acct::delete(&e.app, &format!("{PROJECT}/keys/API_TOKEN"), &owner_s).await;
+    assert!(r.0.is_success(), "{}", r.2);
+    let r = apply(&e, &op, &id).await;
+    assert_ok(&r, StatusCode::OK);
+    assert_eq!(r.2["added"], 1);
+    assert_eq!(r.2["skipped_keys"], json!(["API_TOKEN"]));
+    // Nothing skipped: an empty list.
+    let id = preview_id(
+        &e,
+        &op,
+        &format!("DEV_PAYMENT_KEY={}\n", secret()),
+        json!({ "DEV_": "development" }),
+    )
+    .await;
+    let r = apply(&e, &op, &id).await;
+    assert_ok(&r, StatusCode::OK);
+    assert_eq!(r.2["skipped_keys"], json!([]));
 }
 
 /// C27: the fail-closed `server_only` default of an unknown plain name never

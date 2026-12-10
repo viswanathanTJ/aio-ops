@@ -38,6 +38,8 @@ const PROJECT: &str = "/api/vault/projects/shop";
 const CANARIES: usize = 20;
 /// The reveal limit is 10 a minute per user; stay under it per batch.
 const REVEALS_PER_MINUTE: usize = 8;
+/// Import previews per user stay under the 10-a-minute limit (C39).
+const PREVIEWS_PER_MINUTE: usize = 8;
 
 // ---------------------------------------------------------------- capture
 
@@ -320,6 +322,7 @@ struct Run {
     /// `(canary index, headers and body)` of every successful reveal.
     reveals: Vec<(usize, Vec<u8>)>,
     reveals_this_minute: usize,
+    previews_this_minute: usize,
     /// Requests since the clock last moved (the general limit allows a
     /// burst of 100 per address, refilled at 50 a second of clock time).
     requests: usize,
@@ -390,6 +393,17 @@ impl Run {
         self.reveals_this_minute += 1;
     }
 
+    /// [`Self::reveal_budget`] for import previews.
+    async fn preview_budget(&mut self) {
+        if self.previews_this_minute == PREVIEWS_PER_MINUTE {
+            self.e.clock.advance(61);
+            grant(&self.e, &self.who, StepUp::Sudo).await;
+            grant(&self.e, &self.who, StepUp::Secrets).await;
+            self.previews_this_minute = 0;
+        }
+        self.previews_this_minute += 1;
+    }
+
     async fn reveal(&mut self, i: usize, key: &str, env: &str, version: Option<u32>) {
         self.reveal_budget().await;
         let v = version.map_or_else(String::new, |n| format!("&version={n}"));
@@ -446,6 +460,7 @@ impl Run {
     /// item is a secret being added and lines `refused` were refused, then
     /// applies it.
     async fn import(&mut self, text: &str, upload: bool, map: Value, refused: &[u32]) -> Reply {
+        self.preview_budget().await;
         let r = if upload {
             self.pace();
             let req = upload_preview(&self.who, text.as_bytes(), &map.to_string());
@@ -659,6 +674,7 @@ async fn canary_never_leaks() {
         bodies: Vec::new(),
         reveals: Vec::new(),
         reveals_this_minute: 0,
+        previews_this_minute: 0,
         requests: 0,
         vault_events: Vec::new(),
         events_rx,
@@ -754,6 +770,7 @@ async fn canary_never_leaks() {
         // A refused import: its prefix names an environment the project
         // lacks, so apply saves nothing.
         let stg = format!("STG_C{i}_STAGED_TOKEN={c}\n");
+        run.preview_budget().await;
         let r = run
             .call(
                 "unknown env preview",
@@ -1010,6 +1027,7 @@ async fn canary_never_leaks() {
         "vault.value_removed",
         "vault.value_restored",
         "vault.imported",
+        "vault.import_previewed",
         "vault.revealed",
         "vault.reveal_denied",
         "vault.legacy_migrated",

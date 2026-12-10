@@ -778,6 +778,12 @@ async fn note_with_control_characters_refused() {
         format!("tab\t{marker}"),
         format!("bell\u{7}{marker}"),
         format!("{marker}\u{1b}[2J"),
+        // T9: line and paragraph separators and bidi controls, mid-note
+        // (trim would strip them at the ends).
+        format!("a\u{2028}{marker}"),
+        format!("a\u{2029}{marker}"),
+        format!("a\u{202E}{marker}"),
+        format!("a\u{2066}{marker}\u{2069}b"),
     ] {
         let mut k = new_key("PAYMENT_KEY", "secret", "server_only");
         k["note"] = json!(bad);

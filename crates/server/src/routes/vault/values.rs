@@ -10,10 +10,13 @@
 //!   removed or unknown environment is 404.
 //! - **Rows are append-only:** a restore seals version n's value again as a
 //!   new version (`source = restore`); history is never rewritten. A
-//!   tombstone version cannot be restored.
+//!   tombstone version cannot be restored. Restoring a `plain` key needs an
+//!   Owner (C40): its history may hold values from while it was a secret.
 //! - **Reveal** is the only answer carrying a stored value
-//!   ([`RevealedValue`], `Cache-Control: no-store`). A `plain` key's value
-//!   needs no step-up (Owner or Operator); a revealable secret needs the
+//!   ([`RevealedValue`], `Cache-Control: no-store`). A `plain` key's current
+//!   value needs no step-up (Owner or Operator); an earlier version of a
+//!   plain key is 400 (C40: it may date from while the key was a secret);
+//!   a revealable secret needs the
 //!   step-up and the right to write that layer; a write-only secret is 403
 //!   `not_revealable` for everyone, audited `vault.reveal_denied`. 10 a minute
 //!   per user. A value that does not open is 500 with no plaintext, and
@@ -63,6 +66,8 @@ const REVEAL_SECONDS: u32 = 30;
 const VIEWER_NO: &str = "Viewers can't see or change values.";
 const SHARED_NO: &str = "Only an owner can change shared values.";
 const SHARED_REVEAL_NO: &str = "Only an owner can reveal shared values.";
+const PLAIN_RESTORE_NO: &str = "Only an owner can restore an earlier value of a plain key.";
+const PLAIN_OLD_NO: &str = "Only the current value of a plain key can be revealed. Leave out `version`, or pick the newest one.";
 
 /// What a layer check is for; it picks the refusal copy.
 #[derive(Clone, Copy)]
@@ -222,7 +227,7 @@ fn summary(
 
 /// After commit: a secret value is masked at once (spec §5.5), and the
 /// change goes out to subscribers.
-fn after_change(
+async fn after_change(
     state: &AppState,
     project: &ProjectRow,
     key: &KeyRow,
@@ -232,7 +237,7 @@ fn after_change(
     if let Some(v) = plain
         && key.kind == KeyKind::Secret.as_str()
     {
-        state.vault.store.feed_one(v.expose());
+        state.vault.store.feed_one(v.expose()).await;
     }
     state.vault.store.emit(VaultEvent::ValueChanged {
         project: project.slug.clone(),
@@ -319,7 +324,7 @@ pub(crate) async fn set(
     )
     .await?;
     commit(tx).await?;
-    after_change(&state, &project, &key, layer.as_ref(), Some(&plain));
+    after_change(&state, &project, &key, layer.as_ref(), Some(&plain)).await;
     Ok(Json(VaultValueSaved {
         version: written.version,
         message: format!("`{}` saved.", key.name),
@@ -390,7 +395,7 @@ pub(crate) async fn remove(
     )
     .await?;
     commit(tx).await?;
-    after_change(&state, &project, &key, layer.as_ref(), None);
+    after_change(&state, &project, &key, layer.as_ref(), None).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -431,7 +436,7 @@ fn open_row(keys: &Keys, row: &ValueRow) -> Result<SecretValue, ApiError> {
         (status = 200, description = "The new version", body = VaultValueSaved),
         (status = 400, description = "`validation`: a bad query, or version `n` is a removal", body = ErrorBody),
         (status = 401, description = "Not signed in", body = ErrorBody),
-        (status = 403, description = "`secrets_required`, `forbidden` (role or environment) or `ip_blocked`", body = ErrorBody),
+        (status = 403, description = "`secrets_required`, `forbidden` (role, environment, or a plain key and not an owner) or `ip_blocked`", body = ErrorBody),
         (status = 404, description = "No such project, key, environment or version", body = ErrorBody),
         (status = 409, description = "`recovery_kit_required` or `vault_not_set_up`", body = ErrorBody),
         (status = 423, description = "`vault_sealed`", body = ErrorBody),
@@ -455,11 +460,13 @@ pub(crate) async fn restore(
 
     let mut tx = immediate(&state).await?;
     let (project, key, layer) = target(&mut tx, &p, &k, &q.env).await?;
-    may_write(
-        fresh_role(&mut tx, &auth.user).await?,
-        &policy_of(&project)?,
-        layer.as_ref(),
-    )?;
+    let role = fresh_role(&mut tx, &auth.user).await?;
+    may_write(role, &policy_of(&project)?, layer.as_ref())?;
+    // C40: a plain key's history may hold values from while it was a
+    // secret, so bringing one back is the owner's call.
+    if kind_of(&key)? == KeyKind::Plain && role != Role::Owner {
+        return Err(ApiError::forbidden(PLAIN_RESTORE_NO));
+    }
     let env_id = layer.as_ref().map(|e| e.id.as_str());
     let old = value_repo::at_version(&mut tx, &key.id, env_id, from)
         .await
@@ -496,7 +503,7 @@ pub(crate) async fn restore(
     )
     .await?;
     commit(tx).await?;
-    after_change(&state, &project, &key, layer.as_ref(), Some(&plain));
+    after_change(&state, &project, &key, layer.as_ref(), Some(&plain)).await;
     Ok(Json(VaultValueSaved {
         version: written.version,
         message: format!("`{}` restored from version {from}.", key.name),
@@ -590,7 +597,7 @@ pub(crate) async fn versions(
     responses(
         (status = 200, description = "The value, for 30 s", body = RevealedValue,
             headers(("Cache-Control" = String, description = "`no-store`"))),
-        (status = 400, description = "`validation`: a bad query", body = ErrorBody),
+        (status = 400, description = "`validation`: a bad query, or an earlier `version` of a plain key", body = ErrorBody),
         (status = 401, description = "Not signed in", body = ErrorBody),
         (status = 403, description = "`not_revealable` (even for the owner), `secrets_required`, `forbidden` (role or environment) or `ip_blocked`", body = ErrorBody),
         (status = 404, description = "No such project, key, environment or version, or the value was removed", body = ErrorBody),
@@ -641,6 +648,16 @@ pub(crate) async fn reveal(
     }
     let env_id = layer.as_ref().map(|e| e.id.as_str());
     let row = match q.version {
+        // C40: a plain key reveals its current value only.
+        Some(v) if !secret => {
+            let current = value_repo::current(&mut tx, &key.id, env_id)
+                .await
+                .map_err(db_err("vault value: read"))?;
+            if current.as_ref().is_some_and(|c| c.version != v) {
+                return Err(ApiError::validation(PLAIN_OLD_NO));
+            }
+            Ok(current)
+        }
         Some(v) => value_repo::at_version(&mut tx, &key.id, env_id, v).await,
         None => value_repo::current(&mut tx, &key.id, env_id).await,
     }

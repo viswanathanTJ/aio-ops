@@ -5,6 +5,12 @@
 //! - **Preview** parses the text (`aio_ops_vault::import::dotenv`), maps name
 //!   prefixes to environments, classifies new keys and marks each layer
 //!   `add`, `change` or `same` (keyed fingerprint, constant-time compare).
+//!   `same` is shown only where the actor could see the stored value anyway
+//!   (C39): a plain key, or a revealable secret on a layer they may reveal.
+//!   Everywhere else an identical value reads `change`, and the apply writes
+//!   it again as a new version, so neither step is a guessing oracle for a
+//!   write-only secret. 10 previews a minute per user (429), each audited
+//!   `vault.import_previewed` with counts only.
 //!   The answer holds key names, layers and line numbers, never a value, a
 //!   length or a fingerprint. The text waits in [`Pending`] (one per user,
 //!   10 minutes, wiped buffers). A paste is JSON `{text, prefix_map,
@@ -19,8 +25,10 @@
 //!   `server_only_to_client`), then writes the sealed original
 //!   (`vault_imports`), creates new keys, sets every `add`/`change` layer
 //!   through the shared value path (`source = import`) and appends one
-//!   `vault.imported` audit row. After commit, secret values are masked at
-//!   once and each written layer is announced.
+//!   `vault.imported` audit row. After commit, the secret values are masked
+//!   at once with one matcher rebuild (C41) and each written layer is
+//!   announced. Keys dropped since the preview (deleted, so only an owner
+//!   could create them again) are listed in `skipped_keys`.
 //! - **Who:** an Owner, or an Operator when every item lands in one of the
 //!   project's `operator_write_envs` (never `shared`); both with a secrets
 //!   step-up and a ready Vault. Viewers never. Only an Owner creates keys:
@@ -108,6 +116,40 @@ async fn fresh_role(tx: &mut Tx, user: &User) -> Result<Role, ApiError> {
 
 fn policy_of(row: &ProjectRow) -> Result<Policy, ApiError> {
     Policy::from_json(&row.policy).map_err(|e| internal(e, "vault import: policy"))
+}
+
+/// C26 for a revealable secret: an Owner reveals every layer, an Operator
+/// the environments of `operator_write_envs`, a Viewer nothing.
+fn may_reveal_layer(role: Role, policy: &Policy, env: Option<&str>) -> bool {
+    match (role, env) {
+        (Role::Owner, _) => true,
+        (Role::Operator, Some(e)) => policy.operator_write_envs.iter().any(|w| w == e),
+        _ => false,
+    }
+}
+
+/// C39: `same` only where the actor could read the stored value anyway (a
+/// plain key, or a revealable secret on a layer they may reveal); every
+/// other identical value becomes `change` and is written again. Preview and
+/// apply both call it, so the counts, the audit row and the version list
+/// agree and none of them tells a write-only value apart.
+fn hide_same(role: Role, policy: &Policy, known: &Known, plan: &mut ImportPlan) {
+    for item in plan.items.iter_mut().filter(|i| i.op == Op::Same) {
+        let visible =
+            known
+                .keys
+                .get(&item.key)
+                .is_some_and(|row| match KeyKind::parse(&row.kind) {
+                    Some(KeyKind::Plain) => true,
+                    Some(KeyKind::Secret) => {
+                        row.revealable && may_reveal_layer(role, policy, item.env.as_deref())
+                    }
+                    None => false,
+                });
+        if !visible {
+            item.op = Op::Change;
+        }
+    }
 }
 
 /// Spec §7.4: an Owner imports anywhere; an Operator only when every item
@@ -308,6 +350,15 @@ fn op_of(op: Op) -> VaultImportOp {
     }
 }
 
+/// The keys of `needs_owner`, each once, in line order.
+fn skipped_keys(needs_owner: Vec<(String, u32)>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    needs_owner
+        .into_iter()
+        .filter_map(|(k, _)| seen.insert(k.clone()).then_some(k))
+        .collect()
+}
+
 fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
@@ -427,16 +478,23 @@ async fn read_preview(
         (status = 413, description = "`validation`: the text or file is over 256 KiB", body = ErrorBody),
         (status = 422, description = "`not_dotenv` (not UTF-8, or no readable line) or `server_only_to_client`", body = ErrorBody),
         (status = 423, description = "`vault_sealed`", body = ErrorBody),
+        (status = 429, description = "`rate_limited`: 10 previews a minute", body = ErrorBody),
     )
 )]
 pub(crate) async fn preview(
     State(state): State<AppState>,
     RequireSecrets(auth): RequireSecrets,
+    meta: ReqMeta,
     Path(p): Path<String>,
     req: Request,
 ) -> Result<Json<VaultImportPreview>, ApiError> {
     let now = now_unix(&*state.clock);
     not_viewer(&auth)?;
+    state
+        .vault
+        .import_preview
+        .check(&auth.user.id)
+        .map_err(ApiError::rate_limited)?;
     require_ready(&state).await?;
     let (text, raw_map, source) = read_preview(req, &state).await?;
     let parsed = parse_text(&text)?;
@@ -454,7 +512,9 @@ pub(crate) async fn preview(
     drop(parsed);
     let needs_owner = owner_creates(auth.user.role, &known, &mut plan);
     nothing_left(&plan, &needs_owner)?;
-    may_import(auth.user.role, &policy_of(&project)?, &plan)?;
+    let policy = policy_of(&project)?;
+    may_import(auth.user.role, &policy, &plan)?;
+    hide_same(auth.user.role, &policy, &known, &mut plan);
     exposure_guard(&mut c, &known, &plan).await?;
     drop(c);
 
@@ -478,6 +538,28 @@ pub(crate) async fn preview(
             })
         })
         .collect::<Result<Vec<_>, ApiError>>()?;
+    let (added, changed, same) = plan.counts();
+    let mut tx = immediate(&state).await?;
+    audit_in(
+        &state,
+        &mut tx,
+        audit_ctx::entry(
+            "vault.import_previewed",
+            Some(&auth.user),
+            &meta,
+            None,
+            serde_json::json!({
+                "project": project.slug,
+                "source": source.as_str(),
+                "counts": { "add": added, "change": changed, "same": same },
+                "refused_lines": plan.refused_lines.len(),
+                "refused_keys": needs_owner.len(),
+            }),
+            aio_ops_audit::AuditResult::Ok,
+        ),
+    )
+    .await?;
+    commit(tx).await?;
     let id = model::new_id();
     state.vault.imports.put(
         &auth.user.id,
@@ -573,7 +655,9 @@ pub(crate) async fn apply(
             project.slug
         )));
     }
-    may_import(role, &policy_of(&project)?, &plan)?;
+    let policy = policy_of(&project)?;
+    may_import(role, &policy, &plan)?;
+    hide_same(role, &policy, &known, &mut plan);
     exposure_guard(&mut tx, &known, &plan).await?;
 
     let by = format!("user:{}", auth.user.id);
@@ -688,9 +772,12 @@ pub(crate) async fn apply(
     .await?;
     commit(tx).await?;
     drop(pending);
-    for v in &to_mask {
-        state.vault.store.feed_one(v.expose());
-    }
+    // One matcher rebuild for the whole import (C41).
+    state
+        .vault
+        .store
+        .feed_many(to_mask.iter().map(SecretValue::expose))
+        .await;
     drop(to_mask);
     for e in events {
         state.vault.store.emit(e);
@@ -701,6 +788,7 @@ pub(crate) async fn apply(
         added: count(added),
         changed: count(changed),
         same: count(same),
+        skipped_keys: skipped_keys(needs_owner),
         message: format!(
             "Imported {written} value{} into {}.",
             if written == 1 { "" } else { "s" },

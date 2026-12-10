@@ -11,6 +11,7 @@
 //!   secrets that live under the SK answer [`SecretError::Sealed`]; nothing is
 //!   written to the stub.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use aio_ops_audit::{Actor, Audit, AuditEntry, AuditResult, LocalKey};
@@ -72,6 +73,62 @@ struct Inner {
 
 type Hook = Arc<dyn Fn(VaultEvent) + Send + Sync>;
 
+/// The redaction feed's state, shared with the tasks that rebuild the
+/// matcher (ruling C41).
+///
+/// Every change of `fed` and the matcher rebuild that follows it happen
+/// under `rebuild`, an async mutex whose owned guard travels into the
+/// blocking build, so rebuilds run one at a time and in order: no update is
+/// lost and the async worker never runs the build. `fed` (a sync mutex) is
+/// held only to read or swap the list, never across the build.
+struct Feed {
+    known: &'static KnownValues,
+    /// The last values fed to `known`, newest first, so new values can be
+    /// added without decrypting everything again.
+    fed: Mutex<Vec<Zeroizing<String>>>,
+    rebuild: Arc<tokio::sync::Mutex<()>>,
+    /// Matcher rebuilds so far (a read-only count for tests and diagnostics).
+    rebuilds: AtomicU64,
+}
+
+impl Feed {
+    fn new(known: &'static KnownValues) -> Arc<Self> {
+        Arc::new(Self {
+            known,
+            fed: Mutex::new(Vec::new()),
+            rebuild: Arc::new(tokio::sync::Mutex::new(())),
+            rebuilds: AtomicU64::new(0),
+        })
+    }
+
+    fn fed(&self) -> std::sync::MutexGuard<'_, Vec<Zeroizing<String>>> {
+        // Replaced whole under the lock, so a poisoned lock is safe to recover.
+        self.fed.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Remembers `values` and rebuilds the matcher from a copy on the
+    /// blocking pool, still holding `guard`. Returns once the matcher masks
+    /// them. If the caller is cancelled while waiting, the build still
+    /// finishes, and the next rebuild waits for it.
+    async fn install(
+        &self,
+        guard: tokio::sync::OwnedMutexGuard<()>,
+        values: Vec<Zeroizing<String>>,
+    ) {
+        *self.fed() = values.clone();
+        let known = self.known;
+        self.rebuilds.fetch_add(1, Ordering::Relaxed);
+        let built = tokio::task::spawn_blocking(move || {
+            let _serialised = guard;
+            known.replace_source(feed::SOURCE, values);
+        })
+        .await;
+        if let Err(e) = built {
+            tracing::warn!(error = %e, "vault redaction matcher rebuild failed");
+        }
+    }
+}
+
 /// The real secret store. Build it with [`VaultStore::new`] (no I/O), install
 /// it, then call [`VaultStore::start`].
 pub struct VaultStore {
@@ -79,13 +136,10 @@ pub struct VaultStore {
     audit: Arc<Audit>,
     clock: Arc<dyn Clock>,
     stub: LocalSealedStore,
-    known: &'static KnownValues,
     inner: RwLock<Inner>,
     events: broadcast::Sender<VaultEvent>,
     hook: RwLock<Option<Hook>>,
-    /// The last values fed to `known`, newest first, so a single new value
-    /// can be added without decrypting everything again.
-    fed: Mutex<Vec<Zeroizing<String>>>,
+    feed: Arc<Feed>,
 }
 
 fn db_err(e: aio_ops_db::sqlx::Error) -> SecretError {
@@ -163,7 +217,6 @@ impl VaultStore {
             pool,
             audit,
             clock,
-            known: KnownValues::global(),
             inner: RwLock::new(Inner {
                 state: VaultState::NotSetUp,
                 keys: None,
@@ -172,15 +225,22 @@ impl VaultStore {
             }),
             events,
             hook: RwLock::new(None),
-            fed: Mutex::new(Vec::new()),
+            feed: Feed::new(KnownValues::global()),
         }
     }
 
     /// Feeds redaction into `known` instead of the process-wide set.
     #[must_use]
     pub fn with_known(mut self, known: &'static KnownValues) -> Self {
-        self.known = known;
+        self.feed = Feed::new(known);
         self
+    }
+
+    /// How many times this store has rebuilt the redaction matcher (a
+    /// read-only count, for tests and diagnostics).
+    #[must_use]
+    pub fn feed_rebuilds(&self) -> u64 {
+        self.feed.rebuilds.load(Ordering::Relaxed)
     }
 
     // The state is only ever replaced whole, so a poisoned lock is safe to recover.
@@ -615,53 +675,77 @@ impl VaultStore {
     /// Pushes the current secret values to the redaction matcher (spec §5.5);
     /// clears the Vault's source when no keys are loaded. A database failure
     /// keeps the previous set and is logged.
+    ///
+    /// The connection is taken before the rebuild lock (a `put_system`
+    /// caller may hold a connection while it waits for that lock), and the
+    /// lock is held across the scan so a value fed meanwhile is added on top
+    /// of the new set rather than replaced by it.
     pub async fn refresh_feed(&self) {
         let Some(keys) = self.loaded() else {
-            self.install_feed(Vec::new());
+            let guard = self.feed.rebuild.clone().lock_owned().await;
+            self.feed.install(guard, Vec::new()).await;
             return;
         };
-        let collected = match self.pool.acquire().await {
-            Ok(mut c) => {
-                let collected = feed::collect(&mut c, &keys, &self.stub).await;
-                // The scan read every value row once; give the pages it
-                // cached back rather than keep them for the pool's lifetime.
-                if let Err(e) = sqlx::query("PRAGMA shrink_memory").execute(&mut *c).await {
-                    tracing::debug!(error = %e, "sqlite shrink_memory failed");
-                }
-                collected
+        let mut c = match self.pool.acquire().await {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!(error = %db_err(e), "vault redaction feed not refreshed");
+                return;
             }
-            Err(e) => Err(db_err(e)),
         };
+        let guard = self.feed.rebuild.clone().lock_owned().await;
+        let collected = feed::collect(&mut c, &keys, &self.stub).await;
+        // The scan read every value row once; give the pages it cached back
+        // rather than keep them for the pool's lifetime.
+        if let Err(e) = sqlx::query("PRAGMA shrink_memory").execute(&mut *c).await {
+            tracing::debug!(error = %e, "sqlite shrink_memory failed");
+        }
+        drop(c);
         match collected {
-            Ok(values) => self.install_feed(values),
+            Ok(values) => self.feed.install(guard, values).await,
             Err(e) => tracing::warn!(error = %e, "vault redaction feed not refreshed"),
         }
     }
 
-    fn fed(&self) -> std::sync::MutexGuard<'_, Vec<Zeroizing<String>>> {
-        // Replaced whole under the lock, so a poisoned lock is safe to recover.
-        self.fed.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Remembers `values` and hands a copy to the matcher.
-    fn install_feed(&self, values: Vec<Zeroizing<String>>) {
-        let mut fed = self.fed();
-        *fed = values;
-        self.known.replace_source(feed::SOURCE, fed.clone());
-    }
-
     /// Adds one new value to the fed set (newest first, same bounds), so it is
-    /// masked at once without decrypting everything again. The values API
-    /// calls it after committing a secret-kind value.
-    pub fn feed_one(&self, plain: &[u8]) {
-        let mut fed = self.fed();
-        let mut c = feed::Collector::default();
-        c.push(plain);
-        for v in fed.iter() {
-            c.push(v.as_bytes());
+    /// masked once this returns, without decrypting everything again. The
+    /// values API calls it after committing a secret-kind value.
+    pub async fn feed_one(&self, plain: &[u8]) {
+        self.feed_many([plain]).await;
+    }
+
+    /// Adds a batch of new values with one matcher rebuild (ruling C41): the
+    /// import calls it once after its commit. Values the feed never takes
+    /// (too short, too long, not UTF-8) are skipped; with none left nothing
+    /// is rebuilt. The update runs in its own task, so a request dropped
+    /// while it waits for the rebuild lock still gets its values masked.
+    pub async fn feed_many<'a>(&self, values: impl IntoIterator<Item = &'a [u8]>) {
+        let fresh: Vec<Zeroizing<String>> = values
+            .into_iter()
+            .filter(|v| feed::eligible(v))
+            .filter_map(|v| std::str::from_utf8(v).ok())
+            .map(|s| Zeroizing::new(s.to_owned()))
+            .collect();
+        if fresh.is_empty() {
+            return;
         }
-        *fed = c.into_values();
-        self.known.replace_source(feed::SOURCE, fed.clone());
+        let feed = self.feed.clone();
+        let task = tokio::spawn(async move {
+            let guard = feed.rebuild.clone().lock_owned().await;
+            let next = {
+                let fed = feed.fed();
+                let mut c = feed::Collector::default();
+                for v in fresh.iter().chain(fed.iter()) {
+                    c.push(v.as_bytes());
+                }
+                c.into_values()
+            };
+            drop(fresh);
+            feed.install(guard, next).await;
+        });
+        if let Err(e) = task.await {
+            tracing::warn!(error = %e, "vault redaction feed not updated");
+        }
     }
 
     async fn put_vault(
@@ -749,7 +833,7 @@ impl SecretStore for VaultStore {
         if let Some(keys) = self.loaded() {
             let version = self.put_vault(db, &keys, r, &v, created_by).await?;
             // Masked at once (spec §5.5), even before the caller commits.
-            self.feed_one(v.expose());
+            self.feed_one(v.expose()).await;
             return Ok(version);
         }
         if self.state() == VaultState::Sealed || meta::get(db).await.map_err(db_err)?.is_some() {

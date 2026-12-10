@@ -29,11 +29,18 @@ pub const MAX_BYTES: usize = 1 << 20;
 /// build, and every later rebuild would carry it.
 pub const MAX_VALUE_LEN: usize = 8 * 1024;
 
+/// Whether the feed ever takes `plain`: [`MIN_VALUE_LEN`] to
+/// [`MAX_VALUE_LEN`] bytes of UTF-8.
+pub(crate) fn eligible(plain: &[u8]) -> bool {
+    (MIN_VALUE_LEN..=MAX_VALUE_LEN).contains(&plain.len()) && std::str::from_utf8(plain).is_ok()
+}
+
 /// Bounded collector, fed newest first: values under [`MIN_VALUE_LEN`] bytes,
 /// over [`MAX_VALUE_LEN`] bytes or not UTF-8 are skipped, a value larger than
 /// the remaining byte budget is skipped, and collection stops at
 /// [`MAX_VALUES`] values or once the byte budget cannot hold another value.
-/// Both the full refresh and `VaultStore::feed_one` go through it, for
+/// The full refresh, `VaultStore::feed_one` and `VaultStore::feed_many` go
+/// through it, for
 /// project values, system secrets and stub secrets alike.
 #[derive(Default)]
 pub(crate) struct Collector {
@@ -47,11 +54,10 @@ impl Collector {
     }
 
     pub(crate) fn push(&mut self, plain: &[u8]) {
-        if self.full()
-            || plain.len() < MIN_VALUE_LEN
-            || plain.len() > MAX_VALUE_LEN
-            || plain.len() > MAX_BYTES - self.bytes
-        {
+        if !eligible(plain) {
+            return;
+        }
+        if self.full() || plain.len() > MAX_BYTES - self.bytes {
             return;
         }
         // `from_utf8` on the borrowed buffer: no unzeroized copy on the error path.
@@ -109,6 +115,13 @@ fn push_system(out: &mut Collector, skek: &Key32, row: &system::SysRow) {
 /// opened straight into the [`Collector`], so neither every sealed row nor
 /// any plaintext outside the collector is held. Rows that fail to open are
 /// skipped and logged by id.
+///
+/// Live and deleted keys' values (and the stub groups between them) are
+/// read in separate statements, not one snapshot: a write that commits in
+/// between can show in one part and not the other. That is harmless here:
+/// the next refresh corrects it, a value written meanwhile is fed by its own
+/// `feed_one`, and a key deleted in between is fed either way (deleted keys
+/// stay in the feed).
 pub(crate) async fn collect(
     db: &mut SqliteConnection,
     keys: &Keys,

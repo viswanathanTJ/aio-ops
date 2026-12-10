@@ -549,6 +549,9 @@ pub struct VaultImportApplied {
     pub added: u32,
     pub changed: u32,
     pub same: u32,
+    /// Keys in the text that were not written because only an owner can
+    /// create them, including keys deleted since the preview. Each once.
+    pub skipped_keys: Vec<String>,
     /// What to tell the user.
     pub message: String,
 }

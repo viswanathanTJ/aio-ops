@@ -20,6 +20,12 @@ fn check(parts: &[&str]) -> Result<(), CryptoError> {
 /// # Errors
 /// [`CryptoError::BadAad`] for an empty or `|`-containing component, or an
 /// `env_id` of `"shared"` (reserved for `None`).
+///
+/// This `"shared"` sentinel is the AAD's own and is frozen with the format.
+/// It happens to equal the routes' `SHARED` layer name
+/// (`aio_ops_server::routes::vault::projects::SHARED`, the `…/values/shared`
+/// path segment), which is separate: the routes map `shared` to `None`
+/// before calling here, and an environment can never be named `shared`.
 pub fn value(key_id: &str, env_id: Option<&str>, version: u32) -> Result<Vec<u8>, CryptoError> {
     if env_id == Some("shared") {
         return Err(CryptoError::BadAad);

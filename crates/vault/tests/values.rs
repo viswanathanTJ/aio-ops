@@ -171,3 +171,109 @@ async fn set_tombstone_decrypt_round_trip() {
     moved.wrapped_dek = v1.wrapped_dek.clone();
     assert_eq!(decrypt(&keys, &moved).err(), Some(CryptoError::Open));
 }
+
+/// `current_layers` decodes by column index (for speed); this pins every
+/// field to its column with values that all differ, so a reordered SELECT
+/// fails here (C38 review).
+#[tokio::test]
+async fn current_layers_decodes_every_field_from_its_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = aio_ops_db::open(&dir.path().join("t.db")).await.unwrap();
+    let mut c = pool.acquire().await.unwrap();
+    let (_keys, mut k, e) = setup(&mut c).await;
+    // A plain key, so `with_plain` returns the sealed halves too.
+    aio_ops_db::sqlx::query("UPDATE vault_keys SET kind = 'plain' WHERE id = ?")
+        .bind(&k.id)
+        .execute(&mut *c)
+        .await
+        .unwrap();
+    k.kind = "plain".to_owned();
+    aio_ops_db::sqlx::query(
+        "INSERT INTO users (id, username, display_name, role, created_at) \
+         VALUES ('u-writer', 'wanda', 'Wanda', 'owner', 1)",
+    )
+    .execute(&mut *c)
+    .await
+    .unwrap();
+    let row = |id: &str, env: Option<&str>, n: u8| values::NewValue {
+        id: id.to_owned(),
+        key_id: k.id.clone(),
+        env_id: env.map(str::to_owned),
+        version: u32::from(n),
+        ciphertext: vec![n; 3],
+        wrapped_dek: vec![n + 100; 4],
+        mk_id: format!("mk-{n}"),
+        fp: vec![0; 32],
+        is_empty: n == 7,
+        is_placeholder: n == 5,
+        tombstone: false,
+        source: "ui".to_owned(),
+        restored_from_version: None,
+        created_at: 1000 + i64::from(n),
+        created_by: if n == 7 {
+            "user:u-writer".to_owned()
+        } else {
+            format!("cli:{n}")
+        },
+    };
+    values::insert(&mut c, &row("v-shared", None, 5))
+        .await
+        .unwrap();
+    values::insert(&mut c, &row("v-prod", Some(&e.id), 7))
+        .await
+        .unwrap();
+    let mut got = values::current_layers(&mut c, &k.project_id, None, None, true)
+        .await
+        .unwrap();
+    got.sort_by(|a, b| a.id.cmp(&b.id));
+    assert_eq!(got.len(), 2);
+    let (prod, shared) = (&got[0], &got[1]);
+    assert_eq!(
+        (
+            prod.id.as_str(),
+            prod.key_id.as_str(),
+            prod.env_id.as_deref()
+        ),
+        ("v-prod", k.id.as_str(), Some(e.id.as_str()))
+    );
+    assert_eq!(prod.env_slug.as_deref(), Some("prod"));
+    assert_eq!((prod.version, prod.mk_id.as_str()), (7, "mk-7"));
+    assert_eq!(
+        (prod.is_empty, prod.is_placeholder, prod.tombstone),
+        (true, false, false)
+    );
+    assert_eq!(
+        (prod.created_at, prod.created_by.as_str()),
+        (1007, "user:u-writer")
+    );
+    assert_eq!(prod.created_by_name.as_deref(), Some("wanda"));
+    assert_eq!(prod.ciphertext.as_deref(), Some(&[7u8; 3][..]));
+    assert_eq!(prod.wrapped_dek.as_deref(), Some(&[107u8; 4][..]));
+    assert_eq!(
+        (shared.env_id.as_deref(), shared.env_slug.as_deref()),
+        (None, None)
+    );
+    assert_eq!(
+        (shared.is_empty, shared.is_placeholder, shared.version),
+        (false, true, 5)
+    );
+    assert_eq!(shared.created_by_name, None);
+    // Without `with_plain`, no sealed halves.
+    let bare = values::current_layers(&mut c, &k.project_id, None, None, false)
+        .await
+        .unwrap();
+    assert!(
+        bare.iter()
+            .all(|l| l.ciphertext.is_none() && l.wrapped_dek.is_none())
+    );
+    // A tombstone top version is returned as one.
+    let mut t = row("v-tomb", None, 6);
+    t.tombstone = true;
+    t.is_placeholder = false;
+    values::insert(&mut c, &t).await.unwrap();
+    let after = values::current_layers(&mut c, &k.project_id, None, None, false)
+        .await
+        .unwrap();
+    let shared = after.iter().find(|l| l.env_id.is_none()).unwrap();
+    assert_eq!((shared.id.as_str(), shared.tombstone), ("v-tomb", true));
+}
