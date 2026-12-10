@@ -9,7 +9,10 @@
 //! A quoted value may span lines (a PEM key): the lines inside it are part
 //! of the value, never read as lines of their own. An unquoted PEM block
 //! (`-----BEGIN ` through `-----END `) is refused whole, and so is a value
-//! that is only `=` padding. A leading UTF-8 BOM is ignored.
+//! that is only `=` padding, and so is a bare `KEY=` line right after a
+//! refused line (the padded tail of a broken base64 value; elsewhere `KEY=`
+//! is an empty value). A leading UTF-8 BOM is ignored, and a final line
+//! break ends the last line (no empty line follows it).
 //!
 //! A line holding a NUL, or one this codec cannot read, is refused by line
 //! number only (a quote that never closes refuses every line from its
@@ -56,19 +59,31 @@ pub struct Parsed {
 #[must_use]
 pub fn parse(input: &str) -> Parsed {
     let input = input.strip_prefix('\u{feff}').unwrap_or(input);
-    let lines: Vec<&str> = input
-        .split('\n')
-        .map(|l| l.strip_suffix('\r').unwrap_or(l))
-        .collect();
+    // A final line break ends the last line; no empty line follows it.
+    let body = input.strip_suffix('\n').unwrap_or(input);
+    let lines: Vec<&str> = if input.is_empty() {
+        Vec::new()
+    } else {
+        body.split('\n')
+            .map(|l| l.strip_suffix('\r').unwrap_or(l))
+            .collect()
+    };
     let mut slots: Vec<Option<Entry>> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     let mut repeated: HashSet<String> = HashSet::new();
     let mut out = Parsed::default();
     let mut i = 0;
+    let mut after_refused = false;
     while i < lines.len() {
         let first = i;
         let (read, next) = read_entry(&lines, first);
         i = next;
+        let read = read.filter(|r| {
+            !(after_refused
+                && r.as_ref()
+                    .is_some_and(|(k, _)| base64_tail(lines[first], k)))
+        });
+        after_refused = read.is_none();
         let Some(read) = read else {
             out.refused.extend((first..next).map(line_no));
             continue;
@@ -178,6 +193,14 @@ fn read_entry<'a>(lines: &[&'a str], first: usize) -> (Read<'a>, usize) {
 /// An unquoted PEM block's first and last lines.
 const PEM_BEGIN: &str = "-----BEGIN ";
 const PEM_END: &str = "-----END ";
+
+/// True when `line` is a bare `key=` (nothing else, not even spaces): right
+/// after a refused line that is most likely the `=`-padded tail of a broken
+/// base64 value, not a key with an empty value. Every key character is also
+/// a base64url character, so any key counts (`_` included).
+fn base64_tail(line: &str, key: &str) -> bool {
+    line.strip_suffix('=') == Some(key)
+}
 
 /// The 1-based line number of the line at `index`, saturated.
 fn line_no(index: usize) -> u32 {
@@ -513,6 +536,64 @@ mod tests {
         let p = parse(&format!("PEM={begin} x {end}\nAFTER={a}"));
         assert_eq!(p.refused, Vec::<u32>::new());
         assert_eq!(p.entries.len(), 2);
+    }
+
+    /// A text ending in a line break has no line after it: a quote or PEM
+    /// block left open on the last line refuses only real lines.
+    #[test]
+    fn dotenv_trailing_newline_is_no_line() {
+        let a = val("a");
+        let begin = ["-----BEGIN ", "TEST", " BLOCK-----"].concat();
+        for end in ["\n", "\r\n"] {
+            let p = parse(&format!("GOOD={a}{end}OPEN=\"{a}{end}"));
+            assert_eq!(p.refused, vec![2], "{end:?}");
+            assert_eq!(triples(&p), vec![t("GOOD", &a, 1)]);
+            let p = parse(&format!("OPEN='{a}{end}INSIDE={a}{end}"));
+            assert_eq!(p.refused, vec![1, 2], "{end:?}");
+            let p = parse(&format!("OPEN=\"\0{a}{end}"));
+            assert_eq!(p.refused, vec![1], "{end:?}");
+            let p = parse(&format!("PEM={begin}{end}abcd{end}"));
+            assert_eq!(p.refused, vec![1, 2], "{end:?}");
+        }
+        // A blank last line is a real line.
+        let p = parse(&format!("OPEN=\"{a}\n\n"));
+        assert_eq!(p.refused, vec![1, 2]);
+        assert_eq!(parse("\n").refused, Vec::<u32>::new());
+        assert_eq!(parse("").refused, Vec::<u32>::new());
+    }
+
+    /// A bare `word=` right after a refused line is most likely the padded
+    /// tail of a broken base64 value: it is refused (through a run of such
+    /// lines), never turned into a key. Elsewhere `KEY=` stays an empty value.
+    #[test]
+    fn dotenv_base64_tail_after_refused_line() {
+        let a = val("a");
+        let begin = ["-----BEGIN ", "TEST", " BLOCK-----"].concat();
+        let end = ["-----END ", "TEST", " BLOCK-----"].concat();
+        let p = parse(&format!("BAD-KEY={a}\nabcd=\nAb_9=\nNEXT=\nOK={a}"));
+        assert_eq!(p.refused, vec![1, 2, 3, 4]);
+        assert_eq!(triples(&p), vec![t("OK", &a, 5)]);
+        // After a refused unquoted PEM block too.
+        let p = parse(&format!("PEM={begin}\nabcd{a}\n{end}\nwxyz=\nAFTER={a}"));
+        assert_eq!(p.refused, vec![1, 2, 3, 4]);
+        assert_eq!(triples(&p), vec![t("AFTER", &a, 5)]);
+        // Base64 body lines with no `=` are refused, then the tail.
+        let p = parse(&format!("PEM=\"{a}\0\"\nQUJDRA\nwxyz=\nAFTER={a}"));
+        assert_eq!(p.refused, vec![1, 2, 3]);
+        assert_eq!(triples(&p), vec![t("AFTER", &a, 4)]);
+        // Not bare (quoted, spaced, commented or a value): read as usual.
+        let p = parse(&format!(
+            "NO_EQUALS\nQ=\"\"\nNO_EQUALS\nS = \nNO_EQUALS\nC= # note\nNO_EQUALS\nV={a}"
+        ));
+        assert_eq!(p.refused, vec![1, 3, 5, 7]);
+        assert_eq!(
+            triples(&p),
+            vec![t("Q", "", 2), t("S", "", 4), t("C", "", 6), t("V", &a, 8)]
+        );
+        // A blank or comment line in between ends the run.
+        let p = parse("NO_EQUALS\n\nEMPTY=\nNO_EQUALS\n# c\nE2=");
+        assert_eq!(p.refused, vec![1, 4]);
+        assert_eq!(triples(&p), vec![t("EMPTY", "", 3), t("E2", "", 6)]);
     }
 
     #[test]
