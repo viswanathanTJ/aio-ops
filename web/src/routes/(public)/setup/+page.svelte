@@ -47,6 +47,8 @@
   let codes = $state<string[]>([]);
   /** An earlier visit acknowledged the codes and downloaded the kit; the codes are gone from this browser. */
   let saved = $state(false);
+  /** The codes on screen replaced a set an earlier visit generated (and may have saved). */
+  let replaced = $state(false);
   let acked = $state(false);
   let kitSaved = $state(false);
   let serverAck = $state(false);
@@ -93,10 +95,12 @@
   async function prepareRecovery() {
     if (saved || codes.length > 0) return;
     recoveryError = null;
+    const hadSet = setup?.recovery_generated ?? false;
     try {
       const fresh = (await call<RecoveryCodesBody>('POST', '/api/setup/recovery/generate')).codes;
       // A new set clears the server's acknowledgement and kit record: start over here too.
       acked = kitSaved = serverAck = serverKit = false;
+      replaced = hadSet;
       codes = fresh;
     } catch (e) {
       recoveryError = await failure(e);
@@ -306,6 +310,8 @@
         <Recovery
           {codes}
           {saved}
+          {replaced}
+          passkeys={setup?.passkeys.length ?? 0}
           {acked}
           {busy}
           {canFinish}

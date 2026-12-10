@@ -37,4 +37,11 @@ describe('PasskeyList add', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Too many passkeys.');
     expect(startRegistration).not.toHaveBeenCalled();
   });
+
+  it('shows the network copy when the server cannot be reached', async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    render(PasskeyList, { passkeys: [], onchange: () => {} });
+    await fireEvent.click(screen.getByRole('button', { name: new RegExp(en['passkeys.add']) }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(en['error.network']);
+  });
 });

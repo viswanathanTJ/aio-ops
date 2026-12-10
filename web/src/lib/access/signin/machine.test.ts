@@ -203,11 +203,11 @@ describe('sign-in machine', () => {
   });
 
   it('an expired password-step ticket goes back to the password view', async () => {
-    const expired = () => new SigninFailure(401, 'unauthorized', 'Sign in to continue.', null);
+    const expired = () => new SigninFailure(401, 'ticket_expired', 'Your sign-in timed out. Start again.', null);
     const { call, calls } = transport({
       '/api/auth/password': [{ ticket: 'tk', methods: ['totp', 'recovery'] }, { ticket: 'tk2', methods: ['recovery'] }],
       '/api/auth/totp': [expired()],
-      '/api/auth/recovery': [expired(), expired()]
+      '/api/auth/recovery': [expired(), mismatch()]
     });
     const m = createSigninMachine(call);
     await m.submitPassword('owner', 'pw');
@@ -216,6 +216,7 @@ describe('sign-in machine', () => {
     expect(m.direction).toBe('back');
     expect(m.hasTicket).toBe(false);
     expect(m.message).toBe(en['access.signin.expired']);
+    expect(m.message).toBe('Your sign-in timed out. Start again.');
     // Same on the recovery view after the password step.
     await m.submitPassword('owner', 'pw');
     expect(m.view).toBe('rec');
@@ -228,6 +229,54 @@ describe('sign-in machine', () => {
     expect(m.view).toBe('rec');
     expect(m.message).toBe(en['access.signin.mismatch']);
     expect(calls.map(([p]) => p)).toContain('/api/auth/recovery');
+  });
+
+  it('only the ticket_expired code drops the ticket, whatever a 401 says', async () => {
+    const { call } = transport({
+      '/api/auth/password': [{ ticket: 'tk', methods: ['totp'] }],
+      '/api/auth/totp': [new SigninFailure(401, 'unauthorized', 'Sign in to continue.', null), signedIn]
+    });
+    const m = createSigninMachine(call);
+    await m.submitPassword('owner', 'pw');
+    await m.submitTotp('000000');
+    expect(m.view).toBe('totp');
+    expect(m.hasTicket).toBe(true);
+    expect(m.message).toBe(en['access.signin.mismatch']);
+    await m.submitTotp('123456');
+    expect(goto).toHaveBeenCalledWith('/');
+  });
+
+  it('says "1 try left" for the last try', async () => {
+    const { call } = transport({
+      '/api/auth/password': [{ ticket: 'tk', methods: ['totp'] }],
+      '/api/auth/totp': [new SigninFailure(401, 'unauthorized', "That didn't match. 1 try left.", null)]
+    });
+    const m = createSigninMachine(call);
+    await m.submitPassword('owner', 'pw');
+    await m.submitTotp('000000');
+    expect(m.message).toBe(en['access.signin.triesLeftOne']);
+  });
+
+  it('a passkey-only account says to use the passkey, on the main view', async () => {
+    const { call } = transport({ '/api/auth/password': [{ ticket: 'tk', methods: ['passkey'] }] });
+    const m = createSigninMachine(call);
+    m.view = 'pw';
+    await m.submitPassword('owner', 'pw');
+    expect(m.view).toBe('main');
+    expect(m.hasTicket).toBe(false);
+    expect(m.message).toBe(en['access.signin.passkeyOnly']);
+  });
+
+  it('runs no call until ready', async () => {
+    const { call, calls } = transport({ '/api/auth/password': [{ ticket: 'tk', methods: ['totp'] }] });
+    const m = createSigninMachine(call);
+    m.ready = false;
+    await m.submitPassword('owner', 'pw');
+    await m.signInWithPasskey();
+    expect(calls).toEqual([]);
+    m.ready = true;
+    await m.submitPassword('owner', 'pw');
+    expect(m.view).toBe('totp');
   });
 
   it('a network failure shows the network copy', async () => {

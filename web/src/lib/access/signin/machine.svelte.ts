@@ -39,16 +39,26 @@ class PasskeyRejected extends Error {
 /** "That didn't match. {n} tries left." when the server's message carries a count, else the plain copy. */
 function totpMismatch(message: string): string {
   const n = /(\d+)\s+tr(?:y|ies)\s+left/i.exec(message)?.[1];
-  return n ? t('access.signin.triesLeft', { n }) : t('access.signin.mismatch');
+  if (!n) return t('access.signin.mismatch');
+  return Number(n) === 1 ? t('access.signin.triesLeftOne') : t('access.signin.triesLeft', { n });
 }
 
 /**
- * Whether a 401 is a wrong code rather than a dead ticket. Both are `unauthorized`; only the wrong
- * code carries the server's mismatch copy ("That didn't match. …", `ApiError::mismatch`), so the
- * test keys on that prefix and never on the wording of the expiry message.
+ * After signing in (or on finding a live session): `next` (a same-origin path checked by `safeNext`)
+ * when it routes, else the dashboard.
  */
-function isMismatch(message: string): boolean {
-  return message.startsWith("That didn't match");
+export async function goOn(next: string | null | undefined): Promise<void> {
+  // resolve() takes route ids only, so `next` goes to goto() as it is.
+  if (next) {
+    try {
+      // eslint-disable-next-line svelte/no-navigation-without-resolve
+      await goto(next);
+      return;
+    } catch {
+      // An unknown route or an outside URL: the session is live, so go home instead.
+    }
+  }
+  await goto(resolve('/(app)'));
 }
 
 /**
@@ -65,6 +75,9 @@ export function createSigninMachine(call: SigninCall = signinPost, opts: { next?
   let otherOpen = $state(false);
   let retryAfterS = $state(0);
   let ticket = $state<string | null>(null);
+  // While false no call runs: the page holds it false until the session (and with it any CSRF
+  // token) has loaded.
+  let ready = $state(true);
   // Plain, not state: set before the first await, so a second click in the same frame sees it.
   let inFlight = false;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -110,8 +123,8 @@ export function createSigninMachine(call: SigninCall = signinPost, opts: { next?
     } else if (e.code === 'rate_limited' || e.status === 429) {
       show('rate');
       countdown(wait ?? RATE_DEFAULT_S);
-    } else if (e.status === 401 && ticket && (context === 'totp' || context === 'rec') && !isMismatch(e.serverMessage)) {
-      // The password-step ticket ran out (or was used): the password has to be entered again.
+    } else if (e.code === 'ticket_expired') {
+      // The password-step ticket ran out (or was used): the password has to be entered again (C2).
       ticket = null;
       show('pw', 'back');
       message = t('access.signin.expired');
@@ -124,7 +137,7 @@ export function createSigninMachine(call: SigninCall = signinPost, opts: { next?
 
   /** Runs one sign-in call: busy throughout, and never two at once. */
   async function run(context: 'passkey' | 'pw' | 'totp' | 'rec', action: () => Promise<void>) {
-    if (inFlight) return;
+    if (inFlight || !ready) return;
     inFlight = true;
     busy = true;
     message = null;
@@ -142,18 +155,7 @@ export function createSigninMachine(call: SigninCall = signinPost, opts: { next?
   async function done(signedIn: SignedIn, viaRecovery = false) {
     setSignedIn(signedIn);
     if (viaRecovery) sessionStorage.setItem('aio.recoveryLeft', String(signedIn.recovery_codes_left));
-    const next = opts.next;
-    // `next` is a same-origin path checked by `safeNext`; resolve() takes route ids only.
-    if (next) {
-      try {
-        // eslint-disable-next-line svelte/no-navigation-without-resolve
-        await goto(next);
-        return;
-      } catch {
-        // An unknown route or an outside URL: the session is live, so go home instead.
-      }
-    }
-    await goto(resolve('/(app)'));
+    await goOn(opts.next);
   }
 
   return {
@@ -169,6 +171,13 @@ export function createSigninMachine(call: SigninCall = signinPost, opts: { next?
     },
     get busy() {
       return busy;
+    },
+    /** Whether the session has loaded, so the sign-in actions may run (set by the page). */
+    get ready() {
+      return ready;
+    },
+    set ready(v: boolean) {
+      ready = v;
     },
     get message() {
       return message;
@@ -215,9 +224,10 @@ export function createSigninMachine(call: SigninCall = signinPost, opts: { next?
         if (res.methods.includes('totp')) show('totp');
         else if (res.methods.includes('recovery')) show('rec');
         else {
-          // Only a passkey finishes this account: the main view offers it.
+          // Only a passkey finishes this account: say so on the main view, which offers it.
           ticket = null;
           show('main', 'back');
+          message = t('access.signin.passkeyOnly');
         }
       });
     },

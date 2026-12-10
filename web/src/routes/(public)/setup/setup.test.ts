@@ -307,6 +307,52 @@ describe('setup page', () => {
     expect(button(en['access.setup.recovery.finish'])).toBeDisabled();
   });
 
+  it('codes that replace an earlier set say the old ones no longer work', async () => {
+    serve({ ...base, owner, passkeys: [passkey], recovery_generated: true }, [codesOf('RP')]);
+    render(Page);
+    await waitFor(() => expect(screen.getByText('RP0000-ABCDE')).toBeVisible());
+    expect(screen.getByText(en['access.setup.recovery.replaced'])).toBeVisible();
+  });
+
+  it('first codes carry no replaced warning', async () => {
+    serve({ ...base, owner, passkeys: [passkey] }, [codesOf('FS')]);
+    render(Page);
+    await waitFor(() => expect(screen.getByText('FS0000-ABCDE')).toBeVisible());
+    expect(screen.queryByText(en['access.setup.recovery.replaced'])).toBeNull();
+  });
+
+  it('the recovery screen counts the passkeys on the account', async () => {
+    serve({ ...base, owner, passkeys: [passkey] }, [codesOf('PK')]);
+    const one = render(Page);
+    await waitFor(() => expect(screen.getByText('PK0000-ABCDE')).toBeVisible());
+    expect(screen.getByText(en['access.setup.recovery.passkeyOne'].replace('{n}', '1'))).toBeVisible();
+    one.unmount();
+    fetchMock.mockReset();
+    serve({ ...base, owner, passkeys: [passkey, { ...passkey, id: 'p2' }] }, [codesOf('PM')]);
+    render(Page);
+    await waitFor(() => expect(screen.getByText('PM0000-ABCDE')).toBeVisible());
+    expect(screen.getByText(en['access.setup.recovery.passkeyMany'].replace('{n}', '2'))).toBeVisible();
+  });
+
+  it('a failed generate offers Try again, which shows the codes', async () => {
+    let failOnce = true;
+    serve({ ...base, owner, passkeys: [passkey] }, [codesOf('TA')], (route) => {
+      if (route === 'POST /api/setup/recovery/generate' && failOnce) {
+        failOnce = false;
+        return json(500, { error: 'internal', message: 'Something went wrong on the server.' });
+      }
+      return undefined;
+    });
+    render(Page);
+    const retry = await screen.findByRole('button', { name: en['access.setup.recovery.retry'] });
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    await fireEvent.click(retry);
+    await waitFor(() => expect(screen.getByText('TA0000-ABCDE')).toBeVisible());
+    expect(screen.queryByRole('button', { name: en['access.setup.recovery.retry'] })).toBeNull();
+    expect(posts()).toEqual(['POST /api/setup/recovery/generate', 'POST /api/setup/recovery/generate']);
+    expect(screen.queryByText(en['access.setup.recovery.replaced'])).toBeNull();
+  });
+
   it('resume with codes saved and kit downloaded keeps them and allows Finish', async () => {
     serve({ ...allDone });
     render(Page);

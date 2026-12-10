@@ -45,7 +45,7 @@
   </Field>
   {#if m.message}<Note kind="bad">{m.message}</Note>{/if}
   <div class="actions">
-    <Button type="submit" busy={m.busy}>{t('access.signin.continue')}</Button>
+    <Button type="submit" busy={m.busy} disabled={!m.ready}>{t('access.signin.continue')}</Button>
     <Button variant="link" onclick={() => m.back()}>{t('access.signin.usePasskey')}</Button>
   </div>
 </form>
