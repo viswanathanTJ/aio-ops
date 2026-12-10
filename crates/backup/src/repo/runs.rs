@@ -279,3 +279,22 @@ pub async fn settle_pending(
     .await?
     .rows_affected())
 }
+
+/// The plan's most recently queued run, other than `run_id`, that has
+/// finished (runs skipped as `already running` are not counted).
+pub async fn previous_finished(
+    db: &mut SqliteConnection,
+    plan_id: &str,
+    run_id: &str,
+) -> Result<Option<RunRow>> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLS} FROM backup_runs WHERE plan_id = ? AND id != ? \
+         AND state NOT IN ('queued', 'running') \
+         AND COALESCE(skip_reason, '') != 'already running' \
+         ORDER BY rowid DESC LIMIT 1"
+    )))
+    .bind(plan_id)
+    .bind(run_id)
+    .fetch_optional(db)
+    .await?)
+}

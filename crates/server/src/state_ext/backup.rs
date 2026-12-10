@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use aio_ops_backup::agent::{AgentFailure, AgentPort, BoxFuture};
 use aio_ops_backup::nonce::NonceRegistry;
-use aio_ops_backup::run::RunCtx;
+use aio_ops_backup::run::{AGENT_DATA_DIR, RunCtx};
 use aio_ops_backup::socket::{self, ServeOptions, WorkerJobs};
 use aio_ops_hub::Hub;
 use aio_ops_proto::backup::{BackupOp, BackupResult};
@@ -80,6 +80,7 @@ impl BackupExt {
             installed.jobs.clone(),
             core.clock.clone(),
             core.config.data_dir.clone(),
+            AGENT_DATA_DIR.into(),
         )
         .with_worker_flag(worker_available.clone());
         Ok(Self {

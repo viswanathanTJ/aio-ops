@@ -3,9 +3,9 @@
 
 use std::path::Path;
 
-use aio_ops_backup::run::{self, TICK_EVERY};
+use aio_ops_backup::run::{self, AGENT_DATA_DIR, TICK_EVERY};
 use aio_ops_backup::socket::{self, SOCKET_PATH, WORKER_USER};
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::AppState;
 
@@ -13,6 +13,17 @@ use crate::AppState;
 /// worker protocol on it. Never fails startup: without the worker user or
 /// the socket, runs fail with `worker_unavailable`, and this is logged once.
 pub async fn startup(state: &AppState) -> anyhow::Result<()> {
+    // The agent binds the self copy and the local key from fixed paths
+    // under /var/lib/aio-ops. Another data dir is not a reason to refuse to
+    // start (the rest of the server works); self runs fail with
+    // `data_dir_unsupported` instead, and this says why once.
+    if !state.backup.run.data_dir_supported() {
+        error!(
+            data_dir = %state.config.data_dir.display(),
+            expected = AGENT_DATA_DIR,
+            "the self-backup needs data_dir = /var/lib/aio-ops; self backups are disabled"
+        );
+    }
     let identity = match socket::worker_identity() {
         Ok(Some(id)) => id,
         Ok(None) => {

@@ -57,6 +57,8 @@ struct Recorder {
     copies_seen: AtomicUsize,
     /// When set, `WorkerStart` is refused with this reason.
     refuse_start: Mutex<Option<String>>,
+    /// When set, every op fails as if the agent socket were down.
+    down: std::sync::atomic::AtomicBool,
 }
 
 impl Recorder {
@@ -93,6 +95,9 @@ impl AgentPort for Recorder {
     fn call(&self, op: BackupOp) -> BoxFuture<'_, Result<BackupResult, AgentFailure>> {
         Box::pin(async move {
             self.ops.lock().unwrap().push(op.clone());
+            if self.down.load(Ordering::SeqCst) {
+                return Err(AgentFailure::Unavailable("the agent socket is down".into()));
+            }
             match &op {
                 BackupOp::SelfCopyPrepare { job_id } => {
                     std::fs::create_dir_all(self.data_dir.join("self-copy").join(job_id)).unwrap();
@@ -184,6 +189,8 @@ struct T {
     rec: Arc<Recorder>,
     sink: Arc<CountingSink>,
     ctx: RunCtx,
+    /// The instance repo key (a known secret for redaction checks).
+    repo_key: String,
 }
 
 /// Short bounds so a worker that never connects fails fast.
@@ -220,6 +227,7 @@ async fn setup() -> T {
         phases: Mutex::new(HashMap::new()),
         copies_seen: AtomicUsize::new(0),
         refuse_start: Mutex::new(None),
+        down: std::sync::atomic::AtomicBool::new(false),
     });
     let mut ctx = RunCtx::new(
         st.db.clone(),
@@ -228,6 +236,8 @@ async fn setup() -> T {
         st.backup.nonces.clone(),
         st.backup.jobs.clone(),
         clock.clone(),
+        dir.path().to_owned(),
+        // The agent's binds use the same (temp) data dir in this harness.
         dir.path().to_owned(),
     );
     ctx.limits = TEST_LIMITS;
@@ -240,6 +250,7 @@ async fn setup() -> T {
         .await
         .unwrap();
     drop(c);
+    let repo_key = key;
     T {
         _dir: dir,
         st,
@@ -249,6 +260,7 @@ async fn setup() -> T {
         rec,
         sink,
         ctx,
+        repo_key,
     }
 }
 
@@ -701,18 +713,231 @@ async fn local_key_excluded_by_default() {
 }
 
 #[tokio::test]
-async fn no_destination_fails_without_agent_call() {
+async fn no_destination_skips_and_warns_once() {
     let t = setup().await;
-    let run_id = queue(&t, RunTrigger::Manual).await;
-    let state = run::execute(&t.ctx, &run_id).await;
-    assert_eq!(state, RunState::Failed);
-    let run = get_run(&t, &run_id).await;
-    assert_eq!(run.error.as_deref(), Some("no_destination"));
-    assert_eq!(run.agent_job_id, None);
+    // Two nightly runs with no destination: skipped, no agent call, one
+    // Warning (on entering the state), no backup.failed.
+    for _ in 0..2 {
+        let run_id = queue(&t, RunTrigger::Schedule).await;
+        assert_eq!(run::execute(&t.ctx, &run_id).await, RunState::Skipped);
+        let run = get_run(&t, &run_id).await;
+        assert_eq!(run.skip_reason.as_deref(), Some("no_destination"));
+        assert_eq!(run.error, None);
+        assert_eq!(run.agent_job_id, None);
+    }
     assert!(t.rec.ops().is_empty(), "{:?}", t.rec.ops());
     assert_eq!(t.fake.requests("Backup.WorkerStart"), 0);
     assert_eq!(t.fake.requests("Backup.BackupRoots"), 0);
-    assert_eq!(t.sink.count("backup.failed"), 1);
+    assert_eq!(t.sink.count("backup.no_destination"), 1);
+    assert_eq!(t.sink.count("backup.failed"), 0);
+    let ev = t.sink.events.lock().unwrap().clone();
+    let ev = ev.iter().find(|e| e.0 == "backup.no_destination").unwrap();
+    assert_eq!(ev.2, Severity::Warning);
+    assert_eq!(ev.1, "aio-ops-self");
+
+    // A destination is added, a run works, then the destination goes: one
+    // more Warning.
+    let local = add_local(&t.st.db, "aio-ops", "local-default").await;
+    let r = queue(&t, RunTrigger::Schedule).await;
+    let (state, _) = execute_with(&t, &r, vec![saved(vec![]).1]).await;
+    assert_eq!(state, RunState::Succeeded);
+    let mut c = t.st.db.acquire().await.unwrap();
+    plans::add_destination(&mut c, SELF_PLAN_ID, &local, false)
+        .await
+        .unwrap();
+    drop(c);
+    let r = queue(&t, RunTrigger::Schedule).await;
+    assert_eq!(run::execute(&t.ctx, &r).await, RunState::Skipped);
+    assert_eq!(t.sink.count("backup.no_destination"), 2);
+}
+
+#[tokio::test]
+async fn unsupported_data_dir_fails_without_agent_call() {
+    let mut t = setup().await;
+    add_local(&t.st.db, "aio-ops", "local-default").await;
+    t.ctx.agent_data_dir = PathBuf::from("/var/lib/aio-ops");
+    assert!(!t.ctx.data_dir_supported());
+    let run_id = queue(&t, RunTrigger::Manual).await;
+    assert_eq!(run::execute(&t.ctx, &run_id).await, RunState::Failed);
+    let run = get_run(&t, &run_id).await;
+    assert_eq!(run.error.as_deref(), Some("data_dir_unsupported"));
+    assert!(t.rec.ops().is_empty());
+}
+
+#[tokio::test]
+async fn agent_unavailable_keeps_the_overdue_run() {
+    let t = setup().await;
+    add_local(&t.st.db, "aio-ops", "local-default").await;
+    let due = now(&t) - 3_600;
+    let mut c = t.st.db.acquire().await.unwrap();
+    plans::set_next_run_at(&mut c, SELF_PLAN_ID, Some(due))
+        .await
+        .unwrap();
+    drop(c);
+    let next_run_at = || async {
+        let mut c = t.st.db.acquire().await.unwrap();
+        plans::next_run_at(&mut c, SELF_PLAN_ID)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let schedule_runs = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM backup_runs WHERE \"trigger\" = 'schedule'",
+        )
+        .fetch_one(&t.st.db)
+        .await
+        .unwrap()
+    };
+
+    // Boot: the agent socket is not up yet.
+    t.rec.down.store(true, Ordering::SeqCst);
+    assert_eq!(run::tick(&t.ctx).await, Tick::Unavailable);
+    let mut c = t.st.db.acquire().await.unwrap();
+    let queued = runs::claim_next_queued(&mut c, now(&t)).await.unwrap();
+    drop(c);
+    // (Claiming here is only a probe: put it back.)
+    let queued = queued.expect("the run stays queued");
+    let mut c = t.st.db.acquire().await.unwrap();
+    runs::requeue(&mut c, &queued.id).await.unwrap();
+    drop(c);
+    assert_eq!(next_run_at().await, due, "next_run_at waits for a real run");
+    assert_eq!(t.sink.count("backup.failed"), 0);
+
+    // Inside the back-off: no new run, no agent call.
+    let calls = t.rec.ops().len();
+    assert_eq!(run::tick(&t.ctx).await, Tick::Idle);
+    assert_eq!(t.rec.ops().len(), calls);
+    assert_eq!(schedule_runs().await, 1);
+
+    // The agent is up: exactly one run executes, and only now does the
+    // schedule move on.
+    t.clock.advance(300);
+    t.rec.down.store(false, Ordering::SeqCst);
+    let sock = t.sock.clone();
+    let w = tokio::spawn(async move { FakeWorker::for_socket(&sock, vec![saved(vec![]).1]).await });
+    let ticked = run::tick(&t.ctx).await;
+    w.await.unwrap().unwrap();
+    assert_eq!(ticked, Tick::Ran(queued.id.clone(), RunState::Succeeded));
+    assert_eq!(schedule_runs().await, 1);
+    assert_eq!(t.rec.worker_starts().len(), 1);
+    assert!(next_run_at().await > now(&t));
+    assert_eq!(run::tick(&t.ctx).await, Tick::Idle);
+    assert_eq!(schedule_runs().await, 1);
+}
+
+#[tokio::test]
+async fn worker_socket_not_served_keeps_the_run_queued() {
+    let mut t = setup().await;
+    add_local(&t.st.db, "aio-ops", "local-default").await;
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ctx = std::mem::replace(
+        &mut t.ctx,
+        RunCtx::new(
+            t.st.db.clone(),
+            t.rec.clone(),
+            Hub::new(),
+            t.st.backup.nonces.clone(),
+            t.st.backup.jobs.clone(),
+            t.clock.clone(),
+            PathBuf::new(),
+            PathBuf::new(),
+        ),
+    );
+    let mut ctx = ctx.with_worker_flag(flag.clone());
+    ctx.limits = TEST_LIMITS;
+    let run_id = queue(&t, RunTrigger::Manual).await;
+    assert_eq!(run::tick(&ctx).await, Tick::Unavailable);
+    assert_eq!(get_run(&t, &run_id).await.state, RunState::Queued);
+    assert!(t.rec.ops().is_empty());
+}
+
+#[tokio::test]
+async fn secrets_in_worker_errors_never_reach_runs_or_events() {
+    let t = setup().await;
+    let local = add_local(&t.st.db, "aio-ops", "local-default").await;
+    let extra = add_local(&t.st.db, "extra", "Second disk").await;
+    let key = t.repo_key.clone();
+    let leak = format!(
+        "upload failed: key={key} at https://ops:{key}@s3.example.com/b?X-Amz-Signature={key}"
+    );
+    let run_id = queue(&t, RunTrigger::Manual).await;
+    let (state, _) =
+        execute_with(&t, &run_id, vec![failed(&leak, false), failed(&leak, true)]).await;
+    assert_eq!(state, RunState::Failed);
+    let run = get_run(&t, &run_id).await;
+    let d = run_dests(&t, &run_id).await;
+    let mut c = t.st.db.acquire().await.unwrap();
+    let auth_error = destinations::get(&mut c, &extra)
+        .await
+        .unwrap()
+        .unwrap()
+        .auth_error
+        .unwrap_or_default();
+    drop(c);
+    let events = format!("{:?}", t.sink.events.lock().unwrap());
+    for (what, text) in [
+        ("run error", run.error.clone().unwrap()),
+        ("local error", d[&local].error.clone().unwrap()),
+        ("extra error", d[&extra].error.clone().unwrap()),
+        ("auth_error", auth_error),
+        ("events", events),
+    ] {
+        assert!(
+            !text.contains(&key),
+            "the repo key leaked into {what}: {text}"
+        );
+    }
+    assert!(run.error.unwrap().contains("s3.example.com"));
+}
+
+#[tokio::test]
+async fn a_crash_mid_run_keeps_the_reported_results() {
+    let t = setup().await;
+    let a = add_local(&t.st.db, "aio-ops", "local-default").await;
+    let b = add_local(&t.st.db, "extra", "Second disk").await;
+    let run_id = queue(&t, RunTrigger::Schedule).await;
+    let (saved_a, outcome_a) = saved(vec![]);
+    // The worker reports A, then stays connected while B "runs".
+    let worker = tokio::spawn(manual_worker(
+        t.st.db.clone(),
+        t.sock.clone(),
+        run_id.clone(),
+        vec![outcome_a],
+        Some(Duration::from_secs(30)),
+    ));
+    // The server "crashes" once A's result is in the database.
+    tokio::select! {
+        _ = run::execute(&t.ctx, &run_id) => panic!("the run should still be going"),
+        () = async {
+            loop {
+                if run_dests(&t, &run_id).await.get(&a).is_some_and(|r| r.state == DestState::Ok) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        } => {}
+    }
+    worker.abort();
+    assert_eq!(get_run(&t, &run_id).await.state, RunState::Running);
+    assert!(snaps(&t).await.iter().any(|s| s.restic_id == saved_a));
+
+    // After the restart.
+    let job = get_run(&t, &run_id).await.agent_job_id.unwrap();
+    t.rec.phases.lock().unwrap().insert(job, JobPhase::Unknown);
+    assert_eq!(run::recover(&t.ctx).await, 1);
+    let run = get_run(&t, &run_id).await;
+    assert_eq!(run.state, RunState::Failed);
+    assert_eq!(run.error.as_deref(), Some("interrupted"));
+    let d = run_dests(&t, &run_id).await;
+    assert_eq!(d[&a].state, DestState::Ok);
+    assert_eq!(d[&a].snapshot_id.as_deref(), Some(saved_a.as_str()));
+    assert_eq!(d[&b].state, DestState::Failed);
+    assert_eq!(d[&b].error.as_deref(), Some("interrupted"));
+    let s = snaps(&t).await;
+    let row = s.iter().find(|s| s.restic_id == saved_a).unwrap();
+    assert_eq!(row.run_id.as_deref(), Some(run_id.as_str()));
+    assert!(row.tags.contains(&format!("run:{run_id}")));
 }
 
 #[tokio::test]
@@ -955,53 +1180,68 @@ async fn busy_agent_keeps_the_run_queued_and_backs_off() {
     assert_eq!(t.rec.worker_starts().len(), 2);
 }
 
-#[tokio::test]
-async fn worker_exit_without_done_fails_the_run_but_caches_the_snapshot() {
+/// A hand-driven worker for `run_id`: presents the nonce, takes the spec,
+/// reports `outcomes` for the first destinations in order, then either
+/// holds the stream open for `hold` or drops it at once. Never sends `Done`.
+async fn manual_worker(
+    db: SqlitePool,
+    sock: PathBuf,
+    run_id: String,
+    outcomes: Vec<DestOutcome>,
+    hold: Option<Duration>,
+) {
     use aio_ops_backup::worker_proto::{ServerMsg, WorkerMsg, read_frame, write_frame};
     use aio_ops_proto::secret::SecretBytes;
 
+    // The job id is the run's agent job, recorded before the start.
+    let job = loop {
+        let j: Option<String> =
+            sqlx::query_scalar("SELECT agent_job_id FROM backup_runs WHERE id = ?")
+                .bind(&run_id)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        if let Some(j) = j {
+            break j;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let nonce = aio_ops_test_support::fake_worker::wait_nonce(&job, Duration::from_secs(10))
+        .await
+        .unwrap();
+    let mut s = tokio::net::UnixStream::connect(&sock).await.unwrap();
+    let hello = WorkerMsg::Hello {
+        nonce: SecretBytes::from(nonce.expose()),
+    };
+    write_frame(&mut s, &hello).await.unwrap();
+    let Some(ServerMsg::Job(spec)) = read_frame::<_, ServerMsg>(&mut s).await.unwrap() else {
+        panic!("no job spec");
+    };
+    for (d, outcome) in spec.destinations.iter().zip(outcomes) {
+        let result = WorkerMsg::DestResult {
+            dest_id: d.dest_id.clone(),
+            outcome,
+        };
+        write_frame(&mut s, &result).await.unwrap();
+    }
+    if let Some(h) = hold {
+        tokio::time::sleep(h).await;
+    }
+}
+
+#[tokio::test]
+async fn worker_exit_without_done_fails_the_run_but_caches_the_snapshot() {
     let t = setup().await;
     let local = add_local(&t.st.db, "aio-ops", "local-default").await;
     let run_id = queue(&t, RunTrigger::Manual).await;
-    let (db, sock, rid_saved) = (t.st.db.clone(), t.sock.clone(), saved(vec![]));
-    let restic = rid_saved.0.clone();
-    let worker = tokio::spawn({
-        let run_id = run_id.clone();
-        async move {
-            // The job id is the run's agent job, recorded before the start.
-            let job = loop {
-                let j: Option<String> =
-                    sqlx::query_scalar("SELECT agent_job_id FROM backup_runs WHERE id = ?")
-                        .bind(&run_id)
-                        .fetch_one(&db)
-                        .await
-                        .unwrap();
-                if let Some(j) = j {
-                    break j;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            };
-            let nonce =
-                aio_ops_test_support::fake_worker::wait_nonce(&job, Duration::from_secs(10))
-                    .await
-                    .unwrap();
-            let mut s = tokio::net::UnixStream::connect(&sock).await.unwrap();
-            let hello = WorkerMsg::Hello {
-                nonce: SecretBytes::from(nonce.expose()),
-            };
-            write_frame(&mut s, &hello).await.unwrap();
-            let Some(ServerMsg::Job(spec)) = read_frame::<_, ServerMsg>(&mut s).await.unwrap()
-            else {
-                panic!("no job spec");
-            };
-            let result = WorkerMsg::DestResult {
-                dest_id: spec.destinations[0].dest_id.clone(),
-                outcome: rid_saved.1,
-            };
-            write_frame(&mut s, &result).await.unwrap();
-            // The worker dies here: no Done.
-        }
-    });
+    let (restic, outcome) = saved(vec![]);
+    let worker = tokio::spawn(manual_worker(
+        t.st.db.clone(),
+        t.sock.clone(),
+        run_id.clone(),
+        vec![outcome],
+        None,
+    ));
     let state = run::execute(&t.ctx, &run_id).await;
     worker.await.unwrap();
     assert_eq!(state, RunState::Failed);
