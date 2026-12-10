@@ -4,6 +4,7 @@
 //! sudo, first-run setup and the IP allowlist. The handlers live in
 //! `routes/{auth,sudo,setup,allowlist}.rs`.
 
+pub(crate) mod errors;
 mod openapi;
 
 use axum::Router;

@@ -396,7 +396,8 @@ async fn bad_tickets_and_bodies_are_rejected() {
     let a = add(&e, "alice", true, true, false, false).await;
     let (status, _, body) = totp_step(&e.app, "not-a-ticket", &a.code(&e)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body["error"], "unauthorized");
+    // M0d C2: a ticket that is gone has its own code.
+    assert_eq!(body["error"], "ticket_expired");
     let (status, _, body) = post_json(&e.app, "/api/auth/password", None, None, &json!({})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "validation");

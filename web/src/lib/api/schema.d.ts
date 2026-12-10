@@ -1903,7 +1903,7 @@ export interface operations {
                     "application/json": components["schemas"]["SignedIn"];
                 };
             };
-            /** @description Unknown account, ticket or code (indistinguishable) */
+            /** @description `ticket_expired`: a ticket was sent and is unknown, used or past its five minutes. `unauthorized`: unknown account or wrong code (indistinguishable) */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -2052,7 +2052,7 @@ export interface operations {
                     "application/json": components["schemas"]["SignedIn"];
                 };
             };
-            /** @description Unknown or expired ticket, or a wrong or used code */
+            /** @description `ticket_expired`: the ticket is unknown, used or past its five minutes. `unauthorized`: a wrong or used code; the message says how many tries are left */
             401: {
                 headers: {
                     [name: string]: unknown;
