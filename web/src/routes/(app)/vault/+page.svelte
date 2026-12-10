@@ -215,7 +215,7 @@
         keyName={history.name}
         layers={layersOf}
         initialLayer={firstLayer(history)}
-        canRestore={mayRestore(role, history.kind, ready)}
+        canRestore={(layer) => mayRestore(role, history!.kind, layer, project!.policy.operator_write_envs, ready)}
         onclose={() => (history = null)}
         onrestored={saved}
       />

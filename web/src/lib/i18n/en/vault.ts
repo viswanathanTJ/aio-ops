@@ -113,6 +113,8 @@ export const vault = {
   'vault.add.save': 'Save',
   'vault.add.cancel': 'Cancel',
   'vault.add.saved': '{key} saved.',
+  'vault.add.noWritableEnv': "You can't add values in any environment of this project.",
+  'vault.add.valueRequired': 'Type a new value to save.',
   'vault.add.savedNoValue': '{key} saved without a value.',
   'vault.add.partial': '{key} was created but a value did not save. Try Replace value on it.',
 

@@ -121,11 +121,15 @@ describe('KeyTable', () => {
 
 describe('mayRestore', () => {
   it('lets only an owner restore a plain key', () => {
-    expect(mayRestore('owner', 'plain', true)).toBe(true);
-    expect(mayRestore('operator', 'plain', true)).toBe(false);
-    expect(mayRestore('operator', 'secret', true)).toBe(true);
-    expect(mayRestore('viewer', 'secret', true)).toBe(false);
-    expect(mayRestore('owner', 'secret', false)).toBe(false);
+    const envs = ['development'];
+    expect(mayRestore('owner', 'plain', 'shared', envs, true)).toBe(true);
+    expect(mayRestore('operator', 'plain', 'development', envs, true)).toBe(false);
+    expect(mayRestore('operator', 'secret', 'development', envs, true)).toBe(true);
+    expect(mayRestore('operator', 'secret', 'shared', envs, true)).toBe(false);
+    expect(mayRestore('operator', 'secret', 'pre', envs, true)).toBe(false);
+    expect(mayRestore('operator', 'secret', 'development', [], true)).toBe(false);
+    expect(mayRestore('viewer', 'secret', 'development', envs, true)).toBe(false);
+    expect(mayRestore('owner', 'secret', 'shared', envs, false)).toBe(false);
   });
 });
 
@@ -224,6 +228,26 @@ describe('AddSecretDialog', () => {
     await fireEvent.click(screen.getByRole('button', { name: en['vault.add.cancel'] }));
     await waitFor(() => expect(onclose).toHaveBeenCalled());
     expect((screen.getByLabelText(en['vault.add.value'], { selector: 'input' }) as HTMLInputElement).value).toBe('');
+  });
+
+  it('says there is nothing to write when an operator has no writable environment', () => {
+    render(AddSecretDialog, {
+      ...base,
+      role: 'operator',
+      existing: key(),
+      project: { ...project, policy: { operator_write_envs: [], cli_prod_requires_sudo: false } }
+    });
+    expect(screen.getByText(en['vault.add.noWritableEnv'])).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: en['vault.add.save'] })).toBeDisabled();
+  });
+
+  it('does not claim a save when Replace has no new value', async () => {
+    const onsaved = vi.fn();
+    render(AddSecretDialog, { ...base, onsaved, existing: key() });
+    await fireEvent.click(screen.getByRole('button', { name: en['vault.add.save'] }));
+    expect(await screen.findByText(en['vault.add.valueRequired'])).toBeInTheDocument();
+    expect(onsaved).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('value fields are password fields that never autocomplete', () => {

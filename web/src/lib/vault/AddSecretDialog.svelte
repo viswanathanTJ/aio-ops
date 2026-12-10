@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Button, Field } from '#lib/brand/index.ts';
+  import { Button, Field, Note } from '#lib/brand/index.ts';
   import { t } from '#lib/i18n/en.ts';
   import { onMount } from 'svelte';
   import {
@@ -69,6 +69,10 @@
     e.preventDefault();
     nameTouched = true;
     if (busy || !NAME_RULE.test(name) || rotateBad) return;
+    if (replacing && targets.every((l) => (values[l] ?? '') === '')) {
+      error = t('vault.add.valueRequired');
+      return;
+    }
     busy = true;
     error = null;
     try {
@@ -113,6 +117,9 @@
 <dialog class="modal" bind:this={dialog} aria-labelledby={titleId} onclose={closed}>
   <h2 id={titleId}>{replacing ? t('vault.replace.title') : t('vault.add.title')}</h2>
   <form onsubmit={save}>
+    {#if writable.length === 0}
+      <Note kind="info">{t('vault.add.noWritableEnv')}</Note>
+    {/if}
     <Field id="{id}-key" label={t('vault.add.key')} error={nameError}>
       <input
         id="{id}-key"
@@ -205,7 +212,7 @@
 
     <div class="actions">
       <Button variant="ghost" onclick={() => dialog.close()}>{t('vault.add.cancel')}</Button>
-      <Button type="submit" {busy}>{t('vault.add.save')}</Button>
+      <Button type="submit" {busy} disabled={writable.length === 0}>{t('vault.add.save')}</Button>
     </div>
   </form>
 </dialog>

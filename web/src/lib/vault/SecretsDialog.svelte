@@ -48,6 +48,11 @@
   });
 
   // Focus the primary button once the passkey is ready (or the retry is offered), as the sudo dialog does.
+  // With "Use passkey" hidden (sign-in off), Cancel is the only button: focus it.
+  $effect(() => {
+    if (signInOff) dialog.querySelector<HTMLElement>('.b-btn.ghost')?.focus();
+  });
+
   $effect(() => {
     if (phase === 'ready' || phase === 'failed') dialog.querySelector<HTMLElement>('.b-btn.primary')?.focus();
   });

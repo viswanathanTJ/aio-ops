@@ -19,7 +19,7 @@
     layers: string[];
     /** The layer shown first. */
     initialLayer: string;
-    canRestore: boolean;
+    canRestore: (layer: string) => boolean;
     onclose: () => void;
     onrestored: (message: string) => void;
   } = $props();
@@ -117,7 +117,7 @@
               {#if v.is_placeholder}<Chip>{t('vault.chip.placeholder')}</Chip>{/if}
             </div>
           </div>
-          {#if p.canRestore && !v.tombstone && i > 0}
+          {#if p.canRestore(layer) && !v.tombstone && i > 0}
             <div class="act">
               <Button variant="ghost" busy={busy === v.version} onclick={() => restore(v.version)}
                 ><span class="sr-only">{t('vault.history.restoreFor', { n: v.version })}</span><span aria-hidden="true"

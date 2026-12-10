@@ -4,9 +4,20 @@ export function shortDate(iso: string): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-/** Restoring a version: an Owner always; an Operator only for a secret (a plain key's restore is owner-only). */
-export function mayRestore(role: string | undefined, kind: 'secret' | 'plain', ready: boolean): boolean {
-  return ready && (role === 'owner' || (role === 'operator' && kind === 'secret'));
+/**
+ * Restoring a version of one layer, as the server's per-layer write check: an Owner anywhere; an
+ * Operator only a secret's environment in `operatorEnvs` (never `shared`); a plain key is owner-only.
+ */
+export function mayRestore(
+  role: string | undefined,
+  kind: 'secret' | 'plain',
+  layer: string,
+  operatorEnvs: string[],
+  ready: boolean
+): boolean {
+  if (!ready) return false;
+  if (role === 'owner') return true;
+  return role === 'operator' && kind === 'secret' && layer !== 'shared' && operatorEnvs.includes(layer);
 }
 
 /** Roles that may write values (the server still decides per environment). */
