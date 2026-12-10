@@ -1165,8 +1165,11 @@ async fn feed_many_masks_a_batch_with_one_rebuild() {
                 .contains(v.as_str())
         );
     }
-    // Nothing the feed takes: no rebuild at all.
+    // The same batch again (a re-import): nothing new, no rebuild.
     let before = store.feed_rebuilds();
+    store.feed_many(batch.iter().map(|v| v.as_bytes())).await;
+    assert_eq!(store.feed_rebuilds(), before);
+    // Nothing the feed takes: no rebuild at all.
     store.feed_many([b"short".as_slice()]).await;
     store.feed_one(b"tiny").await;
     assert_eq!(store.feed_rebuilds(), before);

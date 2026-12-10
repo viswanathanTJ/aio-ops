@@ -716,8 +716,8 @@ impl VaultStore {
 
     /// Adds a batch of new values with one matcher rebuild (ruling C41): the
     /// import calls it once after its commit. Values the feed never takes
-    /// (too short, too long, not UTF-8) are skipped; with none left nothing
-    /// is rebuilt. The update runs in its own task, so a request dropped
+    /// (too short, too long, not UTF-8) or fed already are skipped; with none
+    /// left nothing is rebuilt. The update runs in its own task, so a request dropped
     /// while it waits for the rebuild lock still gets its values masked.
     pub async fn feed_many<'a>(&self, values: impl IntoIterator<Item = &'a [u8]>) {
         let fresh: Vec<Zeroizing<String>> = values
@@ -734,8 +734,16 @@ impl VaultStore {
             let guard = feed.rebuild.clone().lock_owned().await;
             let next = {
                 let fed = feed.fed();
+                // A value fed already (a re-import writes identical values
+                // again) is not added twice, so repeats never crowd distinct
+                // values out under the caps.
+                let new: Vec<&Zeroizing<String>> =
+                    fresh.iter().filter(|v| !fed.contains(v)).collect();
+                if new.is_empty() {
+                    return;
+                }
                 let mut c = feed::Collector::default();
-                for v in fresh.iter().chain(fed.iter()) {
+                for v in new.into_iter().chain(fed.iter()) {
                     c.push(v.as_bytes());
                 }
                 c.into_values()
