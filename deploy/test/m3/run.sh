@@ -276,4 +276,35 @@ seed_session
 expect_state needs_recovery_kit "after plain vault init"
 ok "plain vault init writes the same files as install.sh and the server opens the vault"
 
+# --- 9. vault.unlock_key_file and no systemd credential: the drop-in names a
+# credential that does not exist, and the server still starts and reads the
+# file. Last, because the config (kept by uninstall) is restored afterwards.
+wipe
+install_without_m3 >/dev/null 2>&1 || fail "install without install_m3 succeeds"
+cp /etc/aio-ops/config.toml "$W/config.toml.orig"
+KF=/etc/aio-ops/vault.key
+printf '\n[vault]\nunlock_key_file = "%s"\n' "$KF" >>/etc/aio-ops/config.toml
+(umask 077 && head -c 32 /dev/urandom >"$KF")
+chown aio-ops:aio-ops "$KF"
+chmod 0400 "$KF"
+install_full >"$W/kf.out" 2>&1 || { cat "$W/kf.out" >&2; fail "install with vault.unlock_key_file succeeds"; }
+grep -qx "vault.unlock_key_file is set in /etc/aio-ops/config.toml; no vault credential was created." "$W/kf.out" ||
+	fail "install says it created no credential: $(cat "$W/kf.out")"
+[ ! -e "$ENC" ] && [ ! -e "$PLAIN" ] || fail "no systemd credential with vault.unlock_key_file"
+cmp "$D/systemd/aio-ops-server.service.d/30-m3-vault.conf" "$DROPINS/30-m3-vault.conf" || fail "the shipped drop-in is installed"
+[ ! -e "$DROPINS/31-m3-vault-plain.conf" ] || fail "no plain drop-in without a plain credential"
+verify_units
+start_server
+systemctl is-active --quiet aio-ops-server.service || fail "the server unit is active without its credential"
+seed_session
+expect_state needs_recovery_kit "the server reads vault.unlock_key_file"
+[ "$(systemctl show -p LimitCORE --value aio-ops-server.service)" = 0 ] || fail "LimitCORE=0 applies with vault.unlock_key_file"
+if "$AIO" vault init >"$W/kfinit.out" 2>&1; then fail "vault init refuses a credential with vault.unlock_key_file"; fi
+grep -q 'The config sets vault.unlock_key_file' "$W/kfinit.out" || fail "init names vault.unlock_key_file: $(cat "$W/kfinit.out")"
+[ ! -e "$ENC" ] && [ ! -e "$PLAIN" ] || fail "vault init wrote no credential"
+ok "vault.unlock_key_file: no credential, the drop-in with LoadCredentialEncrypted= still starts the server, which reads the file; init refuses"
+wipe
+cp "$W/config.toml.orig" /etc/aio-ops/config.toml
+rm -f "$KF"
+
 echo "all m3 container checks passed"
