@@ -39,6 +39,8 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 # >>> M3 deps (lane-owned block; single-lane deps only)
 # <<< M3 deps
 # >>> M4 deps (lane-owned block; single-lane deps only)
+aio-ops-backup-engine = { path = "../backup-engine" }
+aio-ops-backup-worker = { path = "../backup-worker" }
 # <<< M4 deps
 
 [dev-dependencies]

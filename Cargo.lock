@@ -310,6 +310,8 @@ dependencies = [
  "aio-ops-agent",
  "aio-ops-audit",
  "aio-ops-auth",
+ "aio-ops-backup-engine",
+ "aio-ops-backup-worker",
  "aio-ops-core",
  "aio-ops-db",
  "aio-ops-proto",
