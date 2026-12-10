@@ -59,6 +59,16 @@ pub async fn wait_nonce(job_id: &str, timeout: Duration) -> Option<SecretBytes> 
     }
 }
 
+/// Every nonce the fake agent has seen and nobody has taken yet.
+fn pending_nonces() -> Vec<(String, SecretBytes)> {
+    NONCES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default()
+}
+
 /// What one fake worker run saw.
 #[derive(Debug)]
 pub struct FakeWorkerRun {
@@ -142,5 +152,34 @@ impl FakeWorker {
             .await
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no WorkerStart seen"))?;
         Self::connect(socket, nonce.expose(), script).await
+    }
+
+    /// For a job whose id the test cannot know (the server made it): waits
+    /// up to 10 s for a nonce that `socket` accepts, trying every nonce the
+    /// in-process fake agent has seen. A nonce another server issued is
+    /// refused by this socket without being used up there, and stays in the
+    /// inbox; only the accepted one is removed. Parallel tests with their
+    /// own sockets therefore never take each other's job.
+    pub async fn for_socket(socket: &Path, script: Vec<DestOutcome>) -> io::Result<FakeWorkerRun> {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            for (job_id, nonce) in pending_nonces() {
+                match Self::connect(socket, nonce.expose(), script.clone()).await {
+                    Ok(run) => {
+                        let _ = take_nonce(&job_id);
+                        return Ok(run);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "no WorkerStart nonce accepted by this socket",
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 }
