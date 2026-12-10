@@ -12,7 +12,8 @@ use std::time::Duration;
 use aio_ops_backup::nonce::NonceRegistry;
 use aio_ops_backup::socket::{ServeOptions, WorkerEvent, WorkerJobs, serve};
 use aio_ops_backup::worker_proto::{
-    DestOutcome, DestinationWire, JobDestination, JobKind, JobSpec, KeepSpec,
+    DestOutcome, DestinationWire, JobDestination, JobKind, JobSpec, KeepSpec, ServerMsg, WorkerMsg,
+    read_frame, write_frame,
 };
 use aio_ops_backup_engine::{
     DestinationConfig, EngineError, KeepPolicy, Progress, RepoEngine, RepoHandle, RusticEngine,
@@ -588,6 +589,28 @@ async fn auth_error_sets_auth_expired() {
         ),
         "{events:?}"
     );
+}
+
+/// A server that sends the job and then closes the stream: end of stream
+/// cancels the job like a `Cancel` frame.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn server_eof_after_job_cancels() {
+    let h = Harness::new().await;
+    let pw = password();
+    let spec = h.spec(&pw, vec![h.local("one"), h.local("two")]);
+    let raw = h.tmp.path().join("raw.sock");
+    let listener = UnixListener::bind(&raw).unwrap();
+    let server = tokio::spawn(async move {
+        let (mut s, _) = listener.accept().await.unwrap();
+        let hello: Option<WorkerMsg> = read_frame(&mut s).await.unwrap();
+        assert!(matches!(hello, Some(WorkerMsg::Hello { .. })));
+        write_frame(&mut s, &ServerMsg::Job(spec)).await.unwrap();
+        // Dropped here: end of stream.
+    });
+    let line = format!("{}\n", hex(32));
+    let exit = run_worker_with(line.as_bytes(), &raw, &Gated, &h.cache()).await;
+    server.await.unwrap();
+    assert_eq!(exit, WorkerExit::Failed);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
