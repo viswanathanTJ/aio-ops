@@ -455,6 +455,7 @@ fn info(s: &SnapshotFile) -> SnapshotInfo {
         bytes_total: sum.map_or(0, |m| m.total_bytes_processed),
         bytes_new: sum.map_or(0, |m| m.data_added),
         files: sum.map_or(0, |m| m.total_files_processed),
+        error_count: sum.map_or(0, |m| m.error_count),
     }
 }
 

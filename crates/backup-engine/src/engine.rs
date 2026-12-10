@@ -55,6 +55,9 @@ pub struct SnapshotInfo {
     pub bytes_new: u64,
     /// Files processed.
     pub files: u64,
+    /// Source entries that could not be read (the snapshot is still
+    /// saved without them); 0 when the snapshot has no summary.
+    pub error_count: u64,
 }
 
 /// Retention for one snapshot group. A zero count keeps none by that rule;
