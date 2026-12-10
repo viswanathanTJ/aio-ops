@@ -1011,19 +1011,32 @@ async fn load_secret(
     Ok(SecretString::from(s))
 }
 
-/// Tests a destination: a `Probe` worker job that opens or initialises its
-/// repository only, bounded by [`JobLimits::PROBE`] (≤ 30 s). `Unchanged`
-/// (the probe's success) and `Saved` are ok. A provider error comes back
-/// redacted with this destination's secrets and the repo key.
-pub async fn probe(deps: &ProbeDeps<'_>, row: &DestinationRow) -> Result<ProbeOutcome, DestError> {
-    let password = load_secret(deps.store, &repo_key_ref()).await?;
+/// The instance repository password.
+pub async fn load_password(store: &dyn SecretStore) -> Result<SecretString, DestError> {
+    load_secret(store, &repo_key_ref()).await
+}
+
+/// A destination ready for a worker spec.
+pub struct LoadedDestination {
+    pub job: JobDestination,
+    /// The repo a local destination writes, for `WorkerStart.local_repos`.
+    pub local_repo: Option<LocalRepo>,
+    /// The destination's secret values, to redact its errors with.
+    pub secrets: Vec<SecretString>,
+}
+
+/// Loads `row`'s stored secrets and builds its wire config. A local
+/// destination's path is `local_roots[root_id]/name` (`local_roots` from
+/// [`local_roots`]; unused for other providers).
+pub async fn load_destination(
+    store: &dyn SecretStore,
+    row: &DestinationRow,
+    local_roots: &[String],
+) -> Result<LoadedDestination, DestError> {
     let mut secrets: BTreeMap<&str, SecretString> = BTreeMap::new();
     for f in parse_fields(row)? {
         if let Some(name) = secret_fields_of(row.provider).iter().find(|n| **n == f) {
-            secrets.insert(
-                name,
-                load_secret(deps.store, &secret_ref(&row.id, name)).await?,
-            );
+            secrets.insert(name, load_secret(store, &secret_ref(&row.id, name)).await?);
         }
     }
     let take = |secrets: &BTreeMap<&str, SecretString>, f: &str| {
@@ -1032,20 +1045,18 @@ pub async fn probe(deps: &ProbeDeps<'_>, row: &DestinationRow) -> Result<ProbeOu
             .cloned()
             .ok_or_else(|| DestError::Internal(format!("secret {f} is not stored")))
     };
-    let mut start = StartParams::default();
+    let mut local_repo = None;
     let wire = match ProviderConfig::from_row(row)? {
         ProviderConfig::Local(c) => {
-            let roots = local_roots(deps.agent).await?;
-            let root = roots
+            let root = local_roots
                 .get(usize::from(c.root_id))
                 .ok_or(DestError::PathDenied)?;
-            start.local_repos.push(LocalRepo {
+            let path = std::path::Path::new(root).join(&c.name);
+            local_repo = Some(LocalRepo {
                 root_id: c.root_id,
-                name: c.name.clone(),
+                name: c.name,
             });
-            DestinationWire::Local {
-                path: std::path::Path::new(root).join(&c.name),
-            }
+            DestinationWire::Local { path }
         }
         ProviderConfig::S3(c) => DestinationWire::S3 {
             endpoint: c.endpoint,
@@ -1070,7 +1081,31 @@ pub async fn probe(deps: &ProbeDeps<'_>, row: &DestinationRow) -> Result<ProbeOu
             password: take(&secrets, "password")?,
         },
     };
-    let mut known: Vec<&SecretString> = secrets.values().collect();
+    Ok(LoadedDestination {
+        job: JobDestination {
+            dest_id: row.id.clone(),
+            config: wire,
+        },
+        local_repo,
+        secrets: secrets.into_values().collect(),
+    })
+}
+
+/// Tests a destination: a `Probe` worker job that opens or initialises its
+/// repository only, bounded by [`JobLimits::PROBE`] (≤ 30 s). `Unchanged`
+/// (the probe's success) and `Saved` are ok. A provider error comes back
+/// redacted with this destination's secrets and the repo key.
+pub async fn probe(deps: &ProbeDeps<'_>, row: &DestinationRow) -> Result<ProbeOutcome, DestError> {
+    let password = load_password(deps.store).await?;
+    let roots = if row.provider == Provider::Local {
+        local_roots(deps.agent).await?
+    } else {
+        Vec::new()
+    };
+    let loaded = load_destination(deps.store, row, &roots).await?;
+    let mut start = StartParams::default();
+    start.local_repos.extend(loaded.local_repo);
+    let mut known: Vec<&SecretString> = loaded.secrets.iter().collect();
     known.push(&password);
     let redact = |s: &str| redact_error(s, &known);
 
@@ -1078,10 +1113,7 @@ pub async fn probe(deps: &ProbeDeps<'_>, row: &DestinationRow) -> Result<ProbeOu
         job_id: ids::new_id(),
         kind: JobKind::Probe,
         password: password.clone(),
-        destinations: vec![JobDestination {
-            dest_id: row.id.clone(),
-            config: wire,
-        }],
+        destinations: vec![loaded.job],
         sources: vec![],
         excludes: vec![],
         deny: vec![],

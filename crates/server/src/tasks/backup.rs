@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use aio_ops_backup::run::{self, TICK_EVERY};
 use aio_ops_backup::socket::{self, SOCKET_PATH, WORKER_USER};
 use tracing::{info, warn};
 
@@ -35,6 +36,24 @@ pub async fn startup(state: &AppState) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Starts the lane's background tasks. The socket's accept loop is started
-/// by [`startup`].
-pub fn spawn(_: &AppState) {}
+/// Starts the lane's background task: startup recovery of interrupted
+/// runs, then the run tick every 30 s (the self plan's due check and the
+/// oldest queued run, one at a time). The next tick is 30 s after the last
+/// one ended, so a long run never causes a burst. The socket's accept loop
+/// is started by [`startup`].
+pub fn spawn(state: &AppState) {
+    let ctx = state.backup.run.clone();
+    tokio::spawn(async move {
+        let n = run::recover(&ctx).await;
+        if n > 0 {
+            info!(
+                runs = n,
+                "backup runs interrupted by the restart marked failed"
+            );
+        }
+        loop {
+            run::tick(&ctx).await;
+            tokio::time::sleep(TICK_EVERY).await;
+        }
+    });
+}
