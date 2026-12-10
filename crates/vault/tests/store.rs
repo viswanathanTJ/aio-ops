@@ -16,6 +16,7 @@ use aio_ops_vault::crypto::{Key32, envelope_seal, fingerprint};
 use aio_ops_vault::repo::{keys::KeyRow, projects::ProjectRow, values::NewValue};
 use aio_ops_vault::store::{StartReport, VaultStore};
 use aio_ops_vault::{aad, repo};
+use futures_util::TryStreamExt;
 use time::OffsetDateTime;
 
 /// A clock that only moves when told to.
@@ -713,7 +714,7 @@ async fn damaged_keyring_is_sealed_not_reinitialised() {
 }
 
 #[tokio::test]
-async fn current_secrets_skips_tombstones_and_plain_keeps_deleted_last() {
+async fn feed_rows_skip_tombstones_and_plain_and_split_deleted_keys() {
     let env = Env::new().await;
     let store = env.store();
     store.start(Some(Key32::random())).await.unwrap();
@@ -751,13 +752,16 @@ async fn current_secrets_skips_tombstones_and_plain_keeps_deleted_last() {
         .unwrap();
 
     let mut c = env.pool.acquire().await.unwrap();
-    let rows = repo::values::current_secrets(&mut c).await.unwrap();
-    // Live keys first (newest first), then the deleted key; a deleted key
-    // whose top version is a tombstone feeds nothing.
-    let got: Vec<(String, u32, bool)> = rows
-        .iter()
-        .map(|r| (r.value.key_id.clone(), r.value.version, r.key_deleted))
-        .collect();
+    let mut got: Vec<(String, u32, bool)> = Vec::new();
+    for deleted in [false, true] {
+        let rows: Vec<_> = repo::values::feed_rows(&mut c, deleted)
+            .try_collect()
+            .await
+            .unwrap();
+        got.extend(rows.into_iter().map(|r| (r.key_id, r.version, deleted)));
+    }
+    // Live keys (newest first), then the deleted key; a deleted key whose top
+    // version is a tombstone feeds nothing.
     assert_eq!(
         got,
         vec![(revived, 3, false), (live, 2, false), (deleted, 1, true)]
@@ -802,6 +806,126 @@ async fn deleted_key_stays_masked_but_ranks_below_live_values() {
     for v in &fillers {
         assert!(!env.known.redact_known(&format!("y={v}")).contains(v));
     }
+}
+
+/// Feeds 127 full-size fillers written at `filler_at`, one value written at
+/// `value_at` and one system secret written at `system_at`, all of
+/// `MAX_VALUE_LEN` bytes: one more than the byte cap holds, so the one that
+/// ranks last is left out. Returns whether (value, system secret) are masked.
+async fn masked_when_one_is_left_out(
+    filler_at: i64,
+    value_at: i64,
+    system_at: i64,
+) -> (bool, bool) {
+    let env = Env::new().await;
+    let store = env.store();
+    store.start(Some(Key32::random())).await.unwrap();
+    let project_id = add_project(&env).await;
+    let (max_bytes, max_len) = (
+        aio_ops_vault::feed::MAX_BYTES,
+        aio_ops_vault::feed::MAX_VALUE_LEN,
+    );
+    for i in 0..max_bytes / max_len - 1 {
+        add_value(
+            &env,
+            &store,
+            &project_id,
+            &format!("BIG_{i}"),
+            "secret",
+            &value(max_len),
+        )
+        .await;
+    }
+    // `created_at` is not bound into the ciphertext, so it can be set here.
+    sqlx::query("UPDATE vault_values SET created_at = ?")
+        .bind(filler_at)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    let v = value(max_len);
+    let key = add_value(&env, &store, &project_id, "PAYMENT_KEY", "secret", &v).await;
+    sqlx::query("UPDATE vault_values SET created_at = ? WHERE key_id = ?")
+        .bind(value_at)
+        .bind(&key)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    let s = value(max_len);
+    put(&env.pool, &store, &sref("chan-1", "secret_json"), &s)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE vault_system_secrets SET created_at = ?")
+        .bind(system_at)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    store.refresh_feed().await;
+    let masked = |x: &str| !env.known.redact_known(&format!("x={x};")).contains(x);
+    (masked(&v), masked(&s))
+}
+
+/// A system secret merges into the live values by `created_at`: one written
+/// between two values ranks between them, and one written at the same second
+/// as a value ranks after it.
+#[tokio::test]
+async fn system_secrets_merge_into_values_by_time() {
+    // Fillers newest, then the system secret, then the value: the value is out.
+    assert_eq!(masked_when_one_is_left_out(30, 10, 20).await, (false, true));
+    // Fillers newest, then the value, then the system secret: the secret is out.
+    assert_eq!(masked_when_one_is_left_out(30, 20, 10).await, (true, false));
+    // A tie: the value first, so the system secret is out.
+    assert_eq!(masked_when_one_is_left_out(30, 20, 20).await, (true, false));
+}
+
+/// The feed order across its three sources when the byte cap bites: a system
+/// secret (newer than every value) first, then live values newest first, then
+/// a stub secret the rewrap left behind, then a deleted key's value.
+#[tokio::test]
+async fn feed_order_across_sources_when_the_byte_cap_bites() {
+    let env = Env::new().await;
+    let stub_ref = sref("a|b", "secret_json");
+    let (max_bytes, max_len) = (
+        aio_ops_vault::feed::MAX_BYTES,
+        aio_ops_vault::feed::MAX_VALUE_LEN,
+    );
+    // The system secret takes 24 bytes first, so one 8 KiB filler no longer
+    // fits; the stub value then fills the budget exactly.
+    let stub_v = value(max_len - 24);
+    put(&env.pool, &env.stub(), &stub_ref, &stub_v)
+        .await
+        .unwrap();
+    let store = env.store();
+    let report = store.start(Some(Key32::random())).await.unwrap();
+    assert_eq!(report.failed, 1);
+    let project_id = add_project(&env).await;
+    let dropped = value(24);
+    let dropped_id = add_value(&env, &store, &project_id, "DROPPED", "secret", &dropped).await;
+    sqlx::query("UPDATE vault_keys SET deleted_at = 5 WHERE id = ?")
+        .bind(&dropped_id)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    let mut fillers = Vec::new();
+    for i in 0..max_bytes / max_len {
+        let v = value(max_len);
+        add_value(&env, &store, &project_id, &format!("BIG_{i}"), "secret", &v).await;
+        fillers.push(v);
+    }
+    let system = value(24);
+    put(&env.pool, &store, &sref("chan-1", "secret_json"), &system)
+        .await
+        .unwrap();
+    store.refresh_feed().await;
+
+    let masked = |v: &str| !env.known.redact_known(&format!("x={v};")).contains(v);
+    assert!(masked(&system), "the newest system secret ranks first");
+    assert_eq!(
+        fillers.iter().filter(|v| !masked(v)).count(),
+        1,
+        "exactly one filler is left out"
+    );
+    assert!(masked(&stub_v), "the stub secret ranks before deleted keys");
+    assert!(!masked(&dropped), "a deleted key's value ranks last");
 }
 
 /// Spec §5.5 and ruling C25: a value over `MAX_VALUE_LEN` (8 KiB) is never

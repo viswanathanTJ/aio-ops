@@ -420,6 +420,7 @@ dependencies = [
  "aio-ops-secrets",
  "async-trait",
  "base32",
+ "futures-util",
  "getrandom",
  "hkdf",
  "hmac",

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use aio_ops_audit::{Actor, Audit, AuditEntry, AuditResult, LocalKey};
 use aio_ops_core::Clock;
-use aio_ops_db::sqlx::{SqliteConnection, SqlitePool};
+use aio_ops_db::sqlx::{self, SqliteConnection, SqlitePool};
 use aio_ops_redact::{KnownValues, Zeroizing};
 use aio_ops_secrets::{
     EnvTargetRef, EnvTargetState, LocalSealedStore, OwnerKind, RenderReceipt, SecretError,
@@ -597,7 +597,15 @@ impl VaultStore {
             return;
         };
         let collected = match self.pool.acquire().await {
-            Ok(mut c) => feed::collect(&mut c, &keys, &self.stub).await,
+            Ok(mut c) => {
+                let collected = feed::collect(&mut c, &keys, &self.stub).await;
+                // The scan read every value row once; give the pages it
+                // cached back rather than keep them for the pool's lifetime.
+                if let Err(e) = sqlx::query("PRAGMA shrink_memory").execute(&mut *c).await {
+                    tracing::debug!(error = %e, "sqlite shrink_memory failed");
+                }
+                collected
+            }
             Err(e) => Err(db_err(e)),
         };
         match collected {

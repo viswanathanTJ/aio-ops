@@ -1,0 +1,110 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT v.id AS \"id!\", v.key_id, v.env_id, v.version, v.ciphertext, v.wrapped_dek, v.mk_id, v.created_at FROM vault_values v JOIN vault_keys k ON k.id = v.key_id WHERE k.kind = 'secret' AND v.tombstone = 0 AND (k.deleted_at IS NOT NULL) = ?1 AND v.version = ( SELECT MAX(w.version) FROM vault_values w WHERE w.key_id = v.key_id AND COALESCE(w.env_id, '') = COALESCE(v.env_id, '')) ORDER BY v.created_at DESC, v.id DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "key_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "key_id"
+          }
+        }
+      },
+      {
+        "name": "env_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "env_id"
+          }
+        }
+      },
+      {
+        "name": "version",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "name": "ciphertext",
+        "ordinal": 4,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "ciphertext"
+          }
+        }
+      },
+      {
+        "name": "wrapped_dek",
+        "ordinal": 5,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "wrapped_dek"
+          }
+        }
+      },
+      {
+        "name": "mk_id",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "mk_id"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "26d4ca7cafb32a200c08521e2f6e4728543bd1d4177db2ae67920ed6e582173a"
+}

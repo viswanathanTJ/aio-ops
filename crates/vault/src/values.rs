@@ -17,7 +17,7 @@ use crate::crypto::{CryptoError, Envelope, Key32, envelope_open, envelope_seal, 
 use crate::flags;
 use crate::keyring::Keys;
 use crate::model::{self, Source};
-use crate::repo::values::{self as repo, LayerRow, NewValue, ValueMeta, ValueRow};
+use crate::repo::values::{self as repo, FeedRow, LayerRow, NewValue, ValueMeta, ValueRow};
 
 /// Writing or reading a value failed. Never carries a plaintext.
 #[derive(Debug, thiserror::Error)]
@@ -175,6 +175,20 @@ pub struct Sealed<'a> {
 
 impl<'a> From<&'a ValueRow> for Sealed<'a> {
     fn from(r: &'a ValueRow) -> Self {
+        Self {
+            id: &r.id,
+            mk_id: &r.mk_id,
+            key_id: &r.key_id,
+            env_id: r.env_id.as_deref(),
+            version: r.version,
+            ciphertext: &r.ciphertext,
+            wrapped_dek: &r.wrapped_dek,
+        }
+    }
+}
+
+impl<'a> From<&'a FeedRow> for Sealed<'a> {
+    fn from(r: &'a FeedRow) -> Self {
         Self {
             id: &r.id,
             mk_id: &r.mk_id,

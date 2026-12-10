@@ -1,6 +1,7 @@
 //! `vault_values`: versioned ciphertext rows. Rows are append-only.
 
 use aio_ops_db::sqlx::{self, SqliteConnection};
+use futures_util::{Stream, StreamExt};
 
 /// A row to append. `version` comes from [`next_version`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -221,46 +222,57 @@ pub async fn next_version(
     ver(max.unwrap_or(0) + 1)
 }
 
-/// A current secret-kind value for the redaction feed, and whether its key
-/// has been deleted.
+/// A current secret-kind value for the redaction feed: only the columns that
+/// open it, and its `created_at` for the feed order.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SecretRow {
-    pub value: ValueRow,
-    /// The key was soft-deleted. Its value stays in the feed (deleting a key
-    /// revokes nothing) but ranks below live keys' values.
-    pub key_deleted: bool,
+pub struct FeedRow {
+    pub id: String,
+    pub key_id: String,
+    /// `None` is the shared layer.
+    pub env_id: Option<String>,
+    pub version: u32,
+    pub ciphertext: Vec<u8>,
+    pub wrapped_dek: Vec<u8>,
+    pub mk_id: String,
+    pub created_at: i64,
 }
 
-/// The top version of every layer of every `secret`-kind key, deleted keys
-/// included, skipping layers whose top version is a tombstone. Live keys
-/// first, then deleted ones; each newest `created_at` first.
-pub async fn current_secrets(db: &mut SqliteConnection) -> Result<Vec<SecretRow>, sqlx::Error> {
-    let rows = sqlx::query!(
+/// The top version of every layer of the `secret`-kind keys that are live
+/// (`deleted` false) or soft-deleted (`deleted` true), skipping layers whose
+/// top version is a tombstone, newest `created_at` first. A deleted key's
+/// value stays in the feed (deleting a key revokes nothing) but ranks below
+/// every live one. Rows stream one at a time, so the feed never holds every
+/// sealed row at once.
+pub fn feed_rows(
+    db: &mut SqliteConnection,
+    deleted: bool,
+) -> impl Stream<Item = Result<FeedRow, sqlx::Error>> + Send + '_ {
+    sqlx::query!(
         "SELECT v.id AS \"id!\", v.key_id, v.env_id, v.version, v.ciphertext, v.wrapped_dek, \
-                v.mk_id, v.fp, v.is_empty AS \"is_empty!: bool\", \
-                v.is_placeholder AS \"is_placeholder!: bool\", \
-                v.tombstone AS \"tombstone!: bool\", v.source, v.restored_from_version, \
-                v.created_at, v.created_by, \
-                (k.deleted_at IS NOT NULL) AS \"key_deleted!: bool\" \
+                v.mk_id, v.created_at \
          FROM vault_values v JOIN vault_keys k ON k.id = v.key_id \
-         WHERE k.kind = 'secret' AND v.tombstone = 0 \
+         WHERE k.kind = 'secret' AND v.tombstone = 0 AND (k.deleted_at IS NOT NULL) = ?1 \
            AND v.version = ( \
                SELECT MAX(w.version) FROM vault_values w \
-               WHERE w.key_id = v.key_id AND w.env_id IS v.env_id) \
-         ORDER BY k.deleted_at IS NOT NULL, v.created_at DESC, v.id DESC"
+               WHERE w.key_id = v.key_id \
+                 AND COALESCE(w.env_id, '') = COALESCE(v.env_id, '')) \
+         ORDER BY v.created_at DESC, v.id DESC",
+        deleted
     )
-    .fetch_all(db)
-    .await?;
-    rows.into_iter()
-        .map(|r| {
-            let key_deleted = r.key_deleted;
-            let value: Result<ValueRow, sqlx::Error> = value_row!(r);
-            Ok(SecretRow {
-                value: value?,
-                key_deleted,
-            })
+    .fetch(db)
+    .map(|r| {
+        let r = r?;
+        Ok(FeedRow {
+            id: r.id,
+            key_id: r.key_id,
+            env_id: r.env_id,
+            version: ver(r.version)?,
+            ciphertext: r.ciphertext,
+            wrapped_dek: r.wrapped_dek,
+            mk_id: r.mk_id,
+            created_at: r.created_at,
         })
-        .collect()
+    })
 }
 
 /// The top version of one layer of a key, for the key list. The ciphertext
@@ -291,6 +303,12 @@ pub struct LayerRow {
 /// removed) environments, only `env_id`'s when it is given, only `key_id`'s
 /// layers when it is given. With `with_plain`, `plain` keys' rows carry
 /// their ciphertext.
+///
+/// A runtime query decoded by column index rather than `sqlx::query!`: the
+/// macro's mapped stream cost about 3 µs a row in sqlx 0.9's SQLite driver
+/// (16 ms of 33 ms at 5,000 layers, the key list's budget case), while a
+/// plain `fetch_all` returns the same rows in half the time. Every decode is
+/// still type-checked at run time.
 pub async fn current_layers(
     db: &mut SqliteConnection,
     project_id: &str,
@@ -298,16 +316,12 @@ pub async fn current_layers(
     key_id: Option<&str>,
     with_plain: bool,
 ) -> Result<Vec<LayerRow>, sqlx::Error> {
-    let rows = sqlx::query!(
-        "SELECT v.id AS \"id!\", v.key_id, v.env_id, e.slug AS \"env_slug?\", v.version, \
-                v.mk_id, v.is_empty AS \"is_empty!: bool\", \
-                v.is_placeholder AS \"is_placeholder!: bool\", \
-                v.tombstone AS \"tombstone!: bool\", v.created_at, v.created_by, \
-                u.username AS \"created_by_name?\", \
-                CASE WHEN ?1 AND k.kind = 'plain' THEN v.ciphertext END \
-                    AS \"ciphertext?: Vec<u8>\", \
+    use sqlx::Row as _;
+    let rows = sqlx::query(
+        "SELECT v.id, v.key_id, v.env_id, e.slug, v.version, v.mk_id, v.is_empty, \
+                v.is_placeholder, v.tombstone, v.created_at, v.created_by, u.username, \
+                CASE WHEN ?1 AND k.kind = 'plain' THEN v.ciphertext END, \
                 CASE WHEN ?1 AND k.kind = 'plain' THEN v.wrapped_dek END \
-                    AS \"wrapped_dek?: Vec<u8>\" \
          FROM vault_values v \
          JOIN vault_keys k ON k.id = v.key_id \
          LEFT JOIN vault_environments e ON e.id = v.env_id \
@@ -322,30 +336,30 @@ pub async fn current_layers(
                WHERE w.key_id = v.key_id \
                  AND COALESCE(w.env_id, '') = COALESCE(v.env_id, '')) \
          ORDER BY v.key_id, e.position, e.slug",
-        with_plain,
-        project_id,
-        env_id,
-        key_id
     )
+    .bind(with_plain)
+    .bind(project_id)
+    .bind(env_id)
+    .bind(key_id)
     .fetch_all(db)
     .await?;
-    rows.into_iter()
+    rows.iter()
         .map(|r| {
             Ok(LayerRow {
-                id: r.id,
-                key_id: r.key_id,
-                env_id: r.env_id,
-                env_slug: r.env_slug,
-                version: ver(r.version)?,
-                mk_id: r.mk_id,
-                is_empty: r.is_empty,
-                is_placeholder: r.is_placeholder,
-                tombstone: r.tombstone,
-                created_at: r.created_at,
-                created_by: r.created_by,
-                created_by_name: r.created_by_name,
-                ciphertext: r.ciphertext,
-                wrapped_dek: r.wrapped_dek,
+                id: r.try_get(0)?,
+                key_id: r.try_get(1)?,
+                env_id: r.try_get(2)?,
+                env_slug: r.try_get(3)?,
+                version: ver(r.try_get(4)?)?,
+                mk_id: r.try_get(5)?,
+                is_empty: r.try_get(6)?,
+                is_placeholder: r.try_get(7)?,
+                tombstone: r.try_get(8)?,
+                created_at: r.try_get(9)?,
+                created_by: r.try_get(10)?,
+                created_by_name: r.try_get(11)?,
+                ciphertext: r.try_get(12)?,
+                wrapped_dek: r.try_get(13)?,
             })
         })
         .collect()

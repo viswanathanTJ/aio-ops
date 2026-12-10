@@ -26,6 +26,7 @@ aio-ops-redact = { path = "../redact" }
 aio-ops-secrets = { path = "../secrets" }
 async-trait.workspace = true
 base32 = "0.5.1"
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 getrandom = "0.4.3"
 hkdf = "0.13"
 hmac = { version = "0.13.0", features = ["zeroize"] }

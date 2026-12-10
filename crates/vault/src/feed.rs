@@ -5,9 +5,12 @@
 //! ones when the caps bite. Plain settings are never fed. Values stay in
 //! `Zeroizing` buffers and are never logged.
 
+use std::pin::pin;
+
 use aio_ops_db::sqlx::SqliteConnection;
 use aio_ops_redact::{MIN_VALUE_LEN, Zeroizing};
 use aio_ops_secrets::{LocalSealedStore, SecretError, StubGroup};
+use futures_util::TryStreamExt;
 
 use crate::crypto::Key32;
 use crate::keyring::Keys;
@@ -64,93 +67,106 @@ impl Collector {
     }
 }
 
-/// Feed order: live before deleted, then newest `created_at` first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Tier {
-    Live,
-    Deleted,
-}
-
-/// Sorts `((tier, created_at), item)` pairs: live first, each newest first;
-/// ties keep their order.
-fn feed_order<T>(items: &mut [((Tier, i64), T)]) {
-    items.sort_by_key(|c| (c.0.0, std::cmp::Reverse(c.0.1)));
-}
-
-enum Candidate {
-    Value(values::ValueRow),
-    System(system::SysRow),
-    Stub(aio_ops_secrets::SystemSecretRef),
-}
-
-fn open_value(kek: &Key32, row: &values::ValueRow) -> Option<Zeroizing<Vec<u8>>> {
-    crate::values::open(kek, &row.into()).ok()
-}
-
 fn db_err(e: aio_ops_db::sqlx::Error) -> SecretError {
     SecretError::Db(e.to_string())
 }
 
-/// Collects the feed. Rows that fail to open are skipped and logged by id.
+/// Opens and pushes one project value unless the collector is already full
+/// (a value the caps exclude is never opened).
+fn push_value(out: &mut Collector, kek: &Key32, row: &values::FeedRow) {
+    if out.full() {
+        return;
+    }
+    match crate::values::open(kek, &row.into()) {
+        Ok(plain) => out.push(&plain),
+        Err(_) => tracing::warn!(value_id = %row.id, "vault value did not open; not fed"),
+    }
+}
+
+/// [`push_value`] for a system secret.
+fn push_system(out: &mut Collector, skek: &Key32, row: &system::SysRow) {
+    if out.full() {
+        return;
+    }
+    match open_system(skek, row) {
+        Ok(plain) => out.push(&plain),
+        Err(_) => tracing::warn!(
+            owner_kind = %row.owner_kind,
+            owner_id = %row.owner_id,
+            field = %row.field,
+            "system secret did not open; not fed"
+        ),
+    }
+}
+
+/// Collects the feed in its order:
+/// 1. live keys' values and the latest system secrets, newest `created_at`
+///    first (a value before a system secret of the same time);
+/// 2. groups the rewrap had to leave in the stub (still credentials);
+/// 3. deleted keys' values, newest first.
+///
+/// Project values stream from the database one row at a time and each is
+/// opened straight into the [`Collector`], so neither every sealed row nor
+/// any plaintext outside the collector is held. Rows that fail to open are
+/// skipped and logged by id.
 pub(crate) async fn collect(
     db: &mut SqliteConnection,
     keys: &Keys,
     stub: &LocalSealedStore,
 ) -> Result<Vec<Zeroizing<String>>, SecretError> {
-    let mut candidates: Vec<((Tier, i64), Candidate)> = Vec::new();
-    for s in values::current_secrets(db).await.map_err(db_err)? {
-        let tier = if s.key_deleted {
-            Tier::Deleted
-        } else {
-            Tier::Live
-        };
-        candidates.push(((tier, s.value.created_at), Candidate::Value(s.value)));
-    }
-    for row in system::latest_all(db).await.map_err(db_err)? {
-        candidates.push(((Tier::Live, row.created_at), Candidate::System(row)));
-    }
-    // Groups the rewrap had to leave in the stub are still credentials.
-    for group in LocalSealedStore::stub_groups(db).await? {
-        if let Some(r) = StubGroup::to_ref(&group) {
-            candidates.push(((Tier::Live, i64::MIN), Candidate::Stub(r)));
-        }
-    }
-    feed_order(&mut candidates);
-
     let (kek, skek) = (keys.kek(), keys.skek());
     let mut out = Collector::default();
-    for (_, c) in candidates {
+    // Few rows, newest first like the values they merge into.
+    let mut system = system::latest_all(db)
+        .await
+        .map_err(db_err)?
+        .into_iter()
+        .peekable();
+    {
+        let mut live = pin!(values::feed_rows(db, false));
+        while !out.full() {
+            let Some(row) = live.try_next().await.map_err(db_err)? else {
+                break;
+            };
+            while let Some(s) = system.next_if(|s| s.created_at > row.created_at) {
+                push_system(&mut out, &skek, &s);
+            }
+            push_value(&mut out, &kek, &row);
+        }
+    }
+    for s in system {
+        push_system(&mut out, &skek, &s);
+    }
+    if out.full() {
+        return Ok(out.into_values());
+    }
+    for group in LocalSealedStore::stub_groups(db).await? {
         if out.full() {
             break;
         }
-        match c {
-            Candidate::Value(row) => match open_value(&kek, &row) {
-                Some(plain) => out.push(&plain),
-                None => tracing::warn!(value_id = %row.id, "vault value did not open; not fed"),
-            },
-            Candidate::System(row) => match open_system(&skek, &row) {
-                Ok(plain) => out.push(&plain),
-                Err(_) => tracing::warn!(
-                    owner_kind = %row.owner_kind,
-                    owner_id = %row.owner_id,
-                    field = %row.field,
-                    "system secret did not open; not fed"
-                ),
-            },
-            Candidate::Stub(r) => match stub.stub_versions(db, &r).await {
-                Ok(versions) => {
-                    if let Some(v) = versions.last() {
-                        out.push(v.value.expose());
-                    }
+        let Some(r) = StubGroup::to_ref(&group) else {
+            continue;
+        };
+        match stub.stub_versions(db, &r).await {
+            Ok(versions) => {
+                if let Some(v) = versions.last() {
+                    out.push(v.value.expose());
                 }
-                Err(_) => tracing::warn!(
-                    owner_kind = r.owner_kind.as_str(),
-                    owner_id = %r.owner_id,
-                    field = %r.field,
-                    "stub secret did not open; not fed"
-                ),
-            },
+            }
+            Err(_) => tracing::warn!(
+                owner_kind = r.owner_kind.as_str(),
+                owner_id = %r.owner_id,
+                field = %r.field,
+                "stub secret did not open; not fed"
+            ),
         }
+    }
+    let mut deleted = pin!(values::feed_rows(db, true));
+    while !out.full() {
+        let Some(row) = deleted.try_next().await.map_err(db_err)? else {
+            break;
+        };
+        push_value(&mut out, &kek, &row);
     }
     Ok(out.into_values())
 }
@@ -237,34 +253,5 @@ mod tests {
         let out = c.into_values();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].as_str(), "eight888");
-    }
-
-    #[test]
-    fn feed_order_is_newest_first_stably() {
-        let live = |t| (Tier::Live, t);
-        let mut items = vec![
-            (live(5), 'a'),
-            (live(i64::MIN), 's'),
-            (live(9), 'b'),
-            (live(5), 'c'),
-            (live(7), 'd'),
-        ];
-        feed_order(&mut items);
-        let order: String = items.iter().map(|i| i.1).collect();
-        assert_eq!(order, "bdacs");
-    }
-
-    #[test]
-    fn deleted_keys_rank_below_every_live_value() {
-        let mut items = vec![
-            ((Tier::Deleted, 100), 'x'),
-            ((Tier::Live, 5), 'a'),
-            ((Tier::Live, i64::MIN), 's'),
-            ((Tier::Deleted, 50), 'y'),
-            ((Tier::Live, 9), 'b'),
-        ];
-        feed_order(&mut items);
-        let order: String = items.iter().map(|i| i.1).collect();
-        assert_eq!(order, "basxy");
     }
 }
