@@ -7,9 +7,12 @@
 //! the worker-side engine crate.
 //!
 //! [`worker_proto`], [`nonce`] and [`socket`] are the server's half of the
-//! worker protocol over `backup.sock`.
+//! worker protocol over `backup.sock`. [`job`] drives one worker job over
+//! it and the agent ([`agent::AgentPort`]).
 
+pub mod agent;
 pub mod ids;
+pub mod job;
 pub mod nonce;
 pub mod repo;
 pub mod socket;
