@@ -529,6 +529,57 @@ cargo run -p aio-ops -- version
 <!-- <<< M0d -->
 
 <!-- >>> M1 -->
+## Metrics
+
+The server samples the host every 10 seconds (every 30 seconds while its memory
+guard is active) and shows the results on the Overview (`/`) and Metrics
+(`/metrics`) pages. It collects:
+
+- **CPU:** total, iowait, steal and per core, plus the 1, 5 and 15 minute load
+  averages. These come from `/proc`, which the server reads without root.
+- **Memory:** used, used %, cache and swap used.
+- **Network:** receive and transmit rates per interface.
+- **Disk I/O:** read and write rates per block device.
+- **Temperatures:** sampled once a minute.
+- **The panel's own use:** server RSS and CPU, and the agent's RSS.
+- **Disk usage:** used, total, used % and inodes % per mount, once a minute. The
+  root agent reports these (`DiskUsage`), because the server's sandbox hides
+  some mounts. A mount over 90 % used, or forecast to fill within 30 days, is
+  flagged "Near full".
+
+**Ranges.** The charts offer 1h, 24h, 7d and 30d:
+
+| Range | Data |
+|---|---|
+| 1h | 10 s samples, refreshed every 10 s |
+| 24h and 7d | 1 minute averages |
+| 30d | 1 hour averages |
+
+If retention is shorter than the range, the chart falls back to the next coarser
+resolution. Live refresh pauses while the tab is hidden and after 15 minutes
+without input. Its requests carry `X-AIO-Background: 1`, so they never extend
+a session.
+
+**Retention.** Defaults are kept as follows, and the owner can change them in
+**Metrics → Keep metrics**:
+
+| Data | Default | Allowed |
+|---|---|---|
+| 10 s samples | 24 hours | 1 to 72 hours |
+| 1 minute averages | 7 days | 1 to 30 days |
+| 1 hour averages | 90 days | 7 to 730 days |
+
+Saving needs a fresh sudo confirmation and writes the `settings.metrics_updated`
+audit row. The values are stored as the `metrics.retention` setting, and
+`config.toml` has no key for them.
+
+**Storage.** Samples live in their own SQLite file, `metrics.db`, in the data
+directory (default `/var/lib/aio-ops/metrics.db`), as packed float chunks, apart
+from the main `aio-ops.db`. They are observations, not audited records, and can
+be rebuilt. So `metrics.db` is excluded from backups by design: the M4 backup
+plan copies only the main database, the config and the local key. At the
+default retention, 150 series need about 27 MB of packed samples, inside the
+50 MB budget.
 <!-- <<< M1 -->
 
 <!-- >>> M2 -->

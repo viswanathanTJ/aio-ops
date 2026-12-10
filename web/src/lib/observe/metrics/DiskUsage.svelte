@@ -84,6 +84,10 @@
   .used {
     min-width: 220px;
   }
+  /* The brand Progress label is ink-3, under 4.5:1 on the card; the usage figures are body text. */
+  .used :global(.b-prog) {
+    color: var(--b-ink-2);
+  }
   .warn-pill {
     display: inline-flex;
     align-items: center;
