@@ -36,12 +36,17 @@
 
   onMount(() => dialog.showModal());
 
+  let seq = 0;
   async function load() {
+    const mine = ++seq;
+    const asked = layer;
     versions = null;
     error = null;
     try {
-      versions = await listVersions(p.project, p.keyName, layer);
+      const list = await listVersions(p.project, p.keyName, asked);
+      if (mine === seq) versions = list;
     } catch (e) {
+      if (mine !== seq) return;
       versions = [];
       error = vaultErrorText(e);
     }
@@ -164,7 +169,8 @@
     margin-top: var(--b-s1);
   }
   .act {
-    flex: 0 0 120px;
+    flex: 0 0 auto;
+    min-width: 8em;
   }
   .err {
     margin: 0;

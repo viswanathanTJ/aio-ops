@@ -3,14 +3,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@simplewebauthn/browser', () => ({ startAuthentication: vi.fn(), startRegistration: vi.fn() }));
 
+import { startAuthentication } from '@simplewebauthn/browser';
 import { clearSession, setCsrf } from '#lib/auth/session.svelte.ts';
 import { en } from '#lib/i18n/en.ts';
 import AddSecretDialog from './AddSecretDialog.svelte';
+import SecretsDialog from './SecretsDialog.svelte';
 import ImportDialog from './ImportDialog.svelte';
 import KeyTable from './KeyTable.svelte';
 import LockPanel from './LockPanel.svelte';
 import RevealValue from './RevealValue.svelte';
 import SystemCredentials from './SystemCredentials.svelte';
+import { mayRestore } from './util.ts';
 import type { VaultKeyView, VaultProjectDetail } from './api.ts';
 
 function json(status: number, body: unknown): Response {
@@ -69,8 +72,11 @@ describe('KeyTable', () => {
   const props = { envs: ['development', 'pre'], project: 'shop', canWrite: true, onhistory: vi.fn(), onreplace: vi.fn() };
 
   it('viewer_sees_no_values_note', () => {
-    const plain = key({ name: 'LOG_LEVEL', kind: 'plain', value: null });
+    const hidden = `v-${random().slice(0, 8)}`;
+    // Even if a value were sent, a Viewer's table never renders it.
+    const plain = key({ name: 'LOG_LEVEL', kind: 'plain', value: hidden });
     const { unmount } = render(KeyTable, { ...props, role: 'viewer', keys: [plain], query: '' });
+    expect(document.body.textContent).not.toContain(hidden);
     expect(screen.getByText(en['vault.viewer.note'])).toBeInTheDocument();
     // No Reveal and no Replace for a Viewer; History stays.
     expect(screen.queryByRole('button', { name: /reveal|replace/i })).toBeNull();
@@ -110,6 +116,16 @@ describe('KeyTable', () => {
   it('says no keys match for a search with no hit', () => {
     render(KeyTable, { ...props, role: 'owner', query: 'zzz', keys: [key()] });
     expect(screen.getByText(en['vault.empty.noKeys'])).toBeInTheDocument();
+  });
+});
+
+describe('mayRestore', () => {
+  it('lets only an owner restore a plain key', () => {
+    expect(mayRestore('owner', 'plain', true)).toBe(true);
+    expect(mayRestore('operator', 'plain', true)).toBe(false);
+    expect(mayRestore('operator', 'secret', true)).toBe(true);
+    expect(mayRestore('viewer', 'secret', true)).toBe(false);
+    expect(mayRestore('owner', 'secret', false)).toBe(false);
   });
 });
 
@@ -160,6 +176,22 @@ describe('RevealValue', () => {
     expect(document.body.textContent).not.toContain(secret);
   });
 
+  it('asks for the passkey only, not sudo, when a reveal needs a step-up', async () => {
+    const secret = random();
+    vi.mocked(startAuthentication).mockResolvedValue({ id: 'cred' } as never);
+    fetchMock
+      .mockResolvedValueOnce(json(403, { error: 'secrets_required', message: 'x' }))
+      .mockResolvedValueOnce(json(200, { challenge_id: 'ch1', options: { publicKey: { challenge: 'x' } } }))
+      .mockResolvedValueOnce(json(200, { secrets_until: '2030-01-01T00:00:00Z', sudo_until: null, csrf_token: null }))
+      .mockResolvedValueOnce(json(200, { value: secret, expires_in_s: 30 }));
+    render(SecretsDialog);
+    render(RevealValue, { project: 'shop', keyName: 'PAYMENT_KEY', layer: 'shared' });
+    await fireEvent.click(screen.getByRole('button', { name: /^Reveal / }));
+    await fireEvent.click(await screen.findByRole('button', { name: en['vault.stepup.use'] }));
+    expect(await screen.findByText(secret)).toBeInTheDocument();
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body)).with_sudo).toBe(false);
+  });
+
   it('shows the not-revealable answer and no value', async () => {
     fetchMock.mockImplementation(async () => json(403, { error: 'not_revealable', message: 'x' }));
     render(RevealValue, { project: 'shop', keyName: 'PAYMENT_KEY', layer: 'shared' });
@@ -180,6 +212,18 @@ describe('AddSecretDialog', () => {
     expect(fetchMock).not.toHaveBeenCalled();
     await fireEvent.input(name, { target: { value: 'PAYMENT_KEY' } });
     expect(screen.queryByText(en['vault.add.keyError'])).toBeNull();
+  });
+
+  it('clears the typed values when the dialog is cancelled', async () => {
+    const secret = random();
+    const onclose = vi.fn();
+    render(AddSecretDialog, { ...base, onclose });
+    const value = screen.getByLabelText(en['vault.add.value']) as HTMLInputElement;
+    await fireEvent.input(value, { target: { value: secret } });
+    expect(value.value).toBe(secret);
+    await fireEvent.click(screen.getByRole('button', { name: en['vault.add.cancel'] }));
+    await waitFor(() => expect(onclose).toHaveBeenCalled());
+    expect((screen.getByLabelText(en['vault.add.value'], { selector: 'input' }) as HTMLInputElement).value).toBe('');
   });
 
   it('value fields are password fields that never autocomplete', () => {
@@ -283,6 +327,30 @@ describe('ImportDialog', () => {
     expect(init?.body).toBeInstanceOf(FormData);
     expect((init?.headers as Record<string, string>)['x-csrf-token']).toBe('c1');
     expect((init?.body as FormData).get('file')).toBeInstanceOf(File);
+  });
+
+  it('lists the skipped keys after apply', async () => {
+    const onimported = vi.fn();
+    fetchMock
+      .mockImplementationOnce(async () => json(200, { ...preview, refused_lines: [], refused_keys: [], duplicates: [] }))
+      .mockImplementationOnce(async () =>
+        json(200, { import_id: 'i1', added: 1, changed: 0, same: 0, skipped_keys: ['GONE_KEY'], message: 'x' })
+      );
+    render(ImportDialog, { project, role: 'owner', onclose: vi.fn(), onimported });
+    await fireEvent.input(screen.getByLabelText(en['vault.import.pasteLabel']), { target: { value: 'A=1' } });
+    await fireEvent.click(screen.getByRole('button', { name: en['vault.import.preview'] }));
+    await screen.findByText(en['vault.import.note']);
+    await fireEvent.click(screen.getByRole('button', { name: en['vault.import.go'] }));
+    await waitFor(() => expect(onimported).toHaveBeenCalled());
+    expect(onimported.mock.calls[0][0]).toContain(en['vault.import.skipped'].replace('{keys}', 'GONE_KEY'));
+  });
+
+  it('says to wait when previews are rate limited', async () => {
+    fetchMock.mockImplementation(async () => json(429, { error: 'rate_limited', message: 'x' }));
+    render(ImportDialog, { project, role: 'owner', onclose: vi.fn(), onimported: vi.fn() });
+    await fireEvent.input(screen.getByLabelText(en['vault.import.pasteLabel']), { target: { value: 'A=1' } });
+    await fireEvent.click(screen.getByRole('button', { name: en['vault.import.preview'] }));
+    expect(await screen.findByText(en['vault.error.rateLimited'])).toBeInTheDocument();
   });
 
   it('shows the not-a-dotenv copy', async () => {

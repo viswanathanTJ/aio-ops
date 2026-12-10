@@ -23,6 +23,7 @@
   import SecretsDialog from '#lib/vault/SecretsDialog.svelte';
   import SystemCredentials from '#lib/vault/SystemCredentials.svelte';
   import VaultBanner from '#lib/vault/VaultBanner.svelte';
+  import { mayRestore } from '#lib/vault/util.ts';
   import { onMount } from 'svelte';
 
   let status = $state<VaultStatus | null>(null);
@@ -59,8 +60,8 @@
     if (!readable) return;
     try {
       projects = await listProjects();
+      // Setting `slug` triggers the one key load (the effect below).
       if (!projects.some((pr) => pr.slug === slug)) slug = projects[0]?.slug ?? '';
-      await loadProject();
     } catch {
       keysFailed = true;
     }
@@ -122,12 +123,14 @@
 <section aria-labelledby="vault-title">
   <h2 id="vault-title" class="sr-only">{t('vault.title')}</h2>
 
-  {#if loadFailed}
+  {#if loadFailed && !status}
     <Note kind="bad">{t('vault.loadFailed')}</Note>
   {:else if !status}
     <p class="muted" role="status">{t('vault.loading')}</p>
   {:else}
+    <!-- A failed reload keeps the banner (and the kit confirmation inside it). -->
     <VaultBanner {status} onchange={() => void load()} />
+    {#if loadFailed}<Note kind="bad">{t('vault.loadFailed')}</Note>{/if}
 
     <div class="bar">
       {#if projects.length > 0}
@@ -212,7 +215,7 @@
         keyName={history.name}
         layers={layersOf}
         initialLayer={firstLayer(history)}
-        canRestore={mayWrite && ready}
+        canRestore={mayRestore(role, history.kind, ready)}
         onclose={() => (history = null)}
         onrestored={saved}
       />
@@ -278,7 +281,7 @@
     outline-offset: 2px;
   }
   .act {
-    min-width: 160px;
+    min-width: 10em;
   }
   .empty {
     padding: var(--b-s6) var(--b-s4);

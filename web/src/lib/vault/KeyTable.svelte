@@ -179,7 +179,7 @@
   th {
     text-align: left;
     font-weight: 500;
-    color: var(--on-surface-variant);
+    color: var(--b-ink-2);
     padding: var(--b-s2) var(--b-s3);
   }
   td {

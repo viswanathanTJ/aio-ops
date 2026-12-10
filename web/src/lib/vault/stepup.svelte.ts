@@ -56,7 +56,7 @@ export function cancelSecrets(): void {
  * `fn` must call the API with `noSudoRetry` (see `vaultCall`) so sudo is answered here, not by the
  * sudo dialog. `{ sudo: true }` asks for the combined assertion up front.
  *
- * Routes that need sudo as well as the secrets window (the recovery kit, reveal) must pass
+ * Routes that need sudo as well as the secrets window (the recovery kit, a revealable key) must pass
  * `{ sudo: true }`: the server answers `secrets_required` before `sudo_required`, so without it the
  * user would be asked twice.
  */

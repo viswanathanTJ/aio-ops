@@ -14,6 +14,8 @@
   let phase = $state<'loading' | 'ready' | 'nopasskey' | 'failed'>('loading');
   let error = $state<string | null>(null);
   let busy = $state(false);
+  let again = $state(false);
+  let signInOff = $state(false);
   let challenge: SecretsStart | null = null;
 
   const titleId = $props.id();
@@ -34,6 +36,8 @@
         phase = 'loading';
         error = null;
         busy = false;
+        again = false;
+        signInOff = false;
         challenge = null;
         dialog.showModal();
         void begin();
@@ -43,9 +47,9 @@
     }
   });
 
-  // Focus the primary button once the passkey is ready, as the sudo dialog does.
+  // Focus the primary button once the passkey is ready (or the retry is offered), as the sudo dialog does.
   $effect(() => {
-    if (phase === 'ready') dialog.querySelector<HTMLElement>('.b-btn.primary')?.focus();
+    if (phase === 'ready' || phase === 'failed') dialog.querySelector<HTMLElement>('.b-btn.primary')?.focus();
   });
 
   async function begin() {
@@ -90,6 +94,7 @@
       if (secretsStep.withSudo && !sentSudo) {
         // A caller that needs sudo joined after this assertion was sent: a secrets-only grant is
         // not enough for it, so ask once more, with sudo.
+        again = true;
         await begin();
         return;
       }
@@ -99,6 +104,8 @@
       if (e instanceof ApiFailure && e.code === 'forbidden') {
         // Sudo follows the sign-in settings; the challenge was not used up.
         error = t('vault.stepup.passkeySignInOff');
+        // Asking again cannot help: only Cancel is left.
+        signInOff = true;
         return;
       }
       if (e instanceof ApiFailure && e.code === 'mismatch') {
@@ -127,6 +134,9 @@
   <h2 id={titleId}>{t('vault.stepup.title')}</h2>
   <p id={bodyId} class="muted">{t('vault.stepup.body')}</p>
 
+  {#if again}
+    <p class="muted again">{t('vault.stepup.again')}</p>
+  {/if}
   {#if error}
     <Note kind="bad">{error}</Note>
   {/if}
@@ -143,7 +153,7 @@
   {/if}
 
   <div class="actions">
-    {#if phase === 'ready'}
+    {#if phase === 'ready' && !signInOff}
       <Button icon="passkey" {busy} onclick={confirm}>{t('vault.stepup.use')}</Button>
     {/if}
     {#if phase === 'failed'}
@@ -168,6 +178,10 @@
   }
   .mark :global(.ms) {
     font-size: var(--b-t-2xl);
+  }
+  .again {
+    margin: 0;
+    font-size: var(--b-t-sm);
   }
   .stepup :global(.b-note) {
     text-align: left;

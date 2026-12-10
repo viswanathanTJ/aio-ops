@@ -1,7 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import type { Locator, Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { en } from '../../web/src/lib/i18n/en.ts';
@@ -18,8 +18,10 @@ const keyFile = join(keyDir, 'unlock.key');
 writeFileSync(keyFile, randomBytes(32));
 chmodSync(keyFile, 0o600);
 test.use({ serverEnv: { AIO_OPS_VAULT_UNLOCK_KEY_FILE: keyFile } });
+test.afterAll(() => rmSync(keyDir, { recursive: true, force: true }));
 
-// One server per file, and each test builds on the project and keys of the one before.
+// One server per file, and each test builds on the project and keys of the one before: every
+// later test depends on `kit_required_then_add_secret_with_passkey` (the kit, project and first key).
 test.describe.configure({ mode: 'serial' });
 
 /** A fresh random value per run: never a literal that looks like a secret. */
@@ -182,7 +184,7 @@ test('write_only_has_no_reveal', async ({ page, server }) => {
 test('revealable_reveal_30s_and_audited', async ({ page, server }) => {
   await open(page, server);
   const secret = randomValue();
-  // A revealable key also needs sudo: one passkey answer covers both.
+  // Creating a revealable key also needs sudo: one passkey answer covers both. The reveal below needs only the secrets window.
   await addSecret(page, 'REVEAL_ME', secret, { revealable: true });
   const line = row(page, 'REVEAL_ME');
   await expect(line.getByText(secret)).toHaveCount(0);
@@ -190,6 +192,9 @@ test('revealable_reveal_30s_and_audited', async ({ page, server }) => {
   await page.clock.install();
   await line.getByRole('button', { name: /^Reveal REVEAL_ME/ }).click();
   await untilShown(page, line.getByText(secret));
+  // The revealed value is on screen: the page must still pass axe (no label on the <code>).
+  const revealed = await new AxeBuilder({ page }).withTags(TAGS).analyze();
+  expect(revealed.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => v.id)).toEqual([]);
   await expect(line.getByText(en['vault.reveal.layer'].replace('{layer}', en['vault.layer.sharedName']))).toBeVisible();
   await page.clock.runFor(29_000);
   await expect(line.getByText(secret)).toBeVisible();

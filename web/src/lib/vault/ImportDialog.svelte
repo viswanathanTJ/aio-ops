@@ -81,7 +81,9 @@
       const done = await withSecrets(() => applyImport(p.project.slug, (preview as VaultImportPreview).preview_id));
       text = '';
       file = null;
-      p.onimported(t('vault.import.done', { added: done.added, changed: done.changed, same: done.same }));
+      const summary = t('vault.import.done', { added: done.added, changed: done.changed, same: done.same });
+      const skipped = done.skipped_keys.length > 0 ? ` ${t('vault.import.skipped', { keys: done.skipped_keys.join(', ') })}` : '';
+      p.onimported(summary + skipped);
       dialog.close();
     } catch (e) {
       error = vaultErrorText(e);
@@ -318,7 +320,7 @@
   th {
     text-align: left;
     font-weight: 500;
-    color: var(--on-surface-variant);
+    color: var(--b-ink-2);
     padding: var(--b-s2);
   }
   td {

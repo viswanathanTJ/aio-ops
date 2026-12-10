@@ -13,7 +13,7 @@
   import { withSecrets } from './stepup.svelte.ts';
 
   const p: {
-    project: Pick<VaultProjectDetail, 'slug' | 'environments'>;
+    project: Pick<VaultProjectDetail, 'slug' | 'environments' | 'policy'>;
     role: string;
     /** Set to replace values of an existing key instead of adding a key. */
     existing?: VaultKeyView;
@@ -25,6 +25,10 @@
   const isOwner = $derived(p.role === 'owner');
   const replacing = $derived(p.existing !== undefined);
   const envs = $derived(p.project.environments);
+  /** Environments an Operator may write; an Owner may write them all. */
+  const writable = $derived(
+    isOwner ? envs : envs.filter((e) => p.project.policy.operator_write_envs.includes(e))
+  );
 
   let dialog: HTMLDialogElement;
   // The form starts from the props once; it is not meant to follow later changes.
@@ -35,14 +39,16 @@
   /* svelte-ignore state_referenced_locally */
   let exposure = $state<'server_only' | 'public'>(p.existing?.exposure ?? 'server_only');
   /* svelte-ignore state_referenced_locally */
-  let applies = $state(p.role === 'owner' ? SHARED : `env:${p.project.environments[0] ?? 'development'}`);
+  let applies = $state(
+    p.role === 'owner' ? SHARED : `env:${p.project.policy.operator_write_envs[0] ?? p.project.environments[0] ?? 'development'}`
+  );
+  let created = $state(false);
   let values = $state<Record<string, string>>({});
   let revealable = $state(false);
   let rotate = $state('365');
   let nameTouched = $state(false);
   let busy = $state(false);
   let error = $state<string | null>(null);
-  let created = false;
 
   const id = $props.id();
   const titleId = `${id}-title`;
@@ -80,13 +86,15 @@
         );
         created = true;
       }
+      let wrote = 0;
       for (const layer of targets) {
         const value = values[layer] ?? '';
         if (value === '') continue;
         await withSecrets(() => setValue(p.project.slug, name, layer, value));
+        wrote += 1;
       }
       values = {};
-      p.onsaved(t('vault.add.saved', { key: name }));
+      p.onsaved(t(wrote === 0 && !replacing ? 'vault.add.savedNoValue' : 'vault.add.saved', { key: name }));
       dialog.close();
     } catch (err) {
       error = created && !replacing ? `${vaultErrorText(err)} ${t('vault.add.partial', { key: name })}` : vaultErrorText(err);
@@ -116,7 +124,7 @@
         inputmode="text"
         enterkeyhint="next"
         placeholder={t('vault.add.keyPlaceholder')}
-        readonly={replacing}
+        readonly={replacing || created}
         bind:value={name}
       />
     </Field>
@@ -153,7 +161,7 @@
           <option value={SHARED}>{t('vault.add.applies.shared')}</option>
           {#if envs.length > 1}<option value="each">{t('vault.add.applies.each')}</option>{/if}
         {/if}
-        {#each envs as env (env)}
+        {#each writable as env (env)}
           <option value="env:{env}">{t('vault.add.applies.one', { env })}</option>
         {/each}
       </select>

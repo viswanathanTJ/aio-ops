@@ -21,6 +21,7 @@
   let busy = $state(false);
   let error = $state<string | null>(null);
   let timer: ReturnType<typeof setInterval> | undefined;
+  let deadline = 0;
 
   const layerName = $derived(p.layer === 'shared' ? t('vault.layer.sharedName') : p.layer);
 
@@ -42,14 +43,16 @@
     busy = true;
     error = null;
     try {
-      // Reveal needs the passkey and sudo: ask for both at once.
-      const text = await withSecrets(() => revealValue(p.project, p.keyName, p.layer), { sudo: true });
+      // Reveal needs only the secrets window (the passkey), not sudo.
+      const text = await withSecrets(() => revealValue(p.project, p.keyName, p.layer));
       clearInterval(timer);
       value = text;
+      deadline = Date.now() + SECONDS * 1000;
       left = SECONDS;
       live = t('vault.reveal.shown', { n: SECONDS });
       timer = setInterval(() => {
-        left -= 1;
+        // From the deadline, so a throttled timer cannot keep the value past 30 s.
+        left = Math.ceil((deadline - Date.now()) / 1000);
         if (left <= 0) hide();
         else if (left <= 5 || left % 10 === 0) live = t('vault.reveal.hides', { n: left });
       }, 1000);
@@ -72,7 +75,8 @@
 
 {#if value}
   <div class="shown">
-    <code class="val mono" aria-label={t('vault.reveal.value', { key: p.keyName })}>{value}</code>
+    <span class="sr-only">{t('vault.reveal.value', { key: p.keyName })}</span>
+    <code class="val mono">{value}</code>
     <span class="muted layer">{t('vault.reveal.layer', { layer: layerName })}</span>
     <span class="muted timer" aria-hidden="true">{t('vault.reveal.hides', { n: left })}</span>
     <div class="row">

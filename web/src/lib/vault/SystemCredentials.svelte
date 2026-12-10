@@ -37,6 +37,9 @@
   {#if failed}
     <p class="err" role="alert">{t('vault.system.loadFailed')}</p>
   {:else if rows !== null}
+    {#if rows.length === 0}
+      <p class="muted body">{t('vault.system.empty')}</p>
+    {:else}
     <div class="table-wrap">
       <table aria-label={t('vault.system.title')}>
         <thead>
@@ -53,12 +56,11 @@
               <td>{owner(r.owner_kind)}</td>
               <td class="muted">{shortDate(r.updated_at)}</td>
             </tr>
-          {:else}
-            <tr><td colspan="3" class="muted">{t('vault.system.empty')}</td></tr>
           {/each}
         </tbody>
       </table>
     </div>
+    {/if}
   {/if}
 </section>
 
@@ -95,7 +97,7 @@
   th {
     text-align: left;
     font-weight: 500;
-    color: var(--on-surface-variant);
+    color: var(--b-ink-2);
     padding: var(--b-s2) var(--b-s3);
   }
   td {

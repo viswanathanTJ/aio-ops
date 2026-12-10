@@ -147,7 +147,8 @@ describe('SecretsDialog extras', () => {
     await fireEvent.click(await screen.findByRole('button', { name: en['vault.stepup.use'] }));
     expect(await screen.findByRole('alert')).toHaveTextContent(en['vault.stepup.passkeySignInOff']);
     expect(secretsStep.open).toBe(true);
-    expect(screen.getByRole('button', { name: en['vault.stepup.use'] })).toBeInTheDocument();
+    // Asking again cannot help: only Cancel is left.
+    expect(screen.queryByRole('button', { name: en['vault.stepup.use'] })).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: en['vault.stepup.cancel'] }));
     await result;
   });
