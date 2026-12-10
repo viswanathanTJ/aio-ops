@@ -22,7 +22,8 @@ aio-ops-backup-engine = { path = "../backup-engine" }
 aio-ops-netguard = { path = "../netguard" }
 aio-ops-proto = { path = "../proto" }
 nix = { version = "0.32", features = ["sched"] }
-tokio = { version = "1.54.1", features = ["net", "io-util", "rt", "macros", "time", "sync"] }
+# io-std: the CLI arm passes `tokio::io::stdin()`.
+tokio = { version = "1.54.1", features = ["net", "io-util", "io-std", "rt", "macros", "time", "sync"] }
 tracing = "0.1.44"
 url.workspace = true
 zeroize.workspace = true
