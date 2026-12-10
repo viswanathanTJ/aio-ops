@@ -591,6 +591,28 @@ async fn second_snapshot_of_unchanged_tree_is_unchanged() {
     assert!(env.lock_files().is_empty());
 }
 
+/// An unreadable source entry is counted, and the snapshot is still saved.
+#[tokio::test]
+async fn unreadable_entry_sets_error_count() {
+    if rustix::process::geteuid().is_root() {
+        // root reads the file anyway.
+        return;
+    }
+    let env = Env::new();
+    let pw = password();
+    let h = env.open(&pw).await.unwrap();
+    let clean = saved(&env, &h, &["plan:a"]).await;
+    assert_eq!(clean.error_count, 0);
+    let locked = env.src.join("locked.bin");
+    fs::write(&locked, b"secret-ish").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    // Another group, so there is no parent: the skipped file leaves the
+    // tree equal to the first snapshot's.
+    let info = saved(&env, &h, &["plan:b"]).await;
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(info.error_count >= 1, "{info:?}");
+}
+
 #[tokio::test]
 async fn excludes_are_not_saved() {
     let env = Env::new();
