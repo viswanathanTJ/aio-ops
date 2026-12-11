@@ -11,14 +11,28 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe('chart geometry', () => {
   it('area_path_breaks_on_null', () => {
-    const p = pts([10, 20, null, 30, 40]);
-    const line = linePath(p, 400, 100, 100);
+    const p = pts([10, 20, null, null, null, 30, 40]);
+    const line = linePath(p, 600, 100, 100);
     // Two runs, each starting with its own move-to.
     expect(line.match(/M/g)).toHaveLength(2);
-    expect(line).toBe('M0,90.4L100,80.8M300,71.2L400,61.6');
-    const area = areaPath(p, 400, 100, 100);
+    expect(line).toBe('M0,90.4L100,80.8M500,71.2L600,61.6');
+    const area = areaPath(p, 600, 100, 100);
     // Each run closes to the baseline on its own: never across the gap.
-    expect(area).toBe('M0,90.4L100,80.8L100,100L0,100ZM300,71.2L400,61.6L400,100L300,100Z');
+    expect(area).toBe('M0,90.4L100,80.8L100,100L0,100ZM500,71.2L600,61.6L600,100L500,100Z');
+  });
+
+  it('line_bridges_the_guard_cadence_gaps', () => {
+    // The resource guard samples every third grid step: two nulls between each value.
+    const p = pts([10, null, null, 20, null, null, 30]);
+    expect(linePath(p, 600, 100, 100).match(/M/g)).toHaveLength(1);
+    expect(linePath(p, 600, 100, 100)).toBe('M0,90.4L300,80.8L600,71.2');
+  });
+
+  it('line_still_breaks_on_a_gap_of_three_or_more_nulls', () => {
+    const p = pts([10, null, null, null, 20]);
+    expect(linePath(p, 400, 100, 100).match(/M/g)).toHaveLength(2);
+    // Trailing nulls draw nothing extra.
+    expect(linePath(pts([10, 20, null, null, null]), 400, 100, 100).match(/M/g)).toHaveLength(1);
   });
 
   it('area_path_handles_degenerate_input', () => {

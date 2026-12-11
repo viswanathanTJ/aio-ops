@@ -24,6 +24,8 @@ export interface LiveOptions {
   doc?: Document;
 }
 
+/** A tick still pending after this long no longer blocks the next one. */
+const TICK_TIMEOUT_MS = 20_000;
 const ACTIVITY = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const;
 
 export function createLive(tick: () => Promise<void>, opts: LiveOptions = {}): Live {
@@ -51,11 +53,16 @@ export function createLive(tick: () => Promise<void>, opts: LiveOptions = {}): L
       inflight = false;
       return;
     }
-    Promise.resolve(result)
-      .catch(() => {})
-      .finally(() => {
-        inflight = false;
-      });
+    // Race the tick against a timeout so a hung request cannot stop polling for good.
+    let done = false;
+    const clear = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(guard);
+      inflight = false;
+    };
+    const guard = setTimeout(clear, TICK_TIMEOUT_MS);
+    Promise.resolve(result).catch(() => {}).finally(clear);
   }
 
   function startTicking(): void {

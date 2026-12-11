@@ -167,6 +167,21 @@ describe('live polling', () => {
     expect(tick).toHaveBeenCalledTimes(3);
     live.stop();
   });
+  it('live_poll_recovers_from_a_hung_tick_after_twenty_seconds', async () => {
+    vi.useFakeTimers();
+    const tick = vi
+      .fn<() => Promise<void>>()
+      .mockImplementationOnce(() => new Promise<void>(() => {})) // never settles
+      .mockImplementation(async () => {});
+    const live = createLive(tick, { doc: fakeDoc().doc, win: fakeWin() });
+    await vi.advanceTimersByTimeAsync(10_000); // skipped: still in flight
+    expect(tick).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(10_000); // 20 s: the guard clears it; the next due tick runs
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(tick.mock.calls.length).toBeGreaterThanOrEqual(2);
+    live.stop();
+  });
+
   it('live_poll_survives_a_sync_throw_or_non_promise_tick', async () => {
     vi.useFakeTimers();
     const tick = vi

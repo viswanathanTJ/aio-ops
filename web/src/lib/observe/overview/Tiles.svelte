@@ -47,7 +47,7 @@
         : null,
       has(d.full_in_s) ? t('observe.tile.fullIn', { when: duration(d.full_in_s) }) : null
     ].filter((s) => s !== null);
-    const nearFull = d.used_pct >= NEAR_FULL_PCT || (has(d.full_in_s) && d.full_in_s < NEAR_FULL_S);
+    const nearFull = d.used_pct > NEAR_FULL_PCT || (has(d.full_in_s) && d.full_in_s < NEAR_FULL_S);
     return {
       label: t('observe.tile.disk', { mount: d.mount }),
       value: bytesOf(d.used, d.total),

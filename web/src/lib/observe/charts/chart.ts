@@ -1,6 +1,6 @@
 /**
  * Pure SVG geometry for the observe charts. Points sit on a fixed grid (index → x), so x spacing is
- * even; a null value breaks the line, and every unbroken run is its own subpath.
+ * even; gaps of more than two nulls break the line, and every unbroken run is its own subpath.
  */
 
 /** `[ts, avg, max]` as the series API returns it; avg and max are null where there is no data. */
@@ -33,17 +33,25 @@ function x(i: number, count: number, w: number): number {
   return count > 1 ? (i / (count - 1)) * w : 0;
 }
 
-/** Unbroken runs of `[x, y]` for column `col` (1 = avg, 2 = max). */
+/** Most consecutive nulls a line bridges (3 grid steps): the resource guard samples at 30 s on the 10 s grid. */
+export const MAX_BRIDGE = 2;
+
+/** Runs of `[x, y]` for column `col` (1 = avg, 2 = max); gaps of up to MAX_BRIDGE nulls are bridged. */
 export function runs(points: Point[], w: number, h: number, max: number, col: 1 | 2 = 1): [number, number][][] {
   const out: [number, number][][] = [];
   let cur: [number, number][] = [];
+  let gap = 0;
   points.forEach((p, i) => {
     const v = p[col];
     if (v === null || !Number.isFinite(v)) {
-      if (cur.length) out.push(cur);
-      cur = [];
+      gap++;
       return;
     }
+    if (cur.length && gap > MAX_BRIDGE) {
+      out.push(cur);
+      cur = [];
+    }
+    gap = 0;
     cur.push([x(i, points.length, w), y(v, h, max)]);
   });
   if (cur.length) out.push(cur);
