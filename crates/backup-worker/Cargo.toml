@@ -16,6 +16,11 @@ name = "aio_ops_backup_worker"
 [lints]
 workspace = true
 
+[features]
+# The container test's sandbox self-test (deploy/test/m4/run.sh). Release
+# builds never enable it.
+m4-sandbox-test = []
+
 [dependencies]
 aio-ops-backup = { path = "../backup" }
 aio-ops-backup-engine = { path = "../backup-engine" }
