@@ -175,7 +175,7 @@ pub struct SecretInput {
 }
 
 impl SecretInput {
-    /// The non-blank fields, by name.
+    /// The non-blank fields, by name. A value of only whitespace is blank.
     fn given(self) -> Vec<(&'static str, SecretString)> {
         [
             ("access_key", self.access_key),
@@ -184,7 +184,7 @@ impl SecretInput {
             ("private_key", self.private_key),
         ]
         .into_iter()
-        .filter_map(|(k, v)| v.filter(|v| !v.expose().is_empty()).map(|v| (k, v)))
+        .filter_map(|(k, v)| v.filter(|v| !v.expose().trim().is_empty()).map(|v| (k, v)))
         .collect()
     }
 }
@@ -289,6 +289,24 @@ impl ProviderConfig {
             Provider::Sftp => Self::Sftp(serde_json::from_str(&row.config).map_err(bad)?),
             Provider::Webdav => Self::Webdav(serde_json::from_str(&row.config).map_err(bad)?),
         })
+    }
+
+    /// Whether `next` points somewhere else than `self`: the S3 endpoint,
+    /// region or bucket, the SFTP host, port, user or host key, or the
+    /// WebDAV endpoint or user (both configs as normalised by the checks).
+    /// The stored credentials would go there, so they must be given again.
+    fn target_changed(&self, next: &Self) -> bool {
+        match (self, next) {
+            (Self::Local(_), Self::Local(_)) => false,
+            (Self::S3(a), Self::S3(b)) => {
+                a.endpoint != b.endpoint || a.region != b.region || a.bucket != b.bucket
+            }
+            (Self::Sftp(a), Self::Sftp(b)) => {
+                a.host != b.host || a.port != b.port || a.user != b.user || a.host_key != b.host_key
+            }
+            (Self::Webdav(a), Self::Webdav(b)) => a.endpoint != b.endpoint || a.user != b.user,
+            _ => true,
+        }
     }
 
     fn is_default_spot(&self) -> bool {
@@ -509,12 +527,14 @@ pub async fn check(
                 .ok_or_else(|| invalid("The SFTP port must be 1 to 65535."))?;
             let host = c.host.trim().to_owned();
             check_host(&host)?;
+            // The engine's rule (`backup-engine` `config::check_user`), so a
+            // saved destination never fails every run on its user name.
             let user_ok = !c.user.is_empty()
+                && c.user.len() <= 64
                 && !c.user.starts_with('-')
-                && !c
-                    .user
-                    .contains(|ch: char| ch.is_whitespace() || ch == '@' || ch == ':')
-                && !has_control(&c.user);
+                && c.user
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'));
             if !user_ok {
                 return Err(invalid("The SFTP user is not valid."));
             }
@@ -769,6 +789,19 @@ pub async fn update(
             "conflict",
             "That local repository is already a destination.".to_owned(),
         ));
+    }
+    if ProviderConfig::from_row(&row)?.target_changed(&checked.config) {
+        let again: Vec<&str> = secret_fields_of(provider)
+            .iter()
+            .copied()
+            .filter(|f| !checked.secrets.iter().any(|(g, _)| g == f))
+            .collect();
+        if !again.is_empty() {
+            return Err(invalid(format!(
+                "Re-enter the credentials when the destination's target changes: {}.",
+                again.join(", ")
+            )));
+        }
     }
     let mut fields = parse_fields(&row)?;
     let missing: Vec<&str> = secret_fields_of(provider)
