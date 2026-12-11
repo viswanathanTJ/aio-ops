@@ -5,13 +5,14 @@
 # documented lane contract): that server is still running on a fresh data
 # dir, so its migrations seeded the self plan.
 #
-# The baseline is main at bd89231 (before M4a; after M0d-2 and M1a), the
-# target this PR's CI merges with, built and measured like this script's glibc
-# release build (AIO_OPS_REQUIRE_UI=1, the same UI build, measured after M1's
-# idle window as this script is): 8 825 096 bytes; idle VmRSS 13 696 / 13 612 /
-# 13 868 kB and RssAnon 4 544 / 4 592 / 4 596 kB over three runs (the highest
-# of each is kept). Re-measure it whenever the branch is rebased onto a main
-# that gained another lane, or the delta counts that lane too.
+# The baseline is main at 66759ed (before M4a; after M0d-2, M1a, the 0.1.0
+# release and M3a), the target this PR merges into, built and measured like
+# this script's glibc release build (AIO_OPS_REQUIRE_UI=1, the same UI build,
+# measured after M1's idle window as this script is): 10 346 120 bytes; idle
+# VmRSS 16 012 / 15 696 / 15 152 kB and RssAnon 5 816 / 5 784 / 5 200 kB over
+# three runs (the highest of each is kept). Re-measure it whenever the branch
+# is rebased onto a main that gained another lane, or the delta counts that
+# lane too.
 #
 # The RSS budget ("M4 adds <= 3 MB", spec §12) is gated here on RssAnon
 # (coordinator ruling; open question for the owner): measured on the same host, idle VmRSS went
@@ -23,9 +24,9 @@
 # they are approximate. The spec's "5 plans, 3 destinations" scenario
 # needs a signed-in owner, which this unauthenticated server has not, so
 # the delta is measured with the seeded self plan only.
-M4_BASELINE_BYTES=8825096
-M4_BASELINE_RSS_KB=13868
-M4_BASELINE_ANON_KB=4596
+M4_BASELINE_BYTES=10346120
+M4_BASELINE_RSS_KB=16012
+M4_BASELINE_ANON_KB=5816
 M4_DELTA_LIMIT_BYTES=9437184 # 9 MiB (9 * 1024 * 1024 bytes); the brief says "9 MB"
 M4_RSS_DELTA_LIMIT_KB=3072   # 3 MiB (3 * 1024 kB)
 
