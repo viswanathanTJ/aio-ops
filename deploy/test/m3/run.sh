@@ -14,7 +14,27 @@ DROPINS=/etc/systemd/system/aio-ops-server.service.d
 DB=/var/lib/aio-ops/aio-ops.db
 BASE=http://127.0.0.1:8484
 ok() { echo "ok - $1"; }
-fail() { echo "FAIL - $1" >&2; journalctl -u aio-ops-server -n 30 --no-pager -o cat >&2 || true; exit 1; }
+# What systemd made of the server's credentials: names, sizes and modes only,
+# never contents.
+diag() {
+	local pid
+	echo "--- diagnostics" >&2
+	systemctl show -p ActiveState,DropInPaths,LoadCredentialEncrypted,LoadCredential,MainPID aio-ops-server.service >&2 || true
+	grep -E ' / / | /run(/credentials[^ ]*)? ' /proc/1/mountinfo | cut -d' ' -f5-7 >&2 || true
+	ls -la /run/credentials/aio-ops-server.service >&2 || true
+	pid=$(systemctl show -p MainPID --value aio-ops-server.service 2>/dev/null || true)
+	if [ -n "$pid" ] && [ "$pid" != 0 ]; then
+		echo "server env names: $(tr '\0' '\n' </proc/"$pid"/environ | cut -d= -f1 | tr '\n' ' ')" >&2 || true
+		nsenter -t "$pid" -m ls -la /run/credentials/aio-ops-server.service >&2 || true
+	fi
+	journalctl -b --no-pager -o cat | grep -i credential | tail -n 20 >&2 || true
+}
+fail() {
+	echo "FAIL - $1" >&2
+	journalctl -u aio-ops-server -n 30 --no-pager -o cat >&2 || true
+	diag
+	exit 1
+}
 
 [ "$(id -u)" -eq 0 ] || fail "must run as root"
 [ -f /.dockerenv ] || [ -f /run/.containerenv ] || fail "refusing to run outside a container"
@@ -27,6 +47,20 @@ for _ in $(seq 60); do
 done
 case "$s" in running | degraded) ;; *) fail "systemd is up (state: $s)" ;; esac
 ok "systemd $(systemctl --version | head -n 1 | cut -d' ' -f2) is PID 1 ($s)"
+
+# Booted by the kernel, systemd marks / rshared (mount_setup), but it leaves
+# propagation alone inside a container, and Docker sets up the container's
+# mounts private. systemd mounts each service's credentials in a forked
+# helper's own mount namespace and relies on propagation to carry that ramfs
+# to /run/credentials/<unit>: with private mounts the unit still starts, with
+# $CREDENTIALS_DIRECTORY pointing at an empty directory. Do what systemd does
+# on a real host, so the shipped unit's credential reaches the server.
+# (Rootless podman cannot remount /; there systemd cannot mount credentials
+# at all and writes them into the plain directory, see M3_RELAX_AF below.)
+if [ "${M3_RELAX_AF:-0}" != 1 ] && ! grep -qE '^[0-9]+ [0-9]+ [^ ]+ / / .* shared:[0-9]+' /proc/1/mountinfo; then
+	mount --make-rshared / || fail "make / rshared so credential mounts propagate"
+	echo "note - / was a private mount (container default); made it rshared as systemd does at boot"
+fi
 
 # Rootless podman only (M3_RELAX_AF=1, set by mk/m3.mk): there, the server
 # unit's RestrictAddressFamilies= makes systemd keep CAP_SYS_ADMIN, which the

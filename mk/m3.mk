@@ -20,7 +20,9 @@ m3-fuzz:
 # service both RestrictAddressFamilies= and credentials, so run.sh clears
 # that one line through a /run override (M3_RELAX_AF=1). Docker (CI) runs the
 # shipped unit unchanged in a privileged container with the host cgroup
-# namespace. M3_BASE=debian:12-slim runs it on systemd 252.
+# namespace; its mounts start private, so run.sh makes / rshared as systemd
+# does at boot on a real host (credential mounts need propagation).
+# M3_BASE=debian:12-slim runs it on systemd 252.
 M3_ENGINE ?= $(shell command -v podman >/dev/null 2>&1 && echo podman || echo docker)
 M3_BASE ?= ubuntu:24.04
 ifeq ($(M3_ENGINE),podman)
