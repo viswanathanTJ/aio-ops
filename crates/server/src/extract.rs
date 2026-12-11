@@ -15,6 +15,7 @@ use axum_extra::extract::CookieJar;
 
 use crate::cookies::SESSION_COOKIE;
 use crate::middleware::{ClientIp, audit_blocked, snapshot};
+use crate::routes::vault::errors;
 use crate::{ApiError, AppState};
 
 /// Where a request came from.
@@ -166,13 +167,18 @@ impl FromRequestParts<AppState> for RequireSudo {
     }
 }
 
-/// A signed-in user cleared to change stored secrets. Until the Vault module
-/// (M3a) is set up this is exactly [`RequireSudo`]; once it is, M3a adds the
-/// secrets step-up here. Until then a set-up vault answers 503 `not_available`.
+/// A signed-in user cleared to change stored credentials (M1e channel
+/// secrets, M2f DNS-provider tokens). Checks, in order:
 ///
-/// The vault's state is observable only after sudo: no session is 401, a
-/// session without sudo is 403 `sudo_required`, and only then does a set-up
-/// vault answer 503.
+/// | step | answer |
+/// |---|---|
+/// | the A6 step-up hook, IP gate, session, sudo ([`RequireSudo`]) | its answer (401, 403 `ip_blocked`, 403 `sudo_required`) |
+/// | Vault `NotSetUp` | Ok: sudo alone, as before the Vault existed |
+/// | Vault `Sealed` (including still starting) | 423 `vault_sealed` |
+/// | no live secrets step-up (5 min) | 403 `secrets_required` |
+///
+/// The Vault's state is the store's effective state, and is observable only
+/// after sudo.
 #[derive(Debug, Clone)]
 pub struct RequireSecretsIfVault(pub AuthSession);
 
@@ -184,15 +190,30 @@ impl FromRequestParts<AppState> for RequireSecretsIfVault {
         // Sudo first, so the IP gate, session and sudo answers come in the
         // usual order and nobody without sudo learns the vault's state.
         let RequireSudo(auth) = RequireSudo::from_request_parts(parts, state).await?;
-        match state.hub.secrets().state() {
-            VaultState::NotSetUp => Ok(Self(auth)),
-            _ => Err(not_available()),
+        match vault_state(state).await? {
+            VaultState::NotSetUp => return Ok(Self(auth)),
+            VaultState::Sealed => return Err(errors::vault_sealed()),
+            VaultState::NeedsRecoveryKit | VaultState::Unlocked => {}
         }
+        require_secrets_window(&auth, now_unix(&*state.clock))?;
+        Ok(Self(auth))
     }
 }
 
-/// A signed-in user with a secrets step-up. A stub until the Vault module
-/// (M3a): every signed-in request is 503 `not_available`.
+/// A signed-in user with a live secrets step-up (a passkey assertion within 5
+/// minutes, `POST /api/auth/secrets/finish`). Checks, in order:
+///
+/// | step | answer |
+/// |---|---|
+/// | the A6 step-up hook | its answer |
+/// | client address on the allowlist for sensitive actions | 403 `ip_blocked` |
+/// | a live session | 401 `unauthorized` |
+/// | Vault `NotSetUp` | 409 `vault_not_set_up` |
+/// | Vault `Sealed` (including still starting) | 423 `vault_sealed` |
+/// | no live secrets step-up | 403 `secrets_required` |
+///
+/// Sudo is not part of it; routes that also need sudo call
+/// [`require_sudo_too`].
 #[derive(Debug, Clone)]
 pub struct RequireSecrets(pub AuthSession);
 
@@ -201,18 +222,51 @@ impl FromRequestParts<AppState> for RequireSecrets {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
         crate::signals::stepup_allowed(parts)?;
-        let _auth = AuthSession::from_request_parts(parts, state).await?;
-        Err(not_available())
+        let meta = ReqMeta::from_request_parts(parts, state).await?;
+        sensitive_ip_gate(state, &meta).await?;
+        let auth = AuthSession::from_request_parts(parts, state).await?;
+        match vault_state(state).await? {
+            VaultState::NotSetUp => return Err(errors::vault_not_set_up()),
+            VaultState::Sealed => return Err(errors::vault_sealed()),
+            VaultState::NeedsRecoveryKit | VaultState::Unlocked => {}
+        }
+        require_secrets_window(&auth, now_unix(&*state.clock))?;
+        Ok(Self(auth))
     }
 }
 
-/// The answer for a secrets action before the Vault module is installed.
-fn not_available() -> ApiError {
-    ApiError::new(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "not_available",
-        "Available once the Vault module is installed.",
-    )
+/// For routes behind [`RequireSecrets`] that also need sudo (spec §7.4
+/// "sudo + secrets"): 403 `sudo_required` without a live sudo window.
+///
+/// # Errors
+/// As above.
+pub fn require_sudo_too(auth: &AuthSession, now: i64) -> Result<(), ApiError> {
+    if auth.session.has(StepUp::Sudo, now) {
+        Ok(())
+    } else {
+        Err(ApiError::sudo_required())
+    }
+}
+
+/// 403 `secrets_required` without a live secrets window. The reveal route
+/// calls it for secrets only (a plain value needs no step-up).
+pub(crate) fn require_secrets_window(auth: &AuthSession, now: i64) -> Result<(), ApiError> {
+    if auth.session.has(StepUp::Secrets, now) {
+        Ok(())
+    } else {
+        Err(errors::secrets_required())
+    }
+}
+
+/// The Vault's effective state: a keyring found before startup finished reads
+/// as `Sealed`, never `NotSetUp`. A database failure is 500.
+async fn vault_state(state: &AppState) -> Result<VaultState, ApiError> {
+    state
+        .vault
+        .store
+        .effective_state()
+        .await
+        .map_err(|e| crate::util::internal(e, "cannot read the vault state"))
 }
 
 /// A signed-in user with the owner role.

@@ -184,6 +184,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/secrets/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Checks the assertion and opens the secrets window (and, with `with_sudo`,
+         *     a sudo window on a rotated session).
+         */
+        post: operations["vault_secrets_finish"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/secrets/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts a passkey assertion for the secrets step-up. The passkey sign-in
+         *     setting does not apply: this is not sign-in (R19).
+         */
+        post: operations["vault_secrets_start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/sudo/finish": {
         parameters: {
             query?: never;
@@ -1093,6 +1133,314 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/vault/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every live project, by slug. */
+        get: operations["vault_projects_list"];
+        put?: never;
+        /**
+         * Creates a project with the `development` environment and the default
+         *     policy. Owner and a secrets step-up.
+         */
+        post: operations["vault_projects_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/vault/projects/{p}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One live project and its policy. */
+        get: operations["vault_projects_get"];
+        put?: never;
+        post?: never;
+        /**
+         * Archives a project: it leaves every list and route, and its slug stays
+         *     taken. Owner and a secrets step-up.
+         */
+        delete: operations["vault_projects_archive"];
+        options?: never;
+        head?: never;
+        /**
+         * Renames a project or replaces its policy. Owner and a secrets step-up; a
+         *     policy change also needs sudo. A change that changes nothing writes nothing.
+         */
+        patch: operations["vault_projects_update"];
+        trace?: never;
+    };
+    "/api/vault/projects/{p}/environments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Adds an environment after the project's others. Owner and a secrets
+         *     step-up.
+         */
+        post: operations["vault_projects_add_environment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/vault/projects/{p}/environments/{e}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Removes an environment whose live keys hold no current value there and
+         *     that no target uses. The row is kept (`removed_at`) for the value history;
+         *     adding the slug again revives it. `development` stays.
+         *     The environment also leaves the policy, so adding it again never restores
+         *     an Operator's write access. Owner and a secrets step-up.
+         */
+        delete: operations["vault_projects_remove_environment"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/vault/projects/{p}/import/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Applies a preview in one transaction with one audit row. The preview is
+         *     used up whatever the outcome.
+         */
+        post: operations["vault_import_apply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/vault/projects/{p}/import/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Previews a pasted or uploaded `.env` text. No value is written, and none
+         *     comes back.
+         */
+        post: operations["vault_import_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/vault/projects/{p}/keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The project's live keys by name, each with the current version of its
+         *     layers. `plain` values for Owners and Operators only.
+         */
+        get: operations["vault_keys_list"];
+        put?: never;
+        /**
+         * Creates a key with no value. Owner and a secrets step-up; a revealable
+         *     key also needs sudo.
+         */
+        post: operations["vault_keys_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/vault/projects/{p}/keys/{k}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Deletes a key softly: it leaves the list and its name is free again; its
+         *     value history stays. Owner and a secrets step-up.
+         */
+        delete: operations["vault_keys_delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Changes a key's kind, exposure, revealable flag, reminder or note. Owner
+         *     and a secrets step-up; a kind change or turning `revealable` on also
+         *     needs sudo. A change that changes nothing writes nothing.
+         */
+        patch: operations["vault_keys_update"];
+        trace?: never;
+    };
+    "/api/vault/projects/{p}/keys/{k}/reveal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reveals one stored version of one layer (spec §7.3). See the module docs
+         *     for who may.
+         */
+        post: operations["vault_values_reveal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/vault/projects/{p}/keys/{k}/values/{env}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Stores a new version of one layer of a key. */
+        put: operations["vault_values_set"];
+        post?: never;
+        /**
+         * Removes a layer's value with a tombstone: an environment's tombstone hides
+         *     the shared value there. Removing an already removed value writes nothing.
+         */
+        delete: operations["vault_values_remove"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/vault/projects/{p}/keys/{k}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The versions of one layer of a key, newest first. Every role; never a
+         *     value.
+         */
+        get: operations["vault_values_versions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/vault/projects/{p}/keys/{k}/versions/{n}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Writes version `n`'s value again as the layer's next version
+         *     (`source = restore`). History is never rewritten.
+         */
+        post: operations["vault_values_restore"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/vault/recovery-kit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Creates the recovery kit, once. Owner, sudo and a secrets step-up. */
+        post: operations["vault_kit_generate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/vault/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["vault_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/vault/system": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["vault_system_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1533,6 +1881,19 @@ export interface components {
             /** @description Ten codes, `XXXXX-XXXXX`. */
             codes: string[];
         };
+        /**
+         * @description The recovery kit, shown once (`Cache-Control: no-store`). Not `Debug`; the
+         *     text is wiped when the body has been serialised.
+         */
+        RecoveryKit: {
+            /** @description When the kit was made (RFC 3339). */
+            created_at: string;
+            /**
+             * @description 54 base32 characters (the key and a 2-character checksum) in
+             *     hyphenated groups of 4. Its only copy: store it in a password manager.
+             */
+            kit: string;
+        };
         RecoverySigninBody: {
             /** @description A recovery code, `XXXXX-XXXXX` or without the dash. */
             code: string;
@@ -1561,10 +1922,52 @@ export interface components {
             raw_h: number;
         };
         /**
+         * @description A revealed value, shown for `expires_in_s` seconds (`Cache-Control:
+         *     no-store`). The only answer that carries a stored value. Not `Debug` or
+         *     `Clone`; the text is wiped when the body has been serialised.
+         */
+        RevealedValue: {
+            /**
+             * Format: int32
+             * @description How long the UI shows it: 30.
+             */
+            expires_in_s: number;
+            value: string;
+        };
+        /**
          * @description A role an owner can give.
          * @enum {string}
          */
         RoleName: "owner" | "operator" | "viewer";
+        /** @description The passkey answer to a [`SecretsStart`] challenge. */
+        SecretsFinish: {
+            challenge_id: string;
+            /** @description The browser's `PublicKeyCredential` from `navigator.credentials.get`. */
+            credential: Record<string, never>;
+            /**
+             * @description Also start a sudo window with the same assertion. The session rotates:
+             *     the response sets a new cookie and carries the new CSRF token.
+             */
+            with_sudo: boolean;
+        };
+        /** @description The windows the step-up opened. */
+        SecretsGranted: {
+            /**
+             * @description The CSRF token of the rotated session, present only for `with_sudo`
+             *     (the old token no longer works).
+             */
+            csrf_token?: string | null;
+            /** @description RFC 3339 end of the secrets window (5 minutes). */
+            secrets_until: string;
+            /** @description RFC 3339 end of the sudo window, present only for `with_sudo`. */
+            sudo_until?: string | null;
+        };
+        /** @description How to answer the secrets step-up: a user-verifying passkey assertion. */
+        SecretsStart: {
+            challenge_id: string;
+            /** @description WebAuthn `PublicKeyCredentialRequestOptions` for `navigator.credentials.get`. */
+            options: Record<string, never>;
+        };
         SeriesOut: {
             key: string;
             /**
@@ -1661,6 +2064,15 @@ export interface components {
             /** @description WebAuthn `PublicKeyCredentialRequestOptions`, present for `passkey`. */
             options?: Record<string, never> | null;
         };
+        /** @description One credential AIO Ops itself uses. Never its value. */
+        SystemCredential: {
+            field: string;
+            owner_id: string;
+            /** @description The owning module's kind, e.g. `alert_channel`, `backup_destination`. */
+            owner_kind: string;
+            /** @description When the newest version was written (RFC 3339). */
+            updated_at: string;
+        };
         TopItem: {
             /** @description The entity, e.g. `ctr.api` or `unit.nginx`. */
             key: string;
@@ -1726,6 +2138,345 @@ export interface components {
             username: string;
             /** @description `true` for the signed-in caller. */
             you: boolean;
+        };
+        /** @description An import was applied. */
+        VaultImportApplied: {
+            /** Format: int32 */
+            added: number;
+            /** Format: int32 */
+            changed: number;
+            import_id: string;
+            /** @description What to tell the user. */
+            message: string;
+            /** Format: int32 */
+            same: number;
+            /**
+             * @description Keys in the text that were not written because only an owner can
+             *     create them, including keys deleted since the preview. Each once.
+             */
+            skipped_keys: string[];
+        };
+        /** @description Applies a preview. */
+        VaultImportApply: {
+            preview_id: string;
+        };
+        /** @description One key and layer of an import. Never its value. */
+        VaultImportItem: {
+            /** @description The environment slug of an override; `null` is the shared layer. */
+            env?: string | null;
+            /** @description The key's exposure: as stored for a known key, else as classified. */
+            exposure: components["schemas"]["VaultKeyExposure"];
+            key: string;
+            /** @description The key's kind: as stored for a known key, else as classified. */
+            kind: components["schemas"]["VaultKeyKind"];
+            /**
+             * Format: int32
+             * @description The line the value came from.
+             */
+            line: number;
+            /** @description The import creates the key. */
+            new_key: boolean;
+            op: components["schemas"]["VaultImportOp"];
+        };
+        /**
+         * @description What applying an item does to its layer.
+         * @enum {string}
+         */
+        VaultImportOp: "add" | "change" | "same";
+        /** @description The preview of an import. Never a value, a length or a fingerprint. */
+        VaultImportPreview: {
+            /** @description Keys given more than once for one layer: the last one wins. */
+            duplicates: string[];
+            /** Format: int32 */
+            expires_in_s: number;
+            items: components["schemas"]["VaultImportItem"][];
+            /** @description Send it to `…/import/apply` within `expires_in_s` seconds. */
+            preview_id: string;
+            /**
+             * @description Keys only an owner may create (the caller is not one): skipped on
+             *     apply, their lines also in `refused_lines`.
+             */
+            refused_keys: components["schemas"]["VaultImportRefusedKey"][];
+            /**
+             * @description Lines that were not read (a NUL, not `KEY=VALUE`, a bad key name or
+             *     a value over 64 KiB). They are skipped on apply.
+             */
+            refused_lines: number[];
+            /**
+             * @description Environments the prefix map names that the project does not have.
+             *     Apply refuses while an item lands in one.
+             */
+            unknown_envs: string[];
+        };
+        /**
+         * @description A `.env` text to preview. Not `Debug` or `Clone`: the handler moves the
+         *     text into a wiped buffer at once, and the rest is wiped on drop.
+         */
+        VaultImportPreviewRequest: {
+            /**
+             * @description Name prefix → environment slug, e.g. `{"PRE_": "pre"}`: `PRE_X`
+             *     becomes key `X` with an override in `pre`. At most 32.
+             */
+            prefix_map?: {
+                [key: string]: string;
+            };
+            source: components["schemas"]["VaultImportSource"];
+            /** @description The file's text, at most 256 KiB (UTF-8 bytes); over that is 413. */
+            text: string;
+        };
+        /** @description A line the caller may not import as it stands. Never its value. */
+        VaultImportRefusedKey: {
+            key: string;
+            /** Format: int32 */
+            line: number;
+            /** @description Why, e.g. "An owner must create this key first.". */
+            reason: string;
+        };
+        /**
+         * @description Where an import's text came from. A file on this server is a separate,
+         *     later route.
+         * @enum {string}
+         */
+        VaultImportSource: "paste" | "upload";
+        /**
+         * @description The `multipart/form-data` form of an upload (documentation only: the
+         *     handler reads the stream itself).
+         */
+        VaultImportUpload: {
+            /**
+             * Format: binary
+             * @description The raw file, at most 256 KiB, UTF-8.
+             */
+            file: string;
+            /** @description Optional JSON object, prefix → environment slug. */
+            prefix_map?: string | null;
+        };
+        /**
+         * @description A change to a key; absent fields stay. A kind change or turning
+         *     `revealable` on also needs sudo.
+         */
+        VaultKeyChange: {
+            exposure?: components["schemas"]["VaultKeyExposure"] | null;
+            kind?: components["schemas"]["VaultKeyKind"] | null;
+            /** @description Up to 200 characters, never a value; `null` or blank clears it. */
+            note?: string | null;
+            revealable?: boolean | null;
+            /**
+             * Format: int32
+             * @description 1 to 3650 days; `null` turns reminders off.
+             */
+            rotate_after_days?: number | null;
+        };
+        /**
+         * @description Where a key's value may go (spec §7.2).
+         * @enum {string}
+         */
+        VaultKeyExposure: "public" | "server_only";
+        /**
+         * @description A key's kind (spec §7.3).
+         * @enum {string}
+         */
+        VaultKeyKind: "secret" | "plain";
+        /** @description The current version of one layer of a key. Never its value. */
+        VaultKeyLayer: {
+            /** @description The environment slug; `null` is the shared layer. */
+            env?: string | null;
+            is_empty: boolean;
+            is_placeholder: boolean;
+            /** @description The override was removed: the key is hidden in this environment. */
+            tombstone: boolean;
+            /** @description When the version was written (RFC 3339). */
+            updated_at: string;
+            /**
+             * @description Who wrote it: a username, or the stored actor (`user:{id}`,
+             *     `system:vault`) when no user matches.
+             */
+            updated_by: string;
+            /** Format: int32 */
+            version: number;
+        };
+        /**
+         * @description A key in a project's key list. Not `Debug`: it may carry a plain value,
+         *     which is wiped when the body has been serialised.
+         */
+        VaultKeyView: {
+            exposure: components["schemas"]["VaultKeyExposure"];
+            kind: components["schemas"]["VaultKeyKind"];
+            /**
+             * @description The shared layer first, then each live environment's, in display
+             *     order. With `?env=`, only the shared layer and that environment's.
+             */
+            layers: components["schemas"]["VaultKeyLayer"][];
+            name: string;
+            note?: string | null;
+            /** @description Only a secret can be revealable. */
+            revealable: boolean;
+            /**
+             * Format: int32
+             * @description Days between rotation reminders; `null` is off.
+             */
+            rotate_after_days?: number | null;
+            /**
+             * @description A `plain` key's value, for Owners and Operators only (never a
+             *     Viewer, never a secret): with `?env=`, the value that environment
+             *     gets (its override, else the shared value; a tombstone hides it);
+             *     without, the shared value. `null` while the Vault is sealed.
+             */
+            value?: string | null;
+            /**
+             * @description `true` when this key's plain value is stored but did not open (it is
+             *     then `null`); absent otherwise.
+             */
+            value_error?: boolean | null;
+        };
+        /** @description A new environment of a project. */
+        VaultNewEnvironment: {
+            /** @description `^[a-z0-9][a-z0-9-]{0,62}$`, not `shared`. */
+            slug: string;
+        };
+        /**
+         * @description A new key, with no value yet. Owner and a secrets step-up; a revealable
+         *     key also needs sudo.
+         */
+        VaultNewKey: {
+            exposure: components["schemas"]["VaultKeyExposure"];
+            kind: components["schemas"]["VaultKeyKind"];
+            /** @description `^[A-Za-z][A-Za-z0-9_]{0,127}$`, unique among the project's live keys. */
+            name: string;
+            /**
+             * @description Up to 200 characters, and never a value: anything that looks like a
+             *     token or credential is refused.
+             */
+            note?: string | null;
+            /** @description Only for a `secret` (needs sudo). */
+            revealable: boolean;
+            /**
+             * Format: int32
+             * @description 1 to 3650 days; `null` turns reminders off; absent takes the
+             *     `vault.rotation_default_days` setting (365).
+             */
+            rotate_after_days?: number | null;
+        };
+        /** @description A new project. It starts with the `development` environment. */
+        VaultNewProject: {
+            kind: components["schemas"]["VaultProjectKind"];
+            /** @description 1 to 80 characters. */
+            name: string;
+            /**
+             * @description `^[a-z0-9][a-z0-9-]{0,62}$`; never changes, and stays taken after the
+             *     project is archived.
+             */
+            slug: string;
+        };
+        /** @description A change to a project. A policy change also needs sudo. */
+        VaultProjectChange: {
+            name?: string | null;
+            policy?: components["schemas"]["VaultProjectPolicy"] | null;
+        };
+        /** @description One project, with its policy. */
+        VaultProjectDetail: {
+            /** @description When the project was created (RFC 3339). */
+            created_at: string;
+            /** @description Environment slugs in display order; `development` is always there. */
+            environments: string[];
+            /**
+             * Format: int32
+             * @description Keys that are not deleted.
+             */
+            key_count: number;
+            kind: components["schemas"]["VaultProjectKind"];
+            name: string;
+            policy: components["schemas"]["VaultProjectPolicy"];
+            slug: string;
+        };
+        /**
+         * @description What a Vault project holds keys for.
+         * @enum {string}
+         */
+        VaultProjectKind: "server_app" | "external";
+        /** @description Who may write where in a project. Sent whole on a change. */
+        VaultProjectPolicy: {
+            /** @description The remote CLI also needs sudo for `prod`. */
+            cli_prod_requires_sudo: boolean;
+            /**
+             * @description Environments an Operator may write (with a secrets step-up). Each
+             *     must be one of the project's environments.
+             */
+            operator_write_envs: string[];
+        };
+        /** @description A project in the Vault's project list. */
+        VaultProjectSummary: {
+            /** @description Environment slugs in display order; `development` is always there. */
+            environments: string[];
+            /**
+             * Format: int32
+             * @description Keys that are not deleted.
+             */
+            key_count: number;
+            kind: components["schemas"]["VaultProjectKind"];
+            name: string;
+            slug: string;
+        };
+        /** @description The Vault's state, for the lock chip, banners and the setup flow. */
+        VaultStatus: {
+            /** @description How the Vault unlocks: `auto` (the systemd credential). */
+            mode: string;
+            /** @description When the recovery kit was last generated (RFC 3339). */
+            recovery_kit_at?: string | null;
+            /**
+             * @description Set only when `state` is `sealed`: `wrong_unlock_key` (fix with
+             *     `aio-ops vault recover`), `no_unlock_key`, `keyring_damaged` or
+             *     `starting` (the server has not finished starting the Vault).
+             */
+            sealed_reason?: string | null;
+            /** @description `not_set_up`, `needs_recovery_kit`, `sealed` or `unlocked`. */
+            state: string;
+            /**
+             * @description True while any system credential is still held by the pre-Vault stub,
+             *     i.e. not yet protected by the Vault key.
+             */
+            system_on_stub: boolean;
+        };
+        /** @description A version was written. */
+        VaultValueSaved: {
+            /** @description What to tell the user, e.g. "`PAYMENT_KEY` saved.". */
+            message: string;
+            /**
+             * Format: int32
+             * @description The layer's new version.
+             */
+            version: number;
+        };
+        /**
+         * @description A value to store. Not `Debug` or `Clone`: the handler moves the text into
+         *     a `SecretValue` at once.
+         */
+        VaultValueSet: {
+            /** @description At most 64 KiB (UTF-8 bytes). */
+            value: string;
+        };
+        /** @description One version of a layer of a key. Never its value. */
+        VaultValueVersion: {
+            /** @description When it was written (RFC 3339). */
+            created_at: string;
+            /**
+             * @description Who wrote it: a username, or the stored actor (`user:{id}`,
+             *     `system:vault`) when no user matches.
+             */
+            created_by: string;
+            is_empty: boolean;
+            is_placeholder: boolean;
+            /**
+             * Format: int32
+             * @description For `source = restore`: the version it copied.
+             */
+            restored_from_version?: number | null;
+            /** @description `ui`, `cli`, `import`, `restore`, `rotate` or `connector_import`. */
+            source: string;
+            /** @description The version removed the value (an override tombstone). */
+            tombstone: boolean;
+            /** Format: int32 */
+            version: number;
         };
         VerifyView: {
             /**
@@ -2237,6 +2988,104 @@ export interface operations {
                 };
             };
             /** @description Locked out for this address */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vault_secrets_finish: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecretsFinish"];
+            };
+        };
+        responses: {
+            /** @description Step-up granted; with `with_sudo` the new session cookie is set */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecretsGranted"];
+                };
+            };
+            /** @description The body is not valid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `mismatch` (that didn't match), `ip_blocked`, or `forbidden` (`with_sudo` while passkey sign-in is turned off) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vault_secrets_start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Answer `options` with a passkey */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecretsStart"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `passkey_required` (the account has no passkey) or `ip_blocked` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description More than 10 starts a minute on this session */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4673,6 +5522,1509 @@ export interface operations {
             };
             /** @description That is you */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vault_projects_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Projects that are not archived */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultProjectSummary"][];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vault_projects_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VaultNewProject"];
+            };
+        };
+        responses: {
+            /** @description The new project */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultProjectDetail"];
+                };
+            };
+            /** @description `validation`: a bad slug, name or kind */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `secrets_required`, `forbidden` (not an owner) or `ip_blocked` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `conflict` (the slug is taken, archived projects included), `recovery_kit_required` or `vault_not_set_up` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `vault_sealed` */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vault_projects_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Project slug */
+                p: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The project */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultProjectDetail"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such project, or archived */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vault_projects_archive: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Project slug */
+                p: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Archived */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `secrets_required`, `forbidden` (not an owner) or `ip_blocked` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such project, or already archived */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `recovery_kit_required` or `vault_not_set_up` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `vault_sealed` */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vault_projects_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Project slug */
+                p: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VaultProjectChange"];
+            };
+        };
+        responses: {
+            /** @description The project after the change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultProjectDetail"];
+                };
+            };
+            /** @description `validation`: a bad name, or a policy naming an environment the project lacks */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `secrets_required`, `sudo_required` (policy), `forbidden` (not an owner) or `ip_blocked` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such project, or archived */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `recovery_kit_required` or `vault_not_set_up` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `vault_sealed` */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vault_projects_add_environment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Project slug */
+                p: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VaultNewEnvironment"];
+            };
+        };
+        responses: {
+            /** @description The project with the new environment */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultProjectDetail"];
+                };
+            };
+            /** @description `validation`: a bad slug, or `shared` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `secrets_required`, `forbidden` (not an owner) or `ip_blocked` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such project, or archived */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `conflict` (the environment exists), `recovery_kit_required` or `vault_not_set_up` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `vault_sealed` */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vault_projects_remove_environment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Project slug */
+                p: string;
+                /** @description Environment slug */
+                e: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `validation`: `development` can't be removed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `secrets_required`, `forbidden` (not an owner) or `ip_blocked` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such project or environment */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `conflict` (a live key still has a value there, or a target uses it), `recovery_kit_required` or `vault_not_set_up` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `vault_sealed` */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vault_import_apply: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Project slug */
+                p: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VaultImportApply"];
+            };
+        };
+        responses: {
+            /** @description Applied */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultImportApplied"];
+                };
+            };
+            /** @description `validation`: a bad body, or an item lands in an environment the project lacks */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `secrets_required`, `forbidden` (role or environment) or `ip_blocked` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such project, or no such preview for this user and project */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `recovery_kit_required` or `vault_not_set_up` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `expired`: the preview is over 10 minutes old */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `server_only_to_client` or `not_dotenv` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `vault_sealed` */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vault_import_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Project slug */
+                p: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VaultImportPreviewRequest"];
+                "multipart/form-data": components["schemas"]["VaultImportUpload"];
+            };
+        };
+        responses: {
+            /** @description The plan, without values */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultImportPreview"];
+                };
+            };
+            /** @description `validation`: a bad body, form or prefix map */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `secrets_required`, `forbidden` (role, environment, or only keys an owner must create) or `ip_blocked` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such project, or archived */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `recovery_kit_required` or `vault_not_set_up` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `validation`: the text or file is over 256 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_dotenv` (not UTF-8, or no readable line) or `server_only_to_client` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `vault_sealed` */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `rate_limited`: 10 previews a minute */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vault_keys_list: {
+        parameters: {
+            query?: {
+                /**
+                 * @description A live environment slug: only the shared layer and that
+                 *     environment's, and plain values as that environment gets them.
+                 *     Empty means no filter.
+                 */
+                env?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Project slug */
+                p: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Live keys, by name */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultKeyView"][];
+                };
+            };
+            /** @description `validation`: a bad query */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such project or environment */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: the database failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vault_keys_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Project slug */
+                p: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VaultNewKey"];
+            };
+        };
+        responses: {
+            /** @description The new key */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultKeyView"];
+                };
+            };
+            /** @description `validation`: a bad name, note or reminder, or a revealable plain key */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `secrets_required`, `sudo_required` (revealable), `forbidden` (not an owner) or `ip_blocked` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such project, or archived */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `conflict` (the name is taken), `recovery_kit_required` or `vault_not_set_up` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `vault_sealed` */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vault_keys_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Project slug */
+                p: string;
+                /** @description Key name */
+                k: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `secrets_required`, `forbidden` (not an owner) or `ip_blocked` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such project or key */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `recovery_kit_required` or `vault_not_set_up` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `vault_sealed` */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vault_keys_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Project slug */
+                p: string;
+                /** @description Key name */
+                k: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VaultKeyChange"];
+            };
+        };
+        responses: {
+            /** @description The key after the change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultKeyView"];
+                };
+            };
+            /** @description `validation`: a bad note or reminder, or a revealable plain key */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `secrets_required`, `sudo_required` (kind, revealable on), `forbidden` (not an owner) or `ip_blocked` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such project or key */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `recovery_kit_required` or `vault_not_set_up` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `server_only_to_client`: the key is assigned to an Android or web target */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `vault_sealed` */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vault_values_reveal: {
+        parameters: {
+            query: {
+                /**
+                 * @description The layer: a live environment slug, or `shared`. It names the layer
+                 *     itself, not what the environment gets through the shared value.
+                 */
+                env: string;
+                /** @description A version of that layer; the current one when absent. */
+                version?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Project slug */
+                p: string;
+                /** @description Key name */
+                k: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The value, for 30 s */
+            200: {
+                headers: {
+                    /** @description `no-store` */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevealedValue"];
+                };
+            };
+            /** @description `validation`: a bad query, or an earlier `version` of a plain key */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_revealable` (even for the owner), `secrets_required`, `forbidden` (role or environment) or `ip_blocked` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such project, key, environment or version, or the value was removed */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `vault_not_set_up` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `vault_sealed` */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `rate_limited`: 10 reveals a minute */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: the stored value does not open */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vault_values_set: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Project slug */
+                p: string;
+                /** @description Key name */
+                k: string;
+                /** @description Environment slug, or `shared` */
+                env: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VaultValueSet"];
+            };
+        };
+        responses: {
+            /** @description The new version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultValueSaved"];
+                };
+            };
+            /** @description `validation`: a bad body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `secrets_required`, `forbidden` (role or environment) or `ip_blocked` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such project, key or environment */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `recovery_kit_required` or `vault_not_set_up` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `validation`: the value is over 64 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `vault_sealed` */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vault_values_remove: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Project slug */
+                p: string;
+                /** @description Key name */
+                k: string;
+                /** @description Environment slug, or `shared` */
+                env: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `secrets_required`, `forbidden` (role or environment) or `ip_blocked` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such project, key or environment */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `recovery_kit_required` or `vault_not_set_up` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `vault_sealed` */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vault_values_versions: {
+        parameters: {
+            query: {
+                /** @description A live environment slug, or `shared`. */
+                env: string;
+            };
+            header?: never;
+            path: {
+                /** @description Project slug */
+                p: string;
+                /** @description Key name */
+                k: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Versions, newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultValueVersion"][];
+                };
+            };
+            /** @description `validation`: no or a bad `env` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such project, key or environment */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vault_values_restore: {
+        parameters: {
+            query: {
+                /** @description A live environment slug, or `shared`. */
+                env: string;
+            };
+            header?: never;
+            path: {
+                /** @description Project slug */
+                p: string;
+                /** @description Key name */
+                k: string;
+                /** @description The version to restore */
+                n: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The new version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultValueSaved"];
+                };
+            };
+            /** @description `validation`: a bad query, or version `n` is a removal */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `secrets_required`, `forbidden` (role, environment, or a plain key and not an owner) or `ip_blocked` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such project, key, environment or version */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `recovery_kit_required` or `vault_not_set_up` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `vault_sealed` */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: the stored value does not open */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vault_kit_generate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The recovery kit. Shown once; it is not stored */
+            200: {
+                headers: {
+                    /** @description `no-store` */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecoveryKit"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `secrets_required`, `sudo_required`, `forbidden` (not an owner) or `ip_blocked` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `recovery_kit_exists` (already downloaded) or `vault_not_set_up` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `vault_sealed` */
+            423: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vault_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The Vault's state */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultStatus"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vault_system_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description System credentials, without values */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemCredential"][];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Viewers cannot list system credentials */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

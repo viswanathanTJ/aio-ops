@@ -55,6 +55,12 @@ aio-ops-redact = { path = "../redact" }
 # >>> M2 deps (lane-owned block; single-lane deps only)
 # <<< M2 deps
 # >>> M3 deps (lane-owned block; single-lane deps only)
+aio-ops-vault = { path = "../vault" }
+# The multipart `file` upload of the .env import (C30). `axum` is declared
+# outside this block and cargo refuses a renamed second copy, so the parser
+# axum's own `multipart` feature uses is taken directly.
+multer = { version = "3.1.0", default-features = false }
+zeroize.workspace = true
 # <<< M3 deps
 # >>> M4 deps (lane-owned block; single-lane deps only)
 # <<< M4 deps

@@ -1,0 +1,50 @@
+[package]
+name = "aio-ops-vault"
+description = "Encrypted Vault core for AIO Ops: keys, values and their SQLite repositories"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "aio_ops_vault"
+
+[lints]
+workspace = true
+
+[package.metadata.aio-ops]
+lane = "m3"
+
+[dependencies]
+aes-gcm = { version = "0.11", features = ["zeroize"] }
+aio-ops-audit = { path = "../audit" }
+aio-ops-core = { path = "../core" }
+aio-ops-db = { path = "../db" }
+aio-ops-proto = { path = "../proto" }
+aio-ops-redact = { path = "../redact" }
+aio-ops-secrets = { path = "../secrets" }
+async-trait.workspace = true
+base32 = "0.5.1"
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
+getrandom = "0.4.3"
+hkdf = "0.13"
+hmac = { version = "0.13.0", features = ["zeroize"] }
+nix = { version = "0.32", default-features = false, features = ["poll", "process", "signal", "term"] }
+secrecy.workspace = true
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = { version = "0.11.3", features = ["zeroize"] }
+subtle = "2.6"
+sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio", "macros"] }
+tokio = { version = "1", features = ["rt", "sync"] }
+thiserror = "2.0.21"
+tracing = "0.1.44"
+ulid.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile = "3"
+time = "0.3.55"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

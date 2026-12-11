@@ -1,5 +1,6 @@
 [
   "account_circle",
+  "add",
   "arrow_forward",
   "block",
   "check_circle",
@@ -12,6 +13,7 @@
   "deployed_code",
   "dns",
   "download",
+  "edit",
   "error",
   "expand_less",
   "expand_more",
@@ -21,8 +23,12 @@
   "hard_drive",
   "history",
   "info",
+  "key",
+  "key_off",
   "light_mode",
+  "lock",
   "lock_clock",
+  "lock_open",
   "login",
   "logout",
   "mark_email_unread",
@@ -50,8 +56,10 @@
   "speed",
   "swap_vert",
   "task_alt",
+  "upload_file",
   "verified",
   "verified_user",
   "visibility",
+  "visibility_off",
   "warning"
 ]

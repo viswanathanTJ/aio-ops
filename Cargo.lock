@@ -21,6 +21,7 @@ dependencies = [
  "cipher",
  "cpubits",
  "cpufeatures",
+ "zeroize",
 ]
 
 [[package]]
@@ -35,6 +36,7 @@ dependencies = [
  "ctr",
  "ctutils",
  "ghash",
+ "zeroize",
 ]
 
 [[package]]
@@ -205,6 +207,7 @@ dependencies = [
  "aio-ops-db",
  "aio-ops-proto",
  "aio-ops-server",
+ "aio-ops-vault",
  "anyhow",
  "clap",
  "futures-util",
@@ -215,6 +218,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]
@@ -364,6 +368,7 @@ dependencies = [
  "aio-ops-redact",
  "aio-ops-secrets",
  "aio-ops-test-support",
+ "aio-ops-vault",
  "aio-ops-web-embed",
  "anyhow",
  "async-trait",
@@ -373,6 +378,7 @@ dependencies = [
  "hex",
  "http-body-util",
  "ipnet",
+ "multer",
  "secrecy",
  "serde",
  "serde_json",
@@ -386,6 +392,7 @@ dependencies = [
  "utoipa",
  "webauthn-authenticator-rs",
  "webauthn-rs-proto",
+ "zeroize",
 ]
 
 [[package]]
@@ -398,6 +405,40 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "aio-ops-vault"
+version = "0.0.2"
+dependencies = [
+ "aes-gcm",
+ "aio-ops-audit",
+ "aio-ops-core",
+ "aio-ops-db",
+ "aio-ops-proto",
+ "aio-ops-redact",
+ "aio-ops-secrets",
+ "async-trait",
+ "base32",
+ "futures-util",
+ "getrandom",
+ "hkdf",
+ "hmac",
+ "nix",
+ "proptest",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tracing",
+ "ulid",
+ "zeroize",
 ]
 
 [[package]]
@@ -1352,6 +1393,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "encoding_rs"
+version = "0.8.44"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "89253175e704ab869b04f9db224d38630e0211a53841a79181deae0889e169f5"
+dependencies = [
+ "cfg-if",
+ "core_detect",
+ "multiversion_no_op",
+ "rustversion",
+ "scopeguard",
+ "simdutf8",
+]
+
+[[package]]
 name = "endi"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1596,6 +1651,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
 dependencies = [
  "polyval",
+ "zeroize",
 ]
 
 [[package]]
@@ -2225,6 +2281,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "multer"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83e87776546dc87511aa5ee218730c92b666d7264ab6ed41f9d215af9cd5224b"
+dependencies = [
+ "bytes",
+ "encoding_rs",
+ "futures-util",
+ "http",
+ "httparse",
+ "memchr",
+ "mime",
+ "spin",
+ "version_check",
+]
+
+[[package]]
+name = "multiversion_no_op"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
+
+[[package]]
 name = "nix"
 version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2557,6 +2636,7 @@ dependencies = [
  "cpubits",
  "cpufeatures",
  "universal-hash",
+ "zeroize",
 ]
 
 [[package]]
@@ -3236,6 +3316,12 @@ dependencies = [
  "digest",
  "rand_core",
 ]
+
+[[package]]
+name = "simdutf8"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "slab"

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR REPLACE INTO vault_keyring (slot, key_kind, key_id, wrapped, kdf, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "37e392bcfcda2f0401e6eeb221a8e5e677c8905bd95a607242fc6098da8a7d8e"
+}

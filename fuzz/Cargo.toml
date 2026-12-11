@@ -1,0 +1,25 @@
+# Owned by M3 (contracts §h). Other lanes: do not edit.
+# cargo-fuzz targets (nightly): `make m3-fuzz`. Kept out of the root
+# workspace by its own empty [workspace] table.
+[package]
+name = "aio-ops-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+aio-ops-proto = { path = "../crates/proto" }
+
+[workspace]
+
+[[bin]]
+name = "dotenv"
+path = "fuzz_targets/dotenv.rs"
+test = false
+doc = false
+bench = false

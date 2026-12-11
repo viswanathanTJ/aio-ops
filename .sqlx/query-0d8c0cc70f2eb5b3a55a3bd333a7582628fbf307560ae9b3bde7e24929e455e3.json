@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT MAX(version) FROM vault_values WHERE key_id = ? AND env_id IS ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "MAX(version)",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "0d8c0cc70f2eb5b3a55a3bd333a7582628fbf307560ae9b3bde7e24929e455e3"
+}

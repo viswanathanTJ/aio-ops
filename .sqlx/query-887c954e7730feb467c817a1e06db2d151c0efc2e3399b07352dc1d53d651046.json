@@ -1,0 +1,122 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", version, is_empty AS \"is_empty!: bool\", is_placeholder AS \"is_placeholder!: bool\", tombstone AS \"tombstone!: bool\", source, restored_from_version, created_at, created_by FROM vault_values WHERE key_id = ? AND env_id IS ? ORDER BY version DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "version",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "name": "is_empty!: bool",
+        "ordinal": 2,
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "is_empty"
+          }
+        }
+      },
+      {
+        "name": "is_placeholder!: bool",
+        "ordinal": 3,
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "is_placeholder"
+          }
+        }
+      },
+      {
+        "name": "tombstone!: bool",
+        "ordinal": 4,
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "tombstone"
+          }
+        }
+      },
+      {
+        "name": "source",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "source"
+          }
+        }
+      },
+      {
+        "name": "restored_from_version",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "restored_from_version"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "created_by",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "created_by"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "887c954e7730feb467c817a1e06db2d151c0efc2e3399b07352dc1d53d651046"
+}

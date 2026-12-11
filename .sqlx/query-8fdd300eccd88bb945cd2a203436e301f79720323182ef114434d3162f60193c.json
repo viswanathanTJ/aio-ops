@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO vault_meta (id, state, mode, mk_id, sk_id, mk_verifier, recovery_kit_at, created_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "8fdd300eccd88bb945cd2a203436e301f79720323182ef114434d3162f60193c"
+}

@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT i.id AS \"id!\", p.slug AS project_slug, i.source, i.key_count FROM vault_imports i JOIN vault_projects p ON p.id = i.project_id WHERE i.created_at < ? ORDER BY i.created_at, i.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_imports",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "project_slug",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_projects",
+            "name": "slug"
+          }
+        }
+      },
+      {
+        "name": "source",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_imports",
+            "name": "source"
+          }
+        }
+      },
+      {
+        "name": "key_count",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "vault_imports",
+            "name": "key_count"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3018341219bc4b95fed2c74950b6fbd2c114228261c83fae4105007b853caa6e"
+}

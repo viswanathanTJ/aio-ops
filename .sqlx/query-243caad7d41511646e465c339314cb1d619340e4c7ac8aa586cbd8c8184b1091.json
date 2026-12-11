@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO vault_values (id, key_id, env_id, version, ciphertext, wrapped_dek, mk_id, fp, is_empty, is_placeholder, tombstone, source, restored_from_version, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 15
+    },
+    "nullable": []
+  },
+  "hash": "243caad7d41511646e465c339314cb1d619340e4c7ac8aa586cbd8c8184b1091"
+}

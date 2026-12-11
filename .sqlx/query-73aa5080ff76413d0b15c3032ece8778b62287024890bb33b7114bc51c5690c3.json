@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO vault_projects (id, slug, name, kind, app_ref, policy, created_at, archived_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "73aa5080ff76413d0b15c3032ece8778b62287024890bb33b7114bc51c5690c3"
+}

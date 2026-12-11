@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 use aio_ops_audit::LocalKey;
 use aio_ops_db::sqlx::{self, SqlitePool};
 use aio_ops_secrets::{
-    EnvTargetRef, LocalSealedStore, OwnerKind, SecretError, SecretStore, SecretValue,
+    EnvTargetRef, LocalSealedStore, OwnerKind, SecretError, SecretStore, SecretValue, StubGroup,
     SystemSecretRef, VaultState,
 };
 
@@ -180,4 +180,94 @@ fn secret_value_debug_is_redacted() {
     let v = SecretValue::new(b"hunter2".to_vec());
     assert_eq!(v.expose(), b"hunter2");
     assert!(!format!("{v:?}").contains("hunter2"));
+}
+
+#[test]
+fn owner_kind_parses_its_stored_form_only() {
+    for k in OwnerKind::ALL {
+        assert_eq!(k.as_str().parse::<OwnerKind>(), Ok(k));
+    }
+    assert!("Connector".parse::<OwnerKind>().is_err());
+    assert!("".parse::<OwnerKind>().is_err());
+    assert!("connector ".parse::<OwnerKind>().is_err());
+}
+
+#[tokio::test]
+async fn migration_api_lists_opens_and_deletes_in_callers_tx() {
+    let (_d, pool, store) = setup().await;
+    let a = r("dest1", "password");
+    let b = r("dest2", "password");
+    put(&pool, &store, &a, "first-value").await;
+    put(&pool, &store, &a, "second-value").await;
+    put(&pool, &store, &b, "other-value").await;
+    sqlx::query(
+        "INSERT INTO sealed_secrets \
+         (owner_kind, owner_id, field, version, sealed, format, created_at, created_by) \
+         VALUES ('no_such_kind', 'x', 'y', 1, x'00', 'stub/v1', 1, 'system:test')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut c = pool.acquire().await.unwrap();
+    let groups = LocalSealedStore::stub_groups(&mut c).await.unwrap();
+    assert_eq!(groups.len(), 3);
+    let refs: Vec<_> = groups.iter().filter_map(StubGroup::to_ref).collect();
+    assert_eq!(refs, vec![a.clone(), b.clone()]);
+
+    let versions = store.stub_versions(&mut c, &a).await.unwrap();
+    let got: Vec<(u32, &[u8], &str)> = versions
+        .iter()
+        .map(|v| (v.version, v.value.expose(), v.created_by.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (1, &b"first-value"[..], "system:test"),
+            (2, &b"second-value"[..], "system:test")
+        ]
+    );
+    assert_eq!(
+        LocalSealedStore::stub_max_version(&mut c, &a)
+            .await
+            .unwrap(),
+        Some(2)
+    );
+    assert_eq!(
+        LocalSealedStore::stub_max_version(&mut c, &r("none", "password"))
+            .await
+            .unwrap(),
+        None
+    );
+    drop(c);
+
+    // A rolled-back delete leaves the rows.
+    {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        assert_eq!(
+            LocalSealedStore::delete_stub_group(&mut tx, &a)
+                .await
+                .unwrap(),
+            2
+        );
+    }
+    assert!(store.has_system(&a).await.unwrap());
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    LocalSealedStore::delete_stub_group(&mut tx, &a)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(!store.has_system(&a).await.unwrap());
+    assert!(store.has_system(&b).await.unwrap());
+
+    // A row moved to another group does not open.
+    sqlx::query("UPDATE sealed_secrets SET owner_id = 'dest3' WHERE owner_id = 'dest2'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut c = pool.acquire().await.unwrap();
+    assert!(matches!(
+        store.stub_versions(&mut c, &r("dest3", "password")).await,
+        Err(SecretError::Crypto)
+    ));
 }

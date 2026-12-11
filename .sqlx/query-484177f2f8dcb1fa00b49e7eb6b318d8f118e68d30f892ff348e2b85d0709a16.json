@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) FROM vault_key_targets kt JOIN vault_targets t ON t.id = kt.target_id WHERE kt.key_id = ? AND t.kind IN ('android', 'web')",
+  "describe": {
+    "columns": [
+      {
+        "name": "COUNT(*)",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "484177f2f8dcb1fa00b49e7eb6b318d8f118e68d30f892ff348e2b85d0709a16"
+}

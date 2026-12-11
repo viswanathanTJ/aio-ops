@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) FROM vault_values v JOIN vault_keys k ON k.id = v.key_id WHERE v.env_id = ? AND k.deleted_at IS NULL AND v.tombstone = 0 AND v.version = (SELECT MAX(w.version) FROM vault_values w WHERE w.key_id = v.key_id AND w.env_id = v.env_id)",
+  "describe": {
+    "columns": [
+      {
+        "name": "COUNT(*)",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ea6ebc8f552dd55a6f6740de39cd97772876c66c3607b7949cd644a5c6616259"
+}

@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT k.name AS \"name!\", e.slug AS \"env?\", v.fp AS \"fp!\" FROM vault_values v JOIN vault_keys k ON k.id = v.key_id LEFT JOIN vault_environments e ON e.id = v.env_id WHERE k.project_id = ? AND k.deleted_at IS NULL AND v.tombstone = 0 AND v.version = (SELECT MAX(w.version) FROM vault_values w WHERE w.key_id = v.key_id AND w.env_id IS v.env_id)",
+  "describe": {
+    "columns": [
+      {
+        "name": "name!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_keys",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "env?",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "vault_environments",
+            "name": "slug"
+          }
+        }
+      },
+      {
+        "name": "fp!",
+        "ordinal": 2,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "vault_values",
+            "name": "fp"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "a4c6d11e8ae0763b836bff88a171460bf16be6d4d2c25e7638707e17413c68bc"
+}

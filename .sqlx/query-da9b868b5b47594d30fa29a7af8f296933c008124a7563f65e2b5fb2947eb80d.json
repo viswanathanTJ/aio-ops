@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM vault_system_secrets WHERE owner_kind = ? AND owner_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "da9b868b5b47594d30fa29a7af8f296933c008124a7563f65e2b5fb2947eb80d"
+}

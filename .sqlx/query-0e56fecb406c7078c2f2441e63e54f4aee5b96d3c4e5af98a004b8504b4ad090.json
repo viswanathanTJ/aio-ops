@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE vault_keys SET kind = ?, exposure = ?, revealable = ?, rotate_after_days = ?, note = ? WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "0e56fecb406c7078c2f2441e63e54f4aee5b96d3c4e5af98a004b8504b4ad090"
+}

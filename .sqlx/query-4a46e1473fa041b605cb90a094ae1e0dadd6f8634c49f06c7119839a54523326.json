@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM vault_keyring WHERE slot = ? AND key_kind = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "4a46e1473fa041b605cb90a094ae1e0dadd6f8634c49f06c7119839a54523326"
+}

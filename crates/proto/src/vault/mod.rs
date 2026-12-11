@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod dotenv;
+
 /// Lane revision, summed into `PROTOCOL_VERSION`.
 pub const REV: u32 = 0;
 

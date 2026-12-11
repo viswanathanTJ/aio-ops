@@ -1,0 +1,4 @@
+# M3 lane (contracts §g.3): the root agent must never pull in these crates.
+aio-ops-vault
+aio-ops-connectors
+aio-ops-client
