@@ -4,9 +4,13 @@
 //! Reads `/proc/1/mountinfo` (the host's mount namespace, not the agent's),
 //! keeps real filesystems only, one entry per device, and runs `statvfs` on
 //! each. All blocking work runs on one `spawn_blocking` thread under a 4.5 s
-//! timeout, so a hung mount cannot stall the agent's async workers.
+//! timeout, so a hung mount cannot stall the agent's async workers. At most
+//! one such thread exists at a time: a call while the previous one is still
+//! running (a hung mount outlives the timeout) is `Busy`, so a stuck
+//! filesystem cannot drain the blocking pool one poll at a time.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use aio_ops_proto::AgentError;
@@ -165,15 +169,55 @@ fn collect(mountinfo: &str) -> Result<ObserveResult, AgentError> {
     Ok(ObserveResult::DiskUsage { mounts, truncated })
 }
 
+/// Set while a `DiskUsage` blocking thread runs, cleared by that thread.
+static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
 /// Read `/proc/1/mountinfo` and measure each real filesystem, off the async
-/// workers and within 4.5 s.
+/// workers and within 4.5 s. `Busy` while an earlier call's thread is still
+/// running.
 pub async fn disk_usage() -> Result<ObserveResult, AgentError> {
-    let task = tokio::task::spawn_blocking(|| {
+    single_flight(&IN_FLIGHT, TIMEOUT, || {
         let text = std::fs::read_to_string(MOUNTINFO)
             .map_err(|e| AgentError::Internal(format!("read {MOUNTINFO}: {e}")))?;
         collect(&text)
+    })
+    .await
+}
+
+/// Clears the in-flight flag when dropped: when the blocking closure ends,
+/// or when the closure is dropped without running.
+struct InFlight(&'static AtomicBool);
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Runs `f` on a blocking thread under `timeout`, at most one at a time per
+/// `flag`. On a timeout the thread keeps running and keeps the flag set
+/// until it returns; calls meanwhile fail fast with `Busy`.
+async fn single_flight<T, F>(
+    flag: &'static AtomicBool,
+    timeout: Duration,
+    f: F,
+) -> Result<T, AgentError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, AgentError> + Send + 'static,
+{
+    if flag
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        return Err(AgentError::Busy);
+    }
+    let guard = InFlight(flag);
+    let task = tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        f()
     });
-    match tokio::time::timeout(TIMEOUT, task).await {
+    match tokio::time::timeout(timeout, task).await {
         Ok(Ok(result)) => result,
         Ok(Err(join)) => Err(AgentError::Internal(format!("disk usage task: {join}"))),
         Err(_) => Err(AgentError::Timeout),
@@ -294,6 +338,55 @@ mod tests {
             collect(text),
             Err(AgentError::Internal("statvfs failed".into()))
         );
+    }
+
+    #[tokio::test]
+    async fn single_flight_is_busy_while_a_timed_out_call_still_runs() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let short = Duration::from_millis(50);
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+
+        // A hung statvfs: the closure blocks past the timeout.
+        let first = single_flight(&FLAG, short, move || {
+            wait.recv().ok();
+            Ok(1)
+        })
+        .await;
+        assert_eq!(first, Err(AgentError::Timeout));
+
+        // Its thread still runs, so no second thread is started.
+        let ran = std::sync::Arc::new(AtomicBool::new(false));
+        let r = ran.clone();
+        let second = single_flight(&FLAG, short, move || {
+            r.store(true, Ordering::SeqCst);
+            Ok(2)
+        })
+        .await;
+        assert_eq!(second, Err(AgentError::Busy));
+        assert!(!ran.load(Ordering::SeqCst));
+
+        // Once the hung thread returns, the flag clears and calls run again.
+        release.send(()).unwrap();
+        let mut cleared = false;
+        for _ in 0..200 {
+            if !FLAG.load(Ordering::Acquire) {
+                cleared = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(cleared, "flag cleared by the blocking thread");
+        assert_eq!(single_flight(&FLAG, short, || Ok(3)).await, Ok(3));
+        assert!(!FLAG.load(Ordering::Acquire), "cleared after a normal call");
+    }
+
+    #[tokio::test]
+    async fn single_flight_clears_after_an_error() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let t = Duration::from_secs(5);
+        let err = single_flight::<u8, _>(&FLAG, t, || Err(AgentError::Internal("x".into()))).await;
+        assert_eq!(err, Err(AgentError::Internal("x".into())));
+        assert_eq!(single_flight(&FLAG, t, || Ok(1u8)).await, Ok(1));
     }
 
     #[test]
