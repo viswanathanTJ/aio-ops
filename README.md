@@ -654,6 +654,46 @@ beyond those totals, may still appear in app logs.
 <!-- <<< M3 -->
 
 <!-- >>> M4 -->
+### Backups (M4a: engine and self-backup)
+
+AIO Ops backs up its own state every day at 02:15 UTC: a consistent copy of
+`aio-ops.db` (`VACUUM INTO`, never the live file) and `/etc/aio-ops/config.toml`.
+`local.key` is left out unless the `backup.self_include_local_key` setting is on.
+Each destination holds a restic-format repository, encrypted with one
+repository password per instance. The first destination you add also creates
+the default local repository at `/var/backups/aio-ops/aio-ops`. Destinations
+can be local, S3, SFTP (key file, with the server's full host key line) or
+WebDAV. M4a has an API but no screen; the Backups screen comes with M4b.
+
+A backup runs as the `aio-ops-backup` user in a sandboxed transient systemd
+unit. It sees only the files it backs up and holds no capability beyond
+`CAP_DAC_READ_SEARCH`. The unit is capped at 256 MB `MemoryHigh` and 4 CPUs.
+SFTP destinations need the `openssh-client` package. `install.sh` warns when
+`ssh` is missing.
+
+```sh
+sudo aio-ops backup ls                          # plans, schedule, last run
+sudo aio-ops backup run aio-ops-self --wait     # back up now
+sudo aio-ops backup snapshots                   # snapshots the server knows of
+```
+
+**Recovery.** You need the recovery kit file: it names the repositories and
+holds the repository password.
+`sudo aio-ops backup recover --kit kit.txt --to /root/restore` restores the
+latest snapshot into an empty or new directory. It needs neither the server nor the agent, and it asks for the
+destination's credentials on the terminal. It then prints how to put
+`aio-ops.db` back. Plain restic (0.17 or later) works too, with the kit's
+password:
+
+```sh
+restic -r /var/backups/aio-ops/aio-ops snapshots
+restic -r /var/backups/aio-ops/aio-ops restore latest --target /root/restore
+```
+
+The database comes back under
+`var/lib/aio-ops/self-copy/<job>/aio-ops.db`. Stop the server, copy it to
+`/var/lib/aio-ops/aio-ops.db` (owner `aio-ops`) and start the server
+again.
 <!-- <<< M4 -->
 
 ## Contributing

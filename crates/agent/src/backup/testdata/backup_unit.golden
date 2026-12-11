@@ -1,0 +1,76 @@
+Name=aio-ops-backup-01jf3q9v7k2m4n6p8r0s1t2w3x.service
+Description s "AIO Ops backup worker 01JF3Q9V7K2M4N6P8R0S1T2W3X"
+Type s "exec"
+RemainAfterExit b true
+CollectMode s "inactive"
+ExecStart a(sasb)
+  ("/usr/local/bin/aio-ops", ["/usr/local/bin/aio-ops", "backup-worker"], false)
+StandardInputFileDescriptor h <nonce pipe read end>
+StandardOutput s "journal"
+StandardError s "journal"
+User s "aio-ops-backup"
+Group s "aio-ops-backup"
+AmbientCapabilities t 4
+CapabilityBoundingSet t 4
+ProtectSystem s "strict"
+ProtectHome s "tmpfs"
+PrivateTmp b true
+ProtectProc s "invisible"
+ProcSubset s "pid"
+TemporaryFileSystem a(ss)
+  ("/etc", "ro")
+  ("/run", "ro")
+  ("/var", "ro")
+  ("/srv", "ro")
+  ("/opt", "ro")
+  ("/mnt", "ro")
+  ("/media", "ro")
+  ("/root", "ro")
+BindReadOnlyPaths a(ssbt)
+  ("/etc/ssl", "/etc/ssl", true, 16384)
+  ("/etc/ca-certificates", "/etc/ca-certificates", true, 16384)
+  ("/etc/resolv.conf", "/etc/resolv.conf", true, 16384)
+  ("/etc/hosts", "/etc/hosts", true, 16384)
+  ("/etc/nsswitch.conf", "/etc/nsswitch.conf", true, 16384)
+  ("/etc/passwd", "/etc/passwd", true, 16384)
+  ("/etc/group", "/etc/group", true, 16384)
+  ("/etc/localtime", "/etc/localtime", true, 16384)
+  ("/etc/gai.conf", "/etc/gai.conf", true, 16384)
+  ("/etc/ld.so.cache", "/etc/ld.so.cache", true, 16384)
+  ("/run/systemd/resolve", "/run/systemd/resolve", true, 16384)
+  ("/srv/app", "/srv/app", false, 16384)
+  ("/home/alice", "/home/alice", false, 16384)
+  ("/var/lib/aio-ops/self-copy/01JF3Q9V7K2M4N6P8R0S1T2W3X/aio-ops.db", "/var/lib/aio-ops/self-copy/01JF3Q9V7K2M4N6P8R0S1T2W3X/aio-ops.db", false, 16384)
+  ("/etc/aio-ops/config.toml", "/etc/aio-ops/config.toml", false, 16384)
+BindPaths a(ssbt)
+  ("/var/cache/aio-ops/backup", "/var/cache/aio-ops/backup", false, 16384)
+  ("/var/backups/aio-ops/main", "/var/backups/aio-ops/main", false, 16384)
+  ("/run/aio-ops-server/backup.sock", "/run/aio-ops-server/backup.sock", false, 16384)
+InaccessiblePaths as
+  "-/etc/ssl/private"
+  "-/home/alice/.ssh"
+NoNewPrivileges b true
+PrivateDevices b true
+PrivateIPC b true
+ProtectKernelTunables b true
+ProtectKernelModules b true
+ProtectKernelLogs b true
+ProtectControlGroups b true
+ProtectClock b true
+ProtectHostname b true
+RestrictAddressFamilies (bas) (true, ["AF_UNIX", "AF_INET", "AF_INET6"])
+RestrictNamespaces t 0
+SystemCallFilter (bas) (true, ["@system-service"])
+LockPersonality b true
+MemoryDenyWriteExecute b true
+MemoryHigh t 268435456
+MemoryMax t 402653184
+CPUWeight t 20
+IOWeight t 20
+Nice i 10
+TasksMax t 64
+AllowedCPUs ay [0f]
+RuntimeMaxUSec t 21600000000
+Environment as
+  "LANG=C"
+  "HOME=/var/cache/aio-ops/backup"

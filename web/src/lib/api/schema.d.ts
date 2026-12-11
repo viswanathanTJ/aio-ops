@@ -278,6 +278,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/backups/destinations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists destinations, the default local one first. */
+        get: operations["backup_destinations_list"];
+        put?: never;
+        /**
+         * Adds a destination. The first one also creates the instance repository
+         *     key and the default local destination, in the same transaction.
+         */
+        post: operations["backup_destination_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/backups/destinations/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Removes a destination and its secrets. The repository data stays. */
+        delete: operations["backup_destination_delete"];
+        options?: never;
+        head?: never;
+        /** Edits a destination. Blank or absent secret fields keep their value. */
+        patch: operations["backup_destination_patch"];
+        trace?: never;
+    };
+    "/api/backups/destinations/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Tests a destination: a worker opens (or initialises) its repository and
+         *     nothing else. Answers within 30 s. The result is recorded as the
+         *     destination's auth state and audited as `backup.destination_tested`.
+         */
+        post: operations["backup_destination_test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/enrol/finish": {
         parameters: {
             query?: never;
@@ -1518,6 +1578,63 @@ export interface components {
         AuthSettings: {
             allowlist_scope: components["schemas"]["AllowlistScope"];
             methods: components["schemas"]["AuthMethods"];
+        };
+        /** @description A destination to create or the new state of one to edit. */
+        BackupDestinationInput: {
+            /**
+             * @description Per provider, non-secret:
+             *     - `local`: `{root_id, name}` (a root from `local_repo_roots`, name `^[a-z0-9][a-z0-9-]{0,62}$`);
+             *     - `s3`: `{endpoint, region, bucket, prefix?}`;
+             *     - `sftp`: `{host, port, user, root?, host_key}` where `host_key` is the
+             *       server's full public key line `<keytype> <base64>` (key-only sign-in);
+             *     - `webdav`: `{endpoint, root?, user}`.
+             */
+            config: Record<string, never>;
+            /** @description 1 to 128 characters. */
+            label: string;
+            /** @description `local`, `s3`, `sftp` or `webdav`. Cannot change on edit. */
+            provider: string;
+            secrets?: components["schemas"]["BackupDestinationSecrets"];
+        };
+        /**
+         * @description Write-only secret fields. Blank or absent on edit keeps the stored value.
+         *     `s3` needs `access_key` and `secret_key`, `sftp` `private_key` (a
+         *     `password` is refused), `webdav` `password`, `local` none.
+         */
+        BackupDestinationSecrets: {
+            access_key?: string | null;
+            password?: string | null;
+            private_key?: string | null;
+            secret_key?: string | null;
+        };
+        /** @description The answer of a destination test. */
+        BackupDestinationTest: {
+            /** @description Why it failed, redacted. */
+            error?: string | null;
+            ok: boolean;
+        };
+        /** @description A destination as the API shows it: never a secret value or prefix. */
+        BackupDestinationView: {
+            /** @description Display only: the bucket and host, or `user@host`. */
+            account_hint?: string | null;
+            /** @description The last test's error, redacted. */
+            auth_error?: string | null;
+            /** @description `ok`, `expired` or `error`. */
+            auth_state: string;
+            /**
+             * @description The non-secret config (see the input). An `sftp` config also carries
+             *     `host_key_fingerprint` (`SHA256:…`), derived from `host_key`.
+             */
+            config: Record<string, never>;
+            id: string;
+            /** @description The default local destination: in every plan, cannot be removed. */
+            is_default_local: boolean;
+            label: string;
+            provider: string;
+            /** @description For each secret field of the provider, whether a value is stored. */
+            secret_set: {
+                [key: string]: boolean;
+            };
         };
         /** @description What an invitee has set up so far. */
         ClaimedView: {
@@ -3245,6 +3362,346 @@ export interface operations {
             };
             /** @description Locked out */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    backup_destinations_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The destinations */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupDestinationView"][];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description A viewer (`forbidden`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    backup_destination_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupDestinationInput"];
+            };
+        };
+        responses: {
+            /** @description The new destination */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupDestinationView"];
+                };
+            };
+            /** @description Not valid JSON, or an unknown field (`validation`) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not an owner (`forbidden`), or sudo needed (`sudo_required`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description That local repository is already a destination (`conflict`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description A bad field, a blocked endpoint or a missing secret (`validation`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The secret store is sealed (`vault_sealed`) or the agent is down (`agent_unavailable`) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    backup_destination_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Destination id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not an owner (`forbidden`), or sudo needed (`sudo_required`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such destination */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The default local destination (`local_required`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The secret store is sealed (`vault_sealed`) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    backup_destination_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Destination id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupDestinationInput"];
+            };
+        };
+        responses: {
+            /** @description The destination after the change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupDestinationView"];
+                };
+            };
+            /** @description Not valid JSON, or an unknown field (`validation`) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not an owner (`forbidden`), or sudo needed (`sudo_required`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such destination */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The default local destination must stay in place (`local_required`), or a duplicate local repository (`conflict`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description A bad field, a changed provider or a blocked endpoint (`validation`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The secret store is sealed (`vault_sealed`) or the agent is down (`agent_unavailable`) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    backup_destination_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Destination id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The test ran; `ok` says whether the repository opened */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupDestinationTest"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description A viewer (`forbidden`), or the agent refused the path (`path_denied`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such destination */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description A backup job is running (`worker_busy`), or the agent refused (`refused`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No backup worker can connect (`worker_unavailable`), the secret store is sealed (`vault_sealed`), or the agent is down (`agent_unavailable`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

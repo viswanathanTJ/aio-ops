@@ -1,0 +1,42 @@
+[package]
+name = "aio-ops-backup-worker"
+description = "The sandboxed backup worker of AIO Ops: runs one job from backup.sock through the backup engine"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[package.metadata.aio-ops]
+lane = "m4"
+
+[lib]
+name = "aio_ops_backup_worker"
+
+[lints]
+workspace = true
+
+[features]
+# The container test's sandbox self-test (deploy/test/m4/run.sh). Release
+# builds never enable it.
+m4-sandbox-test = []
+
+[dependencies]
+aio-ops-backup = { path = "../backup" }
+aio-ops-backup-engine = { path = "../backup-engine" }
+aio-ops-netguard = { path = "../netguard" }
+aio-ops-proto = { path = "../proto" }
+nix = { version = "0.32", features = ["sched"] }
+# io-std: the CLI arm passes `tokio::io::stdin()`.
+tokio = { version = "1.54.1", features = ["net", "io-util", "io-std", "rt", "macros", "time", "sync"] }
+tracing = "0.1.44"
+url.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+aio-ops-core = { path = "../core" }
+async-trait.workspace = true
+getrandom = "0.4.3"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
+ulid.workspace = true

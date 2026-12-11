@@ -6,3 +6,13 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 The "AIO Ops" name and logo are trademarks of The AIO Ops Authors and are
 not licensed under the Apache License, Version 2.0.
 
+
+==============================================================================
+M4 (backup)
+==============================================================================
+
+crates/backup-engine/src/backend.rs contains code ported from rustic_backend
+0.8.0 (src/opendal.rs), https://github.com/rustic-rs/rustic_core,
+Copyright (c) the rustic-rs contributors, dual-licensed under the Apache
+License, Version 2.0 or the MIT license, and used here under the Apache
+License, Version 2.0.

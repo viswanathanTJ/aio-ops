@@ -63,6 +63,7 @@ multer = { version = "3.1.0", default-features = false }
 zeroize.workspace = true
 # <<< M3 deps
 # >>> M4 deps (lane-owned block; single-lane deps only)
+aio-ops-backup = { path = "../backup" }
 # <<< M4 deps
 
 [dev-dependencies]
