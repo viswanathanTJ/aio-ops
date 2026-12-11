@@ -551,7 +551,7 @@ guard is active) and shows the results on the Overview (`/`) and Metrics
 
 | Range | Data |
 |---|---|
-| 1h | 10 s samples, refreshed every 10 s |
+| 1h | 10 s samples. They are taken every 10 s but stored each minute, so the chart trails by up to a minute |
 | 24h and 7d | 1 minute averages |
 | 30d | 1 hour averages |
 
@@ -576,10 +576,17 @@ audit row. The values are stored as the `metrics.retention` setting, and
 **Storage.** Samples live in their own SQLite file, `metrics.db`, in the data
 directory (default `/var/lib/aio-ops/metrics.db`), as packed float chunks, apart
 from the main `aio-ops.db`. They are observations, not audited records, and can
-be rebuilt. So `metrics.db` is excluded from backups by design: the M4 backup
-plan copies only the main database, the config and the local key. At the
-default retention, 150 series need about 27 MB of packed samples, inside the
-50 MB budget.
+be rebuilt. Design constraint: M4 backups must exclude `metrics.db` and copy
+only the main database, the config and the local key. At the default
+retention, 150 series need about 27 MB of packed samples, inside the 50 MB
+budget.
+
+**Budgets.** `scripts/budgets.d/m1.sh` is sourced by `budgets.sh` after the M0
+checks. It relies on the inherited `SERVER_PID` (the still-running idle release
+server), `report`, `TMP` and `FAILED`. Limits: idle RSS at most the M0 baseline
+of 10138 kB plus 25 MB (capped at 60 MB), and CPU at most 1 % of one core over
+60 s (`AIO_OPS_M1_CPU_WINDOW_S`). The 50 MB size check lives in
+`crates/metrics/tests/query.rs`.
 <!-- <<< M1 -->
 
 <!-- >>> M2 -->
