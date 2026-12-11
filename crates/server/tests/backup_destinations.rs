@@ -709,3 +709,106 @@ fn openapi_lists_backup_paths() {
         assert!(schemas.contains_key(name), "{name} missing");
     }
 }
+
+/// I1: a PATCH that changes where a destination points (S3 endpoint,
+/// region or bucket; SFTP host, port, user or host key; WebDAV endpoint or
+/// user) must carry every secret field again, or the stored credentials
+/// would go to the new target. 422 names the missing fields and nothing
+/// is stored; an unchanged target still keeps blank secrets.
+#[tokio::test]
+async fn patch_changing_the_target_needs_the_secrets_again() {
+    let t = setup().await;
+    type Change = fn(&mut Value);
+    let cases: Vec<(Value, &[&str], Vec<Change>)> = vec![
+        (
+            s3_body(&secret("AK"), &secret("SK")),
+            &["access_key", "secret_key"],
+            vec![
+                |b| b["config"]["endpoint"] = json!("https://s3.example.net"),
+                |b| b["config"]["bucket"] = json!("other-bucket"),
+                |b| b["config"]["region"] = json!("eu-west-1"),
+            ],
+        ),
+        (
+            webdav_body(&secret("pw")),
+            &["password"],
+            vec![
+                |b| b["config"]["endpoint"] = json!("https://dav.example.net/dav"),
+                |b| b["config"]["user"] = json!("someone"),
+            ],
+        ),
+        (
+            sftp_body(&secret("PRIVATEKEY")),
+            &["private_key"],
+            vec![
+                |b| b["config"]["host"] = json!("203.0.113.11"),
+                |b| b["config"]["port"] = json!(2222),
+                |b| b["config"]["user"] = json!("u2"),
+                |b| b["config"]["host_key"] = json!(host_key()),
+            ],
+        ),
+    ];
+    for (body, fields, changes) in cases {
+        let v = create(&t, body.clone()).await;
+        let id = v["id"].as_str().unwrap().to_owned();
+        let mut blank = body.clone();
+        for f in fields {
+            blank["secrets"][*f] = json!("");
+        }
+        for change in changes {
+            let mut before = Vec::new();
+            for f in fields {
+                before.push(stored(&t, &id, f).await.unwrap());
+            }
+            let mut b = blank.clone();
+            change(&mut b);
+            let (s, v) = patch(&t, &id, b.clone()).await;
+            assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}: {v}");
+            let msg = v.to_string();
+            for f in fields {
+                assert!(msg.contains(f), "{f} not named in {msg}");
+            }
+            for (f, old) in fields.iter().zip(&before) {
+                assert_eq!(&stored(&t, &id, f).await.unwrap(), old);
+            }
+            // With every secret given again it is accepted.
+            let mut full = b.clone();
+            for f in fields {
+                full["secrets"][*f] = json!(secret("new"));
+            }
+            let (s, v) = patch(&t, &id, full).await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            // Back to the original target, again with the secrets.
+            let mut back = body.clone();
+            for f in fields {
+                back["secrets"][*f] = json!(secret("new"));
+            }
+            let (s, v) = patch(&t, &id, back).await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+        }
+        // The target unchanged: blank secrets are kept.
+        let mut b = blank.clone();
+        b["label"] = json!("Renamed");
+        let (s, v) = patch(&t, &id, b).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+}
+
+/// M5: a whitespace-only secret counts as blank; M10: the SFTP user follows
+/// the engine's rule (`[A-Za-z0-9._-]`).
+#[tokio::test]
+async fn blank_secrets_and_sftp_user_rules() {
+    let t = setup().await;
+    let (s, _, v) = acct::post(&t.e.app, LIST, &t.owner, webdav_body("   ")).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert!(v.to_string().contains("password"), "{v}");
+    for user in ["a+b", "a%b", "a b", "-a", &"u".repeat(65)] {
+        let mut b = sftp_body(&secret("PRIVATEKEY"));
+        b["config"]["user"] = json!(user);
+        let (s, _, v) = acct::post(&t.e.app, LIST, &t.owner, b).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{user}: {v}");
+    }
+    let mut b = sftp_body(&secret("PRIVATEKEY"));
+    b["config"]["user"] = json!("u1.backup_x-y");
+    create(&t, b).await;
+}
