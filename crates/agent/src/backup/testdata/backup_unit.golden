@@ -47,6 +47,7 @@ BindPaths a(ssbt)
   ("/var/backups/aio-ops/main", "/var/backups/aio-ops/main", false, 16384)
   ("/run/aio-ops-server/backup.sock", "/run/aio-ops-server/backup.sock", false, 16384)
 InaccessiblePaths as
+  "-/etc/ssl/private"
   "-/home/alice/.ssh"
 NoNewPrivileges b true
 PrivateDevices b true

@@ -63,6 +63,11 @@ const REEXPOSED: &[&str] = &[
     "/run/systemd/resolve",
 ];
 
+/// Made inaccessible in every worker: the TLS private-key dir inside the
+/// re-exposed `/etc/ssl` (Debian and Ubuntu keep server keys there, and
+/// `CAP_DAC_READ_SEARCH` would read them). Found by the container test.
+const ALWAYS_MASKED: &[&str] = &["/etc/ssl/private"];
+
 /// One `a(ssbt)` bind entry: source, destination, ignore a missing source,
 /// mount flags.
 pub type BindMount = (String, String, bool, u64);
@@ -272,7 +277,8 @@ pub fn parse_cpu_list(list: &str) -> Vec<u32> {
 /// and `CollectMode=inactive` (systemd keeps the ended unit until the agent
 /// has read its outcome), `StandardOutput`/`StandardError=journal` (with an
 /// fd on stdin they would default to inheriting it), `InaccessiblePaths=`
-/// for deny-listed paths beneath a source, `AllowedCPUs=` (ruling R-CPU) and
+/// for `/etc/ssl/private` and for deny-listed paths beneath a source,
+/// `AllowedCPUs=` (ruling R-CPU) and
 /// `/etc/ld.so.cache` among the re-exposed files.
 pub(crate) fn unit_spec(
     start: &WorkerStart,
@@ -295,9 +301,10 @@ pub(crate) fn unit_spec(
     rw.extend(resolved.repos.iter().map(|p| bind(p, false)));
     rw.push(bind(Path::new(SERVER_SOCKET), false));
 
-    let masks: Vec<String> = masks(resolved)
+    let masks: Vec<String> = ALWAYS_MASKED
         .iter()
-        .map(|m| format!("-{}", path_str(m)))
+        .map(|m| format!("-{m}"))
+        .chain(masks(resolved).iter().map(|m| format!("-{}", path_str(m))))
         .collect();
 
     let mut p: Vec<(&str, PropValue)> = vec![
@@ -342,9 +349,7 @@ pub(crate) fn unit_spec(
         ("BindReadOnlyPaths", PropValue::Binds(ro)),
         ("BindPaths", PropValue::Binds(rw)),
     ];
-    if !masks.is_empty() {
-        p.push(("InaccessiblePaths", PropValue::Strs(masks)));
-    }
+    p.push(("InaccessiblePaths", PropValue::Strs(masks)));
     for flag in [
         "NoNewPrivileges",
         "PrivateDevices",
@@ -608,7 +613,10 @@ mod tests {
         let u = spec(WorkerKind::Backup, false);
         assert_eq!(
             u.get("InaccessiblePaths"),
-            Some(&PropValue::Strs(vec!["-/home/alice/.ssh".into()]))
+            Some(&PropValue::Strs(vec![
+                "-/etc/ssl/private".into(),
+                "-/home/alice/.ssh".into()
+            ]))
         );
         // A source that holds several deny paths masks each of them.
         let mut r = resolved();
@@ -619,14 +627,18 @@ mod tests {
         assert_eq!(
             u.get("InaccessiblePaths"),
             Some(&PropValue::Strs(vec![
+                "-/etc/ssl/private".into(),
                 "-/var/lib/aio-ops".into(),
                 "-/var/lib/docker/volumes/v/x".into(),
             ]))
         );
-        // No deny path beneath any source: no property at all.
+        // No deny path beneath any source: only the TLS private-key dir.
         r.sources = vec!["/srv/app".into()];
         let u = unit_spec(&start, &r, Path::new(EXE), &bases());
-        assert_eq!(u.get("InaccessiblePaths"), None);
+        assert_eq!(
+            u.get("InaccessiblePaths"),
+            Some(&PropValue::Strs(vec!["-/etc/ssl/private".into()]))
+        );
     }
 
     #[test]
