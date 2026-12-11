@@ -1428,3 +1428,74 @@ async fn unexpected_worker_start_reply_fails_the_run() {
         run.error
     );
 }
+
+/// M9: a destination deleted while the run is going (its run row and
+/// snapshot cache cascade away) is skipped when its result arrives: the
+/// run does not fail with a foreign-key error, and the other destination's
+/// result counts.
+#[tokio::test]
+async fn a_destination_deleted_mid_run_is_skipped() {
+    use aio_ops_backup::worker_proto::{ServerMsg, WorkerMsg, read_frame, write_frame};
+    use aio_ops_proto::secret::SecretBytes;
+
+    let t = setup().await;
+    let a = add_local(&t.st.db, "aio-ops", "local-default").await;
+    let b = add_local(&t.st.db, "extra", "Second disk").await;
+    let run_id = queue(&t, RunTrigger::Manual).await;
+    let (db, sock, rid_) = (t.st.db.clone(), t.sock.clone(), run_id.clone());
+    let (gone, saved_a) = (b.clone(), saved(vec![]));
+    let saved_b = saved(vec![]).1;
+    let keep_a = saved_a.0.clone();
+    let worker = tokio::spawn(async move {
+        let job = loop {
+            let j: Option<String> =
+                sqlx::query_scalar("SELECT agent_job_id FROM backup_runs WHERE id = ?")
+                    .bind(&rid_)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap();
+            if let Some(j) = j {
+                break j;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let nonce = aio_ops_test_support::fake_worker::wait_nonce(&job, Duration::from_secs(10))
+            .await
+            .unwrap();
+        let mut s = tokio::net::UnixStream::connect(&sock).await.unwrap();
+        let hello = WorkerMsg::Hello {
+            nonce: SecretBytes::from(nonce.expose()),
+        };
+        write_frame(&mut s, &hello).await.unwrap();
+        let Some(ServerMsg::Job(spec)) = read_frame::<_, ServerMsg>(&mut s).await.unwrap() else {
+            panic!("no job spec");
+        };
+        // The owner deletes the second destination while the run goes on.
+        let mut c = db.acquire().await.unwrap();
+        assert!(destinations::delete(&mut c, &gone).await.unwrap());
+        drop(c);
+        for d in &spec.destinations {
+            let outcome = if d.dest_id == gone {
+                saved_b.clone()
+            } else {
+                saved_a.1.clone()
+            };
+            let msg = WorkerMsg::DestResult {
+                dest_id: d.dest_id.clone(),
+                outcome,
+            };
+            write_frame(&mut s, &msg).await.unwrap();
+        }
+        write_frame(&mut s, &WorkerMsg::Done).await.unwrap();
+    });
+    let state = run::execute(&t.ctx, &run_id).await;
+    worker.await.unwrap();
+    let run = get_run(&t, &run_id).await;
+    assert_eq!(state, RunState::Succeeded, "{:?}", run.error);
+    let d = run_dests(&t, &run_id).await;
+    assert_eq!(d[&a].state, DestState::Ok);
+    assert!(!d.contains_key(&b));
+    let s = snaps(&t).await;
+    assert!(s.iter().any(|s| s.restic_id == keep_a));
+    assert!(s.iter().all(|s| s.destination_id != b));
+}

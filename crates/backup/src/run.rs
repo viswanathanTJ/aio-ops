@@ -1032,7 +1032,10 @@ fn to_i64(v: u64) -> i64 {
 
 /// Writes one destination's result on `db`: its run row, the snapshot
 /// cache, the snapshots its `Saved` outcome forgot, and its auth state.
-/// Returns whether its auth state moved to `expired`.
+/// Returns whether its auth state moved to `expired`. A destination deleted
+/// since the run started (its run row and snapshots cascaded away) is
+/// skipped: checked in the caller's transaction, so the delete cannot land
+/// between the check and the writes.
 #[allow(clippy::too_many_arguments)]
 async fn write_dest(
     db: &mut SqliteConnection,
@@ -1043,6 +1046,14 @@ async fn write_dest(
     tags: &str,
     now: i64,
 ) -> crate::Result<bool> {
+    if dest_rows::get(db, &r.id).await?.is_none() {
+        debug!(
+            run_id = run.id,
+            dest_id = r.id,
+            "result for a deleted destination skipped"
+        );
+        return Ok(false);
+    }
     runs::set_destination_result(
         db,
         &run.id,
@@ -1190,9 +1201,25 @@ async fn record(
 ) -> Result<RunState, RunError> {
     let now = ctx.now();
     let end_msg = end_message(report, &prep.known);
+    // Destinations deleted while the run went on take no part in its state.
+    let mut live = Vec::with_capacity(dests.len());
+    {
+        let mut c = ctx.db.acquire().await?;
+        for d in dests {
+            if dest_rows::get(&mut c, &d.id).await?.is_some() {
+                live.push(d);
+            } else {
+                info!(
+                    run_id = run.id,
+                    dest_id = d.id,
+                    "destination deleted during the run"
+                );
+            }
+        }
+    }
     // (result, already written)
-    let results: Vec<(DestResult, bool)> = dests
-        .iter()
+    let results: Vec<(DestResult, bool)> = live
+        .into_iter()
         .map(|d| {
             if let Some(w) = prep.written.get(&d.id) {
                 return (w.clone(), true);

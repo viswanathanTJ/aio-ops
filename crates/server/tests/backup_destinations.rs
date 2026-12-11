@@ -812,3 +812,26 @@ async fn blank_secrets_and_sftp_user_rules() {
     b["config"]["user"] = json!("u1.backup_x-y");
     create(&t, b).await;
 }
+
+/// C-b: deleting a non-default destination also removes its plan links
+/// (`backup_plan_destinations` cascades, with foreign keys on).
+#[tokio::test]
+async fn delete_removes_the_plan_links() {
+    let t = setup().await;
+    let v = create(&t, s3_body(&secret("AK"), &secret("SK"))).await;
+    let id = v["id"].as_str().unwrap().to_owned();
+    let links = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM backup_plan_destinations WHERE destination_id = ?",
+        )
+        .bind(&id)
+        .fetch_one(&t.e.st.db)
+        .await
+        .unwrap()
+    };
+    // A new destination joins the self plan.
+    assert_eq!(links().await, 1);
+    let (s, _, v) = acct::delete(&t.e.app, &format!("{LIST}/{id}"), &t.owner).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    assert_eq!(links().await, 0);
+}
