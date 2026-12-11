@@ -1,7 +1,9 @@
 //! Read path: resolution choice, series reads, downsampling and disk forecast.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::{
-    chunk::{RAW_SLOTS, RAW_STEP_S, chunk_start, unpack_aggs, unpack_raw},
+    chunk::{ChunkError, RAW_SLOTS, RAW_STEP_S, chunk_start, unpack_aggs, unpack_raw},
     key::SeriesKey,
     retention::Retention,
     rollup::{HOURS_PER_DAY, MINUTES_PER_HOUR},
@@ -12,6 +14,19 @@ const HOUR_S: i64 = 3600;
 const DAY_S: i64 = 86_400;
 const TWO_YEARS_S: f64 = 63_072_000.0;
 const MIN_FIT_POINTS: usize = 12;
+
+/// A corrupt blob was already logged at warn; later ones log at debug, since
+/// reads are polled every few seconds.
+static WARNED_CORRUPT: AtomicBool = AtomicBool::new(false);
+
+/// Logs a corrupt row skipped by a read: warn the first time, then debug.
+fn corrupt_row(id: i64, start: i64, e: &ChunkError) {
+    if WARNED_CORRUPT.swap(true, Ordering::Relaxed) {
+        tracing::debug!(series_id = id, start, error = %e, "skipping corrupt metrics row");
+    } else {
+        tracing::warn!(series_id = id, start, error = %e, "skipping corrupt metrics row; later ones log at debug");
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resolution {
@@ -158,11 +173,19 @@ impl MetricsStore {
             .bind(to)
             .fetch_all(&self.pool)
             .await?;
+        // A corrupt row is skipped (its points are absent, as for a missing
+        // row) instead of failing the whole read.
         let mut pts = Vec::new();
         for (start, blob) in rows {
             match res {
                 Resolution::Raw => {
-                    let v = unpack_raw(&blob)?;
+                    let v = match unpack_raw(&blob) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            corrupt_row(id, start, &e);
+                            continue;
+                        }
+                    };
                     for (i, x) in v.iter().enumerate().take(RAW_SLOTS) {
                         let v = some(*x);
                         pts.push(Point {
@@ -178,7 +201,14 @@ impl MetricsStore {
                     } else {
                         (HOURS_PER_DAY, HOUR_S)
                     };
-                    for (i, a) in unpack_aggs(&blob, n)?.iter().enumerate() {
+                    let aggs = match unpack_aggs(&blob, n) {
+                        Ok(a) => a,
+                        Err(e) => {
+                            corrupt_row(id, start, &e);
+                            continue;
+                        }
+                    };
+                    for (i, a) in aggs.iter().enumerate() {
                         pts.push(Point {
                             ts: start + i as i64 * step,
                             avg: some(a.avg),
@@ -244,4 +274,101 @@ pub fn month_bytes(hourly_rate_avg: &[(i64, f32)]) -> f64 {
         .filter(|(_, v)| v.is_finite())
         .map(|&(_, v)| f64::from(v) * HOUR_S as f64)
         .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Kind, chunk::Agg, collect::UNIT_LOAD};
+
+    /// A UTC midnight.
+    const DAY: i64 = 1_699_920_000;
+    const KEY: &str = "host.load.1";
+
+    async fn open_with_series() -> (tempfile::TempDir, MetricsStore, i64) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MetricsStore::open(&dir.path().join("metrics.db"))
+            .await
+            .unwrap();
+        let key = SeriesKey::new(KEY.to_string()).unwrap();
+        let id = store
+            .ensure_series(&key, Kind::Gauge, UNIT_LOAD, DAY)
+            .await
+            .unwrap()
+            .unwrap();
+        (dir, store, id)
+    }
+
+    /// Stores a 5-byte blob, which no resolution accepts.
+    async fn insert_corrupt(store: &MetricsStore, res: Resolution, id: i64, start: i64) {
+        let sql = match res {
+            Resolution::Raw => {
+                "INSERT INTO metric_raw (series_id, chunk_start, samples) VALUES (?, ?, ?)"
+            }
+            Resolution::M1 => {
+                "INSERT INTO metric_1m (series_id, hour_start, samples) VALUES (?, ?, ?)"
+            }
+            Resolution::H1 => {
+                "INSERT INTO metric_1h (series_id, day_start, samples) VALUES (?, ?, ?)"
+            }
+        };
+        sqlx::query(sql)
+            .bind(id)
+            .bind(start)
+            .bind(vec![7u8; 5])
+            .execute(&store.pool)
+            .await
+            .unwrap();
+    }
+
+    async fn read(store: &MetricsStore, res: Resolution, from: i64, to: i64) -> Vec<Point> {
+        let keys = [SeriesKey::new(KEY.to_string()).unwrap()];
+        let mut out = store.series_at(&keys, res, from, to).await.unwrap();
+        assert_eq!(out.len(), 1);
+        out.remove(0).2
+    }
+
+    #[tokio::test]
+    async fn corrupt_raw_chunk_is_skipped() {
+        let (_d, store, id) = open_with_series().await;
+        let good = DAY;
+        store
+            .upsert_raw(&[(id, good, [1.5; RAW_SLOTS])])
+            .await
+            .unwrap();
+        insert_corrupt(&store, Resolution::Raw, id, good + 600).await;
+
+        let pts = read(&store, Resolution::Raw, good, good + 1199).await;
+        assert_eq!(pts.len(), RAW_SLOTS, "only the good chunk's points");
+        assert!(pts.iter().all(|p| p.ts < good + 600 && p.avg == Some(1.5)));
+    }
+
+    #[tokio::test]
+    async fn corrupt_aggregate_rows_are_skipped() {
+        let (_d, store, id) = open_with_series().await;
+        let a = Agg {
+            avg: 3.0,
+            min: 3.0,
+            max: 3.0,
+        };
+        store
+            .upsert_1m(&[(id, DAY, vec![a; MINUTES_PER_HOUR])])
+            .await
+            .unwrap();
+        insert_corrupt(&store, Resolution::M1, id, DAY + HOUR_S).await;
+        let pts = read(&store, Resolution::M1, DAY, DAY + 2 * HOUR_S - 1).await;
+        assert_eq!(pts.len(), MINUTES_PER_HOUR, "only the good hour's points");
+        assert!(
+            pts.iter()
+                .all(|p| p.ts < DAY + HOUR_S && p.avg == Some(3.0))
+        );
+
+        // A series whose only 1h row is corrupt reads as empty, not an error.
+        insert_corrupt(&store, Resolution::H1, id, DAY).await;
+        assert!(
+            read(&store, Resolution::H1, DAY, DAY + DAY_S - 1)
+                .await
+                .is_empty()
+        );
+    }
 }

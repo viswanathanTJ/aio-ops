@@ -13,8 +13,12 @@ pub struct DiskCounters {
 }
 
 /// True for a whole physical or virtio disk (`sda`, `vda`, `nvme0n1`,
-/// `mmcblk0`); false for partitions and loop, ram, dm and other devices.
+/// `mmcblk0`); false for partitions, the eMMC boot and RPMB areas
+/// (`mmcblk0boot0`, `mmcblk0rpmb`) and loop, ram, dm and other devices.
 pub fn is_whole_disk(name: &str) -> bool {
+    if name.starts_with("mmcblk") && (name.contains("boot") || name.ends_with("rpmb")) {
+        return false;
+    }
     let digits_end = |s: &str| s.chars().next_back().is_some_and(|c| c.is_ascii_digit());
     if name.starts_with("nvme") || name.starts_with("mmcblk") {
         // Partitions carry a `p<N>` suffix after the disk's own trailing digit.

@@ -13,6 +13,10 @@ use crate::{
 
 const HOUR_S: i64 = 3600;
 const MINUTE_S: i64 = 60;
+/// After a failed flush, buffered chunks and hours that start more than this
+/// before the current one are dropped, so a store that keeps failing cannot
+/// grow the buffers without bound.
+const FAILED_FLUSH_KEEP_S: i64 = HOUR_S;
 
 /// What a flush could not store.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -91,6 +95,9 @@ pub struct Sampler {
     /// buffer that the next flush writes over the stored row.
     flushed_chunk_before: i64,
     flushed_hour_before: i64,
+    /// A sample before the flushed cutoff was already logged (a backward
+    /// clock step); later ones are ignored quietly.
+    warned_late: bool,
 }
 
 impl Sampler {
@@ -101,6 +108,7 @@ impl Sampler {
             rejected: HashSet::new(),
             flushed_chunk_before: i64::MIN,
             flushed_hour_before: i64::MIN,
+            warned_late: false,
         }
     }
 
@@ -111,6 +119,15 @@ impl Sampler {
         let hour = ts.div_euclid(HOUR_S) * HOUR_S;
         let minute = (((ts - hour) / MINUTE_S) as usize).min(MINUTES_PER_HOUR - 1);
         if start < self.flushed_chunk_before || hour < self.flushed_hour_before {
+            if !self.warned_late {
+                self.warned_late = true;
+                tracing::warn!(
+                    ts,
+                    flushed_chunk_before = self.flushed_chunk_before,
+                    "sample before the flushed cutoff ignored (clock stepped back?); \
+                     further ones are ignored quietly"
+                );
+            }
             return;
         }
         for s in samples {
@@ -154,8 +171,59 @@ impl Sampler {
     /// Writes every dirty raw chunk and 1m hour row in one transaction, then
     /// drops chunks and hours older than the one `now` falls in. Series ids
     /// are cached, so `ensure_series` runs only for keys not yet registered.
-    /// On error nothing is dropped and the next flush retries.
+    /// On error the next flush retries; only data more than an hour older
+    /// than the current chunk or hour is dropped, so the buffers stay bounded
+    /// while the store keeps failing.
     pub async fn flush(&mut self, now: i64) -> Result<FlushReport, StoreError> {
+        let (cur_chunk, cur_hour) = (chunk_start(now), now.div_euclid(HOUR_S) * HOUR_S);
+        match self.write_dirty(now).await {
+            Ok(report) => {
+                self.prune(cur_chunk, cur_hour);
+                for s in self.series.values_mut() {
+                    for c in s.raw.values_mut() {
+                        c.dirty = false;
+                    }
+                    for h in s.hours.values_mut() {
+                        h.dirty = false;
+                    }
+                }
+                Ok(report)
+            }
+            Err(e) => {
+                let dropped = self.prune(
+                    cur_chunk - FAILED_FLUSH_KEEP_S,
+                    cur_hour - FAILED_FLUSH_KEEP_S,
+                );
+                if dropped > 0 {
+                    tracing::warn!(
+                        dropped,
+                        error = %e,
+                        "metrics flush failed; dropped buffered chunks and hours older than an hour"
+                    );
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Drops buffered chunks starting before `chunk_before` and hours before
+    /// `hour_before`, and ignores later samples for them. Returns how many
+    /// chunks and hours were dropped.
+    fn prune(&mut self, chunk_before: i64, hour_before: i64) -> usize {
+        self.flushed_chunk_before = self.flushed_chunk_before.max(chunk_before);
+        self.flushed_hour_before = self.flushed_hour_before.max(hour_before);
+        let mut dropped = 0;
+        for s in self.series.values_mut() {
+            let (raw, hours) = (s.raw.len(), s.hours.len());
+            s.raw.retain(|start, _| *start >= chunk_before);
+            s.hours.retain(|start, _| *start >= hour_before);
+            dropped += raw - s.raw.len() + hours - s.hours.len();
+        }
+        dropped
+    }
+
+    /// Registers new series and writes every dirty chunk and hour.
+    async fn write_dirty(&mut self, now: i64) -> Result<FlushReport, StoreError> {
         let mut report = FlushReport::default();
         let mut fresh: Vec<String> = self
             .series
@@ -206,20 +274,6 @@ impl Sampler {
         }
         if !raw.is_empty() || !m1.is_empty() {
             self.store.write_batch(&raw, &m1).await?;
-        }
-
-        let (cur_chunk, cur_hour) = (chunk_start(now), now.div_euclid(HOUR_S) * HOUR_S);
-        self.flushed_chunk_before = self.flushed_chunk_before.max(cur_chunk);
-        self.flushed_hour_before = self.flushed_hour_before.max(cur_hour);
-        for s in self.series.values_mut() {
-            s.raw.retain(|start, _| *start >= cur_chunk);
-            s.hours.retain(|start, _| *start >= cur_hour);
-            for c in s.raw.values_mut() {
-                c.dirty = false;
-            }
-            for h in s.hours.values_mut() {
-                h.dirty = false;
-            }
         }
         Ok(report)
     }
@@ -289,5 +343,107 @@ impl Sampler {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{collect::UNIT_LOAD, key::SeriesKey};
+
+    /// A chunk start 20 minutes into its hour.
+    const T: i64 = 1_700_000_400;
+
+    fn sample(v: f32) -> Sample {
+        Sample {
+            key: SeriesKey::new("host.load.1".to_string()).unwrap(),
+            kind: Kind::Gauge,
+            unit: UNIT_LOAD,
+            value: v,
+        }
+    }
+
+    async fn open() -> (tempfile::TempDir, MetricsStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MetricsStore::open(&dir.path().join("metrics.db"))
+            .await
+            .unwrap();
+        (dir, store)
+    }
+
+    fn buffered(s: &Sampler) -> (Vec<i64>, Vec<i64>) {
+        let series = &s.series["host.load.1"];
+        (
+            series.raw.keys().copied().collect(),
+            series.hours.keys().copied().collect(),
+        )
+    }
+
+    /// One sample per chunk for `n` chunks from `T`.
+    fn record_chunks(s: &mut Sampler, n: i64) {
+        for i in 0..n {
+            s.record(T + i * 600, vec![sample(i as f32)]);
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_flush_at_ensure_series_keeps_only_the_last_hour() {
+        let (_d, store) = open().await;
+        let mut s = Sampler::new(store.clone());
+        // 4 h of chunks; the store is gone before the first flush.
+        record_chunks(&mut s, 24);
+        store.pool.close().await;
+        let now = T + 23 * 600 + 30;
+        assert!(s.flush(now).await.is_err());
+
+        let (cur_chunk, cur_hour) = (chunk_start(now), now.div_euclid(HOUR_S) * HOUR_S);
+        let (raw, hours) = buffered(&s);
+        assert_eq!(raw.first(), Some(&(cur_chunk - 3600)));
+        assert_eq!(raw.len(), 7, "the current chunk and the 6 before it");
+        assert_eq!(hours, [cur_hour - 3600, cur_hour]);
+
+        // Repeated failures do not grow the buffers past the bound.
+        for i in 24..60 {
+            s.record(T + i * 600, vec![sample(1.0)]);
+            assert!(s.flush(T + i * 600 + 30).await.is_err());
+            let (raw, hours) = buffered(&s);
+            assert!(raw.len() <= 7 && hours.len() <= 2, "{raw:?} {hours:?}");
+        }
+        // A straggler for a dropped chunk is not buffered again.
+        s.record(T, vec![sample(9.0)]);
+        assert!(!buffered(&s).0.contains(&T));
+    }
+
+    #[tokio::test]
+    async fn failed_flush_at_write_batch_keeps_only_the_last_hour() {
+        let (_d, store) = open().await;
+        let mut s = Sampler::new(store.clone());
+        s.record(T, vec![sample(1.0)]);
+        s.flush(T + 60).await.unwrap();
+        assert!(s.series["host.load.1"].id.is_some(), "registered");
+
+        record_chunks(&mut s, 24);
+        store.pool.close().await;
+        let now = T + 23 * 600 + 30;
+        assert!(s.flush(now).await.is_err());
+        let (raw, hours) = buffered(&s);
+        assert_eq!(raw.len(), 7);
+        assert_eq!(hours.len(), 2);
+        // Kept data stays dirty for the retry.
+        assert!(s.series["host.load.1"].raw.values().all(|c| c.dirty));
+    }
+
+    #[tokio::test]
+    async fn sample_before_the_cutoff_is_ignored() {
+        let (_d, store) = open().await;
+        let mut s = Sampler::new(store);
+        s.record(T, vec![sample(1.0)]);
+        s.flush(T + 600).await.unwrap();
+        // A backward clock step: both are before the flushed chunk.
+        s.record(T + 10, vec![sample(2.0)]);
+        s.record(T + 20, vec![sample(3.0)]);
+        assert!(s.warned_late);
+        assert!(buffered(&s).0.is_empty());
+        assert_eq!(s.latest("host.load.1"), Some((T, 1.0)));
     }
 }
