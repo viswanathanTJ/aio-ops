@@ -84,9 +84,14 @@ jobs:
 
   # The sandbox container test (make m4-backup-test): Ubuntu 24.04 with
   # systemd as PID 1, the real agent, server and worker, SFTP and WebDAV.
+  # CI uses the small fixture (2000 files / 20 MB); the 1 GiB / 200k-file
+  # memory fixture runs locally (`make m4-backup-test` defaults).
   m4-backup-test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@v7
       - name: Install the pinned Rust toolchain
@@ -108,7 +113,17 @@ jobs:
       - name: Install cargo-zigbuild
         if: steps.zigbuild.outputs.cache-hit != 'true'
         run: cargo install cargo-zigbuild --version 0.24.1 --locked
+      - name: Check the prerequisites (docker, cgroup v2, zig, musl target)
+        run: |
+          docker version --format '{{.Server.Version}}'
+          stat -fc %T /sys/fs/cgroup | grep -qx cgroup2fs
+          zig version
+          cargo zigbuild --version
+          rustup target list --installed | grep -qx x86_64-unknown-linux-musl
+          df -h "$RUNNER_TEMP" .
       - run: make m4-backup-test
         env:
           M4_CONTAINER: docker
           M4_BACKUP_SCRATCH: ${{ runner.temp }}/m4-backup-test
+          M4_FIXTURE_FILES: 2000
+          M4_FIXTURE_MB: 20

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # M4 sandbox container test (`make m4-backup-test`). Builds the musl aio-ops
-# with the worker's m4-sandbox-test feature and the two test examples
+# with the worker's m4-sandbox-test feature (into its own target dir,
+# $CARGO_TARGET_DIR/m4-sandbox, never over a release binary) and the two test examples
 # (crates/backup/examples/m4-agent-probe.rs, m4-seed-destinations.rs), builds
 # the Ubuntu 24.04 image of deploy/test/m4/Dockerfile, starts it with systemd
 # as PID 1 and runs deploy/test/m4/run.sh in it.
@@ -10,7 +11,10 @@
 #        /data/v2k-ops-m4a-scratch exists, else a fresh temp dir): holds the
 #        build context, the fixture and the logs (out/);
 #      M4_FIXTURE_FILES (200000), M4_FIXTURE_MB (1024): the memory fixture;
-#      M4_SKIP_BUILD=1 reuses the last build; M4_KEEP=1 keeps the container.
+#      M4_SKIP_BUILD=1 reuses the last build; M4_KEEP=1 keeps the container;
+#      M4_SANDBOX_TARGET_DIR (default $CARGO_TARGET_DIR/m4-sandbox);
+#      M4_DOCKER_CGROUPNS (host|private, docker only; default host).
+# The image is kept as a build cache (remove: $CT rmi aio-m4a-backup-test).
 # The container and image are named aio-m4a-backup-test; the container is
 # removed on exit unless M4_KEEP=1.
 set -euo pipefail
@@ -19,7 +23,10 @@ cd "$(dirname "$0")/.."
 ROOT=$PWD
 NAME=aio-m4a-backup-test
 TARGET=x86_64-unknown-linux-musl
-TDIR=${CARGO_TARGET_DIR:-target}/$TARGET/release
+# Its own target dir: the feature build must never land on the release
+# binary other targets (agent-test, budgets, e2e, strings checks) read.
+SANDBOX_TARGET_DIR=${M4_SANDBOX_TARGET_DIR:-${CARGO_TARGET_DIR:-$PWD/target}/m4-sandbox}
+TDIR=$SANDBOX_TARGET_DIR/$TARGET/release
 
 if [[ -n ${M4_CONTAINER:-} ]]; then
   CT=$M4_CONTAINER
@@ -46,9 +53,10 @@ rm_tree() { rm -rf "$1" 2>/dev/null || { [[ $CT == podman ]] && podman unshare r
 
 if [[ -z ${M4_SKIP_BUILD:-} ]]; then
   log "building aio-ops (musl, m4-sandbox-test) and the test examples"
-  cargo zigbuild --locked --release --target "$TARGET" -p aio-ops -p aio-ops-backup-worker \
+  cargo zigbuild --locked --release --target "$TARGET" --target-dir "$SANDBOX_TARGET_DIR" \
+    -p aio-ops -p aio-ops-backup-worker \
     --features aio-ops-backup-worker/m4-sandbox-test
-  cargo zigbuild --locked --release --target "$TARGET" -p aio-ops-backup \
+  cargo zigbuild --locked --release --target "$TARGET" --target-dir "$SANDBOX_TARGET_DIR" -p aio-ops-backup \
     --example m4-agent-probe --example m4-seed-destinations
 fi
 # The feature must have reached the binary the agent runs as the worker.
@@ -91,7 +99,14 @@ VOLS=(-v "$DATA/fixture:/srv/fixture:Z" -v "$DATA/backups:/var/backups/aio-ops:Z
 if [[ $CT == podman ]]; then
   "$CT" run -d --name "$NAME" --systemd=always --privileged "${VOLS[@]}" "$NAME" >/dev/null
 else
-  "$CT" run -d --name "$NAME" --privileged --cgroupns=private \
+  # The usual systemd-in-docker recipe on a cgroup v2 host (GitHub's
+  # ubuntu-24.04 runners): privileged, the host cgroup namespace and
+  # /sys/fs/cgroup rw, so systemd can delegate memory/cpu to the worker
+  # units. M4_DOCKER_CGROUPNS=private is the alternative (what kind uses).
+  cgns=${M4_DOCKER_CGROUPNS:-host}
+  cg=()
+  [[ $cgns == host ]] && cg=(-v /sys/fs/cgroup:/sys/fs/cgroup:rw)
+  "$CT" run -d --name "$NAME" --privileged --cgroupns="$cgns" "${cg[@]}" \
     --tmpfs /run --tmpfs /run/lock --tmpfs /tmp "${VOLS[@]}" "$NAME" >/dev/null
 fi
 
