@@ -49,6 +49,8 @@ utoipa = "6.0.0"
 # >>> M0d deps (lane-owned block; single-lane deps only)
 # <<< M0d deps
 # >>> M1 deps (lane-owned block; single-lane deps only)
+aio-ops-metrics = { path = "../metrics" }
+aio-ops-redact = { path = "../redact" }
 # <<< M1 deps
 # >>> M2 deps (lane-owned block; single-lane deps only)
 # <<< M2 deps

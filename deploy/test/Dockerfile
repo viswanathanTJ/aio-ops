@@ -8,5 +8,8 @@ RUN apt-get update \
 COPY aio-ops /opt/aio-ops-test/bin/aio-ops
 COPY deploy/ /opt/aio-ops-test/deploy/
 WORKDIR /opt/aio-ops-test
+# DiskUsage needs at least one real filesystem: under rootless podman every
+# other mount is overlay or tmpfs. An anonymous volume sits on the host's disk.
+VOLUME /srv/aio-ops-disk-test
 # Default runs the agent test; install-test.sh runs in its own fresh container.
 CMD ["bash", "deploy/test/agent-root.sh"]

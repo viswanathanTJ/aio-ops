@@ -4,7 +4,7 @@ export const core = {
   'app.name': 'AIO Ops',
   'app.version': 'Version {version}',
   'nav.label': 'Main navigation',
-  'nav.dashboard': 'Dashboard',
+  'nav.dashboard': 'Overview',
   'nav.audit': 'Audit log',
   'audit.title': 'Audit log',
   'audit.verify.ok': 'Append-only, hash-chained log. Chain verified intact · {n} entries · kept {days} days',

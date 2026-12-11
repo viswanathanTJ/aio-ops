@@ -1,0 +1,6 @@
+Name:	aio-ops
+Umask:	0022
+State:	S (sleeping)
+Uid:	1000	1000	1000	1000
+VmRSS:	   20480 kB
+Threads:	3

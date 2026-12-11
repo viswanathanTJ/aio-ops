@@ -1,0 +1,8 @@
+# M1 crates the root agent must never pull in (spec §5).
+reqwest
+lettre
+aio-ops-redact
+aio-ops-logs
+aio-ops-alerts
+aio-ops-metrics
+tantivy

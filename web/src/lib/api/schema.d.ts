@@ -309,6 +309,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stored events, newest first, in pages. Any signed-in role. */
+        get: operations["list_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -739,6 +756,77 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/metrics/disks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The mounts of the last `DiskUsage` answer with their forecast. */
+        get: operations["disks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/metrics/series": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Chart series over a fixed range, at most 720 points each. */
+        get: operations["series"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/metrics/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The dashboard tiles. Values older than 3 sample intervals are null. */
+        get: operations["summary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/metrics/top": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Container and unit series (spec §8.2) ranked by `by`: `cpu_pct`, `mem`,
+         *     or `rx_bps + tx_bps`.
+         */
+        get: operations["top"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/session": {
         parameters: {
             query?: never;
@@ -770,6 +858,27 @@ export interface paths {
          *     owner must keep a way to sign in with the methods that remain.
          */
         put: operations["put_auth"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The metrics retention windows. Any signed-in role. */
+        get: operations["get_metrics"];
+        /**
+         * Replaces the retention windows. Owner with sudo. An unchanged body
+         *     writes nothing and is not audited.
+         */
+        put: operations["put_metrics"];
         post?: never;
         delete?: never;
         options?: never;
@@ -1070,6 +1179,67 @@ export interface components {
             totp_enabled: boolean;
             username: string;
         };
+        CpuTile: {
+            /** @description Load averages over 1, 5 and 15 minutes. */
+            load: (number | null)[];
+            /**
+             * Format: float
+             * @description Busy percent of all cores; null when no fresh sample.
+             */
+            total_pct?: number | null;
+        };
+        DiskTile: {
+            /**
+             * Format: int64
+             * @description Seconds until full; null when flat, shrinking or 2 years or more away.
+             */
+            full_in_s?: number | null;
+            /**
+             * Format: double
+             * @description From a fit over 7 days of hourly usage; null with under 12 hours.
+             */
+            growth_bytes_per_week?: number | null;
+            mount: string;
+            /**
+             * Format: int64
+             * @description Bytes.
+             */
+            total: number;
+            /**
+             * Format: int64
+             * @description Bytes.
+             */
+            used: number;
+            /** Format: float */
+            used_pct: number;
+        };
+        DiskView: {
+            fs_type: string;
+            /**
+             * Format: int64
+             * @description Seconds until full; null when unknown, flat, shrinking or 2 years or
+             *     more away.
+             */
+            full_in_s?: number | null;
+            /**
+             * Format: float
+             * @description Null when the filesystem reports no inodes.
+             */
+            inodes_pct?: number | null;
+            mount: string;
+            /**
+             * Format: int64
+             * @description Bytes.
+             */
+            total: number;
+            /**
+             * Format: int64
+             * @description Bytes.
+             */
+            used: number;
+            /** Format: float */
+            used_pct: number;
+        };
         EnrolInfo: {
             /** @description The passkeys registered through this link so far. */
             passkeys: components["schemas"]["PasskeyView"][];
@@ -1093,6 +1263,31 @@ export interface components {
             /** @description Human-readable explanation. */
             message: string;
         };
+        EventItem: {
+            /** @description Always a JSON object (`{}` when the stored data is not one). */
+            data: {
+                [key: string]: unknown;
+            };
+            /** Format: int64 */
+            id: number;
+            kind: string;
+            /** @description `info`, `warning` or `critical`. */
+            severity: string;
+            subject: string;
+            /**
+             * Format: int64
+             * @description Unix seconds.
+             */
+            ts: number;
+        };
+        EventsPage: {
+            items: components["schemas"]["EventItem"][];
+            /**
+             * Format: int64
+             * @description Pass as `cursor` for the next page; null on the last page.
+             */
+            next_cursor?: number | null;
+        };
         /** @enum {string} */
         ExportFormat: "json" | "csv";
         HealthResponse: {
@@ -1102,6 +1297,28 @@ export interface components {
             status: string;
             /** @description Server version. */
             version: string;
+        };
+        HostFactsView: {
+            /** Format: int32 */
+            cpus: number;
+            /**
+             * Format: int64
+             * @description Bytes.
+             */
+            mem_total: number;
+            reboot_required: boolean;
+            /**
+             * Format: int32
+             * @description Pending package updates; null when unknown.
+             */
+            updates_pending?: number | null;
+            /** Format: int64 */
+            uptime_s: number;
+            /**
+             * Format: int32
+             * @description Logged-in sessions.
+             */
+            users: number;
         };
         /** @description Facts about the host, reported by the agent. */
         HostInfoResponse: {
@@ -1187,6 +1404,58 @@ export interface components {
             totp_enabled: boolean;
             username: string;
         };
+        MemTile: {
+            /**
+             * Format: int64
+             * @description Bytes.
+             */
+            cache?: number | null;
+            /**
+             * Format: int64
+             * @description Bytes.
+             */
+            swap_used?: number | null;
+            /**
+             * Format: int64
+             * @description Bytes; 0 before the first host facts.
+             */
+            total: number;
+            /**
+             * Format: int64
+             * @description Bytes.
+             */
+            used?: number | null;
+        };
+        MetricsSummary: {
+            cpu: components["schemas"]["CpuTile"];
+            disk?: components["schemas"]["DiskTile"] | null;
+            facts: components["schemas"]["HostFactsView"];
+            /** @description The resource guard has slowed sampling to 30 s. */
+            guard_active: boolean;
+            mem: components["schemas"]["MemTile"];
+            net: components["schemas"]["NetTile"];
+            /**
+             * Format: int64
+             * @description Unix seconds of the newest fresh sample shown; the request time when
+             *     none is fresh.
+             */
+            sampled_at: number;
+        };
+        NetTile: {
+            /**
+             * Format: double
+             * @description Bytes in and out since the first of the month (UTC), from finished
+             *     hours only: the current hour is not counted until it is rolled up.
+             */
+            month_bytes: number;
+            /**
+             * Format: float
+             * @description Bytes per second over every interface.
+             */
+            rx_bps?: number | null;
+            /** Format: float */
+            tx_bps?: number | null;
+        };
         OwnerBody: {
             display_name: string;
             email?: string | null;
@@ -1271,11 +1540,51 @@ export interface components {
             ticket?: string | null;
             username?: string | null;
         };
+        /** @enum {string} */
+        ResolutionName: "raw" | "1m" | "1h";
+        /** @description How long each resolution is kept. */
+        RetentionBody: {
+            /**
+             * Format: int32
+             * @description Days of 1 hour aggregates, 7 to 730.
+             */
+            h1_d: number;
+            /**
+             * Format: int32
+             * @description Days of 1 minute aggregates, 1 to 30.
+             */
+            m1_d: number;
+            /**
+             * Format: int32
+             * @description Hours of 10 s samples, 1 to 72.
+             */
+            raw_h: number;
+        };
         /**
          * @description A role an owner can give.
          * @enum {string}
          */
         RoleName: "owner" | "operator" | "viewer";
+        SeriesOut: {
+            key: string;
+            /**
+             * @description `[ts, avg, max]`, oldest first, on a fixed `step_s` grid; avg and
+             *     max are null where there is no data.
+             */
+            points: (number | null)[][];
+            /** @description `pct`, `load`, `bytes`, `bps` or `celsius`. */
+            unit: string;
+        };
+        SeriesResponse: {
+            resolution: components["schemas"]["ResolutionName"];
+            /** @description Request order; unknown exact keys are left out. */
+            series: components["schemas"]["SeriesOut"][];
+            /**
+             * Format: int64
+             * @description Seconds between points.
+             */
+            step_s: number;
+        };
         SessionInfo: {
             csrf_token: string;
             has_password: boolean;
@@ -1351,6 +1660,21 @@ export interface components {
             method: string;
             /** @description WebAuthn `PublicKeyCredentialRequestOptions`, present for `passkey`. */
             options?: Record<string, never> | null;
+        };
+        TopItem: {
+            /** @description The entity, e.g. `ctr.api` or `unit.nginx`. */
+            key: string;
+            /** @description The name without its prefix. */
+            label: string;
+            /** @description The last 24 h, oldest first, at most 48 points. */
+            trend: (number | null)[];
+            unit: string;
+            /** Format: float */
+            value: number;
+        };
+        TopResponse: {
+            /** @description Highest first, at most 10. */
+            items: components["schemas"]["TopItem"][];
         };
         TotpConfirmBody: {
             code: string;
@@ -2210,6 +2534,51 @@ export interface operations {
             };
             /** @description The link is wrong, used or expired */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_events: {
+        parameters: {
+            query?: {
+                /** @description Only events of this kind (`a.b` form). */
+                kind?: string;
+                /** @description The `next_cursor` of the previous page (last seen id, exclusive). */
+                cursor?: number;
+                /** @description Rows per page: 1 to 200, default 50. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of events */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventsPage"];
+                };
+            };
+            /** @description A bad kind or limit */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3347,6 +3716,192 @@ export interface operations {
             };
         };
     };
+    disks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The mounts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiskView"][];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `metrics_unavailable`: metrics.db is not open */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    series: {
+        parameters: {
+            query: {
+                /**
+                 * @description Comma-separated series keys; a key ending in `.` is a prefix. At most
+                 *     16 entries, resolving to at most 16 series (possibly none).
+                 */
+                keys: string;
+                /** @description `1h`, `24h`, `7d` or `30d`. */
+                range: string;
+                /**
+                 * @description Seconds between points, above 0; ignored when finer than the stored
+                 *     resolution.
+                 */
+                step?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The series */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesResponse"];
+                };
+            };
+            /** @description Bad keys, range or step */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `metrics_unavailable`: metrics.db is not open */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    summary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tiles */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetricsSummary"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `metrics_unavailable`: metrics.db is not open */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    top: {
+        parameters: {
+            query: {
+                /** @description `cpu`, `mem` or `net`. */
+                by: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Top containers and units */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TopResponse"];
+                };
+            };
+            /** @description A bad `by` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `metrics_unavailable`: metrics.db is not open */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     session: {
         parameters: {
             query?: never;
@@ -3456,6 +4011,86 @@ export interface operations {
             };
             /** @description An owner would be left with no way to sign in */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_metrics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The retention windows */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetentionBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    put_metrics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RetentionBody"];
+            };
+        };
+        responses: {
+            /** @description The stored retention windows */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetentionBody"];
+                };
+            };
+            /** @description A window out of range (the message names it), or a bad body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not an owner (`forbidden`), or sudo needed (`sudo_required`) */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

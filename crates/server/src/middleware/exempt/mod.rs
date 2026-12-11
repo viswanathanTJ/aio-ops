@@ -35,6 +35,12 @@ pub(crate) fn csrf_exempt(req: &Request) -> bool {
         || backup::csrf_exempt(req)
 }
 
+/// True when `req` must skip rate limiting entirely. Only core decides this:
+/// static SPA assets (see `core::rate_exempt`).
+pub(crate) fn rate_exempt(req: &Request) -> bool {
+    core::rate_exempt(req)
+}
+
 /// A lane's rate-limit class for `req`; the first `Some` wins. `None` keeps
 /// the existing classification.
 pub(crate) fn rate_class(req: &Request) -> Option<RateClass> {
@@ -79,6 +85,31 @@ mod tests {
         for uri in ["/api/users", "/api/env/x", "/hooks/x"] {
             assert!(!core::csrf_exempt(&req(Method::POST, uri)), "{uri}");
             assert_eq!(core::rate_class(&req(Method::POST, uri)), None, "{uri}");
+        }
+    }
+
+    #[test]
+    fn core_rate_exempts_only_static_asset_reads() {
+        for uri in [
+            "/_app/immutable/chunks/app.abc123.js",
+            "/_app/immutable/assets/0.css",
+            "/_app/version.json",
+            "/favicon.svg",
+        ] {
+            assert!(rate_exempt(&req(Method::GET, uri)), "{uri}");
+            assert!(rate_exempt(&req(Method::HEAD, uri)), "{uri}");
+            assert!(!rate_exempt(&req(Method::POST, uri)), "{uri}");
+        }
+        for uri in [
+            "/",
+            "/api/session",
+            "/api/auth/signin/start",
+            "/_app/",
+            "/_app/env.js",
+            "/_app/immutable/../../api/session",
+            "/favicon.svg.bak",
+        ] {
+            assert!(!rate_exempt(&req(Method::GET, uri)), "{uri}");
         }
     }
 

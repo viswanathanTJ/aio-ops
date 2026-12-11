@@ -47,6 +47,65 @@ ok "intruder is rejected despite group membership (agent logged the drop)"
 "$AIO" agent-call ping >/dev/null || fail "root can ping"
 ok "root can ping"
 
+# --- Observe.DiskUsage round trip (M1). agent-call has no disk-usage op, so a
+# small client speaks the framing itself: 4-byte big-endian length + JSON.
+# python3-minimal has no json module; the reply is checked with regexes. ---
+PROTO=$("$AIO" agent-call version | sed -n 's/.*"protocol":\([0-9]*\).*/\1/p')
+[ -n "$PROTO" ] || fail "agent-call version reports a protocol"
+out=$(python3 - "$SOCK" "$PROTO" <<'EOF'
+import re
+import socket
+import struct
+import sys
+
+path, proto = sys.argv[1], int(sys.argv[2])
+
+
+def read_exact(s, n):
+    buf = b""
+    while len(buf) < n:
+        chunk = s.recv(n - len(buf))
+        if not chunk:
+            sys.exit("agent closed the connection")
+        buf += chunk
+    return buf
+
+
+def send(s, body):
+    s.sendall(struct.pack(">I", len(body)) + body)
+
+
+def recv(s):
+    (n,) = struct.unpack(">I", read_exact(s, 4))
+    return read_exact(s, n).decode()
+
+
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(10)
+s.connect(path)
+send(s, ('{"protocol":%d,"version":"test"}' % proto).encode())
+hello = recv(s)
+if '"protocol":%d' % proto not in hello:
+    sys.exit("agent hello: " + hello)
+send(s, b'{"id":1,"op":{"type":"Observe","op":"DiskUsage"}}')
+reply = recv(s)
+print(reply)
+if not reply.startswith('{"id":1,"outcome":{"status":"ok","body":{"type":"Observe","result":"DiskUsage","mounts":['):
+    sys.exit("not a DiskUsage result")
+sized = [m for m in re.findall(r'"total_bytes":(\d+),"used_bytes":(\d+)', reply) if int(m[0]) > 0 and int(m[1]) > 0]
+print("mounts with total_bytes > 0 and used_bytes > 0: %d" % len(sized))
+if not sized:
+    sys.exit("no mount with total_bytes > 0 and used_bytes > 0")
+EOF
+) || { echo "$out" >&2; cat /tmp/agent.log >&2; fail "DiskUsage round trip returns a measured mount"; }
+echo "# DiskUsage reply: $out"
+ok "DiskUsage round trip returns at least one mount with total and used bytes > 0"
+
+rss_kb=$(awk '/^VmRSS:/{print $2}' "/proc/$AGENT_PID/status")
+echo "# agent VmRSS after DiskUsage: ${rss_kb} kB"
+[ "$rss_kb" -le 15360 ] || fail "agent RSS is at most 15 MB, got ${rss_kb} kB"
+ok "agent RSS ${rss_kb} kB is at most 15 MB"
+
 # --- The web server as the aio-ops user, and the break-glass CLI as root. ---
 
 DATA=/var/lib/aio-ops
@@ -95,6 +154,14 @@ wait "$AGENT_PID" 2>/dev/null || true
 rm -f "$SOCK"
 python3 /opt/aio-ops-test/deploy/test/fake-agent.py "$SOCK" &
 FAKE_PID=$!
+# Wait for the fake agent's socket (renamed into place once it is 660
+# root:aio-ops), so the health poll below never races a missing socket.
+i=0
+while [ ! -S "$SOCK" ]; do
+	i=$((i + 1))
+	[ "$i" -le 100 ] || fail "fake agent socket appeared"
+	sleep 0.1
+done
 health_has '"agent":"mismatch"' || { cat /tmp/server.log >&2; fail "server reports agent protocol mismatch"; }
 ok "server reports agent mismatch for a fake agent speaking protocol 99"
 

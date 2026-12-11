@@ -109,6 +109,9 @@ pub async fn rate_limit(State(state): State<AppState>, req: Request, next: Next)
         tracing::error!("rate_limit ran without the client_ip layer");
         return ApiError::internal().into_response();
     };
+    if exempt::rate_exempt(&req) {
+        return next.run(req).await;
+    }
     let class = exempt::rate_class(&req).unwrap_or_else(|| {
         let path = req.uri().path();
         if path.starts_with("/api/auth/") || path.starts_with("/api/invite/") {
