@@ -111,9 +111,11 @@ mod tests {
     #[test]
     fn protocol_version_counts_observe_rev() {
         assert_eq!(REV, 1);
+        // Relative to the core and the other lanes' revisions, so a bump of
+        // any of them does not break this lane's test.
         assert_eq!(
             PROTOCOL_VERSION,
-            2 + 1 + crate::deploy::REV + crate::vault::REV + crate::backup::REV
+            crate::CORE_REV + REV + crate::deploy::REV + crate::vault::REV + crate::backup::REV
         );
     }
 }
