@@ -280,6 +280,16 @@ pub async fn settle_pending(
     .rows_affected())
 }
 
+/// The plan's most recently queued run, if any.
+pub async fn last_for_plan(db: &mut SqliteConnection, plan_id: &str) -> Result<Option<RunRow>> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLS} FROM backup_runs WHERE plan_id = ? ORDER BY rowid DESC LIMIT 1"
+    )))
+    .bind(plan_id)
+    .fetch_optional(db)
+    .await?)
+}
+
 /// The plan's most recently queued run, other than `run_id`, that has
 /// finished (runs skipped as `already running` are not counted).
 pub async fn previous_finished(

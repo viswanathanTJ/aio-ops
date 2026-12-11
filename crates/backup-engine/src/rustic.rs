@@ -67,6 +67,25 @@ const KEY_HOST: &str = "aio-ops";
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RusticEngine;
 
+impl RusticEngine {
+    /// Opens a repository that already exists; never initialises one (as
+    /// [`RepoEngine::open_or_init`] does) and never creates a local dir.
+    /// Used by `aio-ops backup recover`.
+    ///
+    /// # Errors
+    /// [`EngineError::NotFound`] when the destination holds no repository
+    /// `config`; otherwise as `open_or_init`.
+    pub async fn open_existing(
+        &self,
+        cfg: &DestinationConfig,
+        password: &SecretString,
+        cache_dir: &Path,
+    ) -> Result<RepoHandle, EngineError> {
+        let (cfg, password, cache_dir) = (cfg.clone(), password.clone(), cache_dir.to_path_buf());
+        blocking(move || open_or_init_blocking(&cfg, &password, &cache_dir, false)).await
+    }
+}
+
 /// What a [`RepoHandle`] holds.
 pub(crate) struct Inner {
     backends: RepositoryBackends,
@@ -463,7 +482,14 @@ fn open_or_init_blocking(
     cfg: &DestinationConfig,
     password: &SecretString,
     cache_dir: &Path,
+    init: bool,
 ) -> Result<RepoHandle, EngineError> {
+    // The fs operator creates a missing dir: an open-only call must not.
+    if let (false, DestinationConfig::Local { path }) = (init, cfg)
+        && !path.join("config").is_file()
+    {
+        return Err(EngineError::NotFound);
+    }
     let (be, lock_dir) = backend_with_locks(operator(cfg, cache_dir)?)?;
     let gate = Arc::new(Gate::default());
     let be: Arc<dyn WriteBackend> = Arc::new(GateBackend {
@@ -474,6 +500,9 @@ fn open_or_init_blocking(
     let opts = RepositoryOptions::default().cache_dir(cache_dir.to_path_buf());
     let fresh = Repository::new_with_progress(&opts, &backends, NoProgressBars).map_err(rerr)?;
     let exists = fresh.config_id().map_err(rerr)?.is_some();
+    if !exists && !init {
+        return Err(EngineError::NotFound);
+    }
     let repo = with_password(password.expose(), |creds| {
         if exists {
             fresh.open(creds)
@@ -689,7 +718,7 @@ impl RepoEngine for RusticEngine {
         cache_dir: &Path,
     ) -> Result<RepoHandle, EngineError> {
         let (cfg, password, cache_dir) = (cfg.clone(), password.clone(), cache_dir.to_path_buf());
-        blocking(move || open_or_init_blocking(&cfg, &password, &cache_dir)).await
+        blocking(move || open_or_init_blocking(&cfg, &password, &cache_dir, true)).await
     }
 
     async fn snapshot(

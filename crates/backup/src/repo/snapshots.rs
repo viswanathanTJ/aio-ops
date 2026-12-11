@@ -66,6 +66,15 @@ pub async fn upsert_many(db: &mut SqliteConnection, rows: &[SnapshotRow]) -> Res
     Ok(())
 }
 
+/// Every cached snapshot that is not forgotten, newest first.
+pub async fn list(db: &mut SqliteConnection) -> Result<Vec<SnapshotRow>> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLS} FROM backup_snapshots WHERE forgotten_at IS NULL ORDER BY time DESC, id"
+    )))
+    .fetch_all(db)
+    .await?)
+}
+
 /// Snapshots of a plan that are not forgotten, newest first.
 pub async fn list_for_plan(db: &mut SqliteConnection, plan_id: &str) -> Result<Vec<SnapshotRow>> {
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(

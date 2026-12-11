@@ -910,3 +910,47 @@ async fn cancel_before_start_saves_nothing() {
     assert_eq!(res, Err(EngineError::Cancelled));
     assert!(RusticEngine.snapshots(&h, None).await.unwrap().is_empty());
 }
+
+// ------------------------------------------------------------ open only
+
+/// `open_existing` (used by `aio-ops backup recover`) opens a repo that
+/// exists and never creates one: a missing local repo is `NotFound` and
+/// leaves no directory behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn open_existing_never_initialises() {
+    let tmp = tempdir();
+    let cache = tmp.path().join("cache");
+    let pw = password();
+    let missing = tmp.path().join("no-repo");
+    let cfg = DestinationConfig::Local {
+        path: missing.clone(),
+    };
+    let err = RusticEngine
+        .open_existing(&cfg, &pw, &cache)
+        .await
+        .unwrap_err();
+    assert_eq!(err, EngineError::NotFound);
+    assert!(!missing.exists(), "open_existing created the repo dir");
+
+    // An empty dir is not a repo either, and stays empty.
+    fs::create_dir(&missing).unwrap();
+    let err = RusticEngine
+        .open_existing(&cfg, &pw, &cache)
+        .await
+        .unwrap_err();
+    assert_eq!(err, EngineError::NotFound);
+    assert_eq!(fs::read_dir(&missing).unwrap().count(), 0);
+
+    // A repo made by open_or_init opens.
+    let path = tmp.path().join("repo");
+    let cfg = DestinationConfig::Local { path };
+    RusticEngine.open_or_init(&cfg, &pw, &cache).await.unwrap();
+    let repo = RusticEngine.open_existing(&cfg, &pw, &cache).await.unwrap();
+    assert!(
+        RusticEngine
+            .snapshots(&repo, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
