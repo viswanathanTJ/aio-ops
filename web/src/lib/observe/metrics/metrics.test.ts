@@ -176,7 +176,7 @@ describe('metrics page', () => {
     expect(await screen.findByText('1 min')).toBeVisible();
   });
 
-  it('page_splits_into_two_series_calls_when_over_sixteen_resolve', async () => {
+  it('page_splits_into_three_series_calls_when_over_sixteen_resolve', async () => {
     vi.mocked(getSeries).mockImplementation(async (keys, range) => {
       if (keys.length > 4) throw new ApiFailure(400, 'validation', 'keys must resolve to at most 16 series.');
       const all = hostSeries(RES[range]);
@@ -185,9 +185,10 @@ describe('metrics page', () => {
     const { container } = render(Page);
     await waitFor(() => expect(container.querySelectorAll('svg[role="img"]')).toHaveLength(4));
     const calls = vi.mocked(getSeries).mock.calls;
-    expect(calls).toHaveLength(3); // the failed single call, then the split pair
-    expect(calls[1][0]).toEqual(['host.cpu.total', 'host.mem.used', 'host.mem.cache', 'host.diskio.']);
+    expect(calls).toHaveLength(4); // the failed single call, then the three groups
+    expect(calls[1][0]).toEqual(['host.cpu.total', 'host.mem.used', 'host.mem.cache']);
     expect(calls[2][0]).toEqual(['host.net.']);
+    expect(calls[3][0]).toEqual(['host.diskio.']);
     expect(screen.getByText('read 2.1 MB/s · write 6.4 MB/s')).toBeVisible();
   });
 
@@ -209,6 +210,23 @@ describe('metrics page', () => {
     expect(container.querySelectorAll('svg[role="img"]')).toHaveLength(3);
     expect(screen.getByText('read 2.1 MB/s · write 6.4 MB/s')).toBeVisible();
     expect(screen.getByText('5.1 GB · cache 1.4 GB')).toBeVisible();
+  });
+
+  it('diskio_prefix_alone_failing_leaves_cpu_and_memory_rendered', async () => {
+    vi.mocked(getSeries).mockImplementation(async (keys, range) => {
+      if (keys.length > 4 || keys.includes('host.diskio.')) {
+        throw new ApiFailure(400, 'validation', 'keys must resolve to at most 16 series.');
+      }
+      const all = hostSeries(RES[range]);
+      return { ...all, series: all.series.filter((s) => keys.some((k) => s.key === k || (k.endsWith('.') && s.key.startsWith(k)))) };
+    });
+    const { container } = render(Page);
+    const io = await screen.findByRole('region', { name: 'Disk I/O' });
+    await waitFor(() => expect(within(io).getByText('Unavailable')).toBeVisible());
+    for (const name of ['CPU', 'Memory', 'Network']) {
+      expect(within(screen.getByRole('region', { name })).queryByText('Unavailable')).toBeNull();
+    }
+    expect(container.querySelectorAll('svg[role="img"]')).toHaveLength(3);
   });
 
   it('live_paused_note_shows_at_1h_only', async () => {

@@ -2,7 +2,12 @@ import { render, screen, waitFor, within } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('#lib/api/client.ts', () => ({ getHealth: vi.fn(), getHost: vi.fn(), api: vi.fn() }));
+vi.mock('#lib/api/client.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('#lib/api/client.ts')>()),
+  getHealth: vi.fn(),
+  getHost: vi.fn(),
+  api: vi.fn()
+}));
 vi.mock('#lib/observe/api.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('#lib/observe/api.ts')>()),
   getSummary: vi.fn(),
@@ -15,7 +20,7 @@ vi.mock('#lib/slots/dashboard-top/index.ts', async () => {
   return { entries: [{ id: 'top-probe', order: 10, load: async () => ({ default: probe }) }] };
 });
 
-import { api, getHealth, getHost } from '#lib/api/client.ts';
+import { ApiFailure, api, getHealth, getHost } from '#lib/api/client.ts';
 import { resetHealth } from '#lib/health.svelte.ts';
 import { getEvents, getSeries, getSummary, type MetricsSummary, type SeriesResponse } from '#lib/observe/api.ts';
 import Page from '../../../routes/(app)/+page.svelte';
@@ -148,6 +153,55 @@ describe('overview page', () => {
     expect(getSeries).toHaveBeenCalledTimes(1);
     expect(getEvents).toHaveBeenCalledTimes(1);
     expect(api).toHaveBeenCalledTimes(1);
+  });
+
+  it('splits_the_series_request_when_the_server_answers_400_validation', async () => {
+    const tooMany = new ApiFailure(400, 'validation', 'keys must resolve to at most 16 series.');
+    vi.mocked(getSeries).mockImplementation(async (keys, range) => {
+      if (keys.length > 2) throw tooMany;
+      return series(
+        keys.flatMap((k) => (k === 'host.net.' ? ['host.net.eth0.rx_bps', 'host.net.eth0.tx_bps'] : [k])),
+        RES[range]
+      );
+    });
+    const { container } = render(Page);
+    await waitFor(() => expect(container.querySelectorAll('svg.spark')).toHaveLength(2));
+    const calls = vi.mocked(getSeries).mock.calls.map((c) => c[0]);
+    expect(calls).toEqual([
+      ['host.cpu.total', 'host.mem.used_pct', 'host.net.'],
+      ['host.cpu.total', 'host.mem.used_pct'],
+      ['host.net.']
+    ]);
+    expect(screen.queryByText('Unavailable')).toBeNull();
+  });
+
+  it('only_the_failing_group_is_unavailable_after_a_split', async () => {
+    const tooMany = new ApiFailure(400, 'validation', 'keys must resolve to at most 16 series.');
+    vi.mocked(getSeries).mockImplementation(async (keys, range) => {
+      if (keys.includes('host.net.')) throw tooMany;
+      return series(keys, RES[range]);
+    });
+    const { container } = render(Page);
+    const region = await screen.findByRole('region', { name: 'Resources' });
+    await waitFor(() => expect(region.querySelector('svg[role="img"]')).not.toBeNull());
+    expect(within(region).queryByText('Unavailable')).toBeNull();
+    expect(container.querySelectorAll('svg.spark')).toHaveLength(1); // CPU only
+  });
+
+  it('poll_does_not_reload_the_chart_on_ranges_above_1h', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    try {
+      render(Page);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      const resourceCalls = () => vi.mocked(getSeries).mock.calls.filter((c) => c[0].includes('host.mem.used_pct')).length;
+      expect(resourceCalls()).toBe(1);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(resourceCalls()).toBe(1);
+      expect(vi.mocked(getSummary).mock.calls.length).toBeGreaterThan(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('first_tick_waits_after_mount_and_is_cancelled_by_leaving', async () => {

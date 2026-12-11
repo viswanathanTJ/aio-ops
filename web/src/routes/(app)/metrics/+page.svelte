@@ -27,40 +27,52 @@
   const isOwner = $derived(session.value?.user.role === 'owner');
 
   // One request for every host chart. The server answers 400 when the keys resolve to more than
-  // 16 series; then the page splits them into two requests (and keeps doing so). The network group
-  // is on its own because interfaces (podman0, wg0, tailscale0, ...) can alone exceed the limit, and
-  // one group failing must not take the other charts down.
-  const MAIN_KEYS = ['host.cpu.total', 'host.mem.used', 'host.mem.cache', 'host.diskio.'];
+  // 16 series; then the page splits them into three requests (and keeps doing so). The network and
+  // disk I/O groups are on their own because interfaces (podman0, wg0, tailscale0, ...) or disks can
+  // alone exceed the limit, and one group failing must not take the other charts down.
+  const MAIN_KEYS = ['host.cpu.total', 'host.mem.used', 'host.mem.cache'];
   const NET_KEYS = ['host.net.'];
-  const CHART_KEYS = [...MAIN_KEYS.slice(0, 3), ...NET_KEYS, MAIN_KEYS[3]];
+  const IO_KEYS = ['host.diskio.'];
+  const CHART_KEYS = [...MAIN_KEYS, ...NET_KEYS, ...IO_KEYS];
   let split = false;
 
   const inGroup = (keys: string[]) => (k: string) => keys.some((p) => k === p || (p.endsWith('.') && k.startsWith(p)));
   const inMain = inGroup(MAIN_KEYS);
   const inNet = inGroup(NET_KEYS);
+  const inIo = inGroup(IO_KEYS);
 
   interface Fetched {
     res: SeriesResponse | null;
     mainOk: boolean;
     netOk: boolean;
+    ioOk: boolean;
   }
 
   async function fetchSeries(r: Range, background: boolean): Promise<Fetched> {
     const o = background ? { background: true } : undefined;
     if (!split) {
       try {
-        return { res: await getSeries(CHART_KEYS, r, o), mainOk: true, netOk: true };
+        return { res: await getSeries(CHART_KEYS, r, o), mainOk: true, netOk: true, ioOk: true };
       } catch (e) {
         if (!(e instanceof ApiFailure && e.status === 400 && e.code === 'validation')) {
-          return { res: null, mainOk: false, netOk: false };
+          return { res: null, mainOk: false, netOk: false, ioOk: false };
         }
         split = true;
       }
     }
-    const [a, b] = await Promise.allSettled([getSeries(MAIN_KEYS, r, o), getSeries(NET_KEYS, r, o)]);
-    const ok = [a, b].flatMap((x) => (x.status === 'fulfilled' ? [x.value] : []));
+    const [a, b, c] = await Promise.allSettled([
+      getSeries(MAIN_KEYS, r, o),
+      getSeries(NET_KEYS, r, o),
+      getSeries(IO_KEYS, r, o)
+    ]);
+    const ok = [a, b, c].flatMap((x) => (x.status === 'fulfilled' ? [x.value] : []));
     const res = ok.length ? { ...ok[0], series: ok.flatMap((x) => x.series) } : null;
-    return { res, mainOk: a.status === 'fulfilled', netOk: b.status === 'fulfilled' };
+    return {
+      res,
+      mainOk: a.status === 'fulfilled',
+      netOk: b.status === 'fulfilled',
+      ioOk: c.status === 'fulfilled'
+    };
   }
 
   let range = $state<Range>('24h'); // the default range; `requested` below starts equal
@@ -69,6 +81,7 @@
   let seriesRange: Range | null = null;
   let seriesFailed = $state(false);
   let netFailed = $state(false);
+  let ioFailed = $state(false);
   /** The range a series request is pending for (the `$effect` load or a tick). */
   let inflight: Range | null = null;
   let disks = $state<DiskView[] | null>(null);
@@ -90,12 +103,13 @@
       const prev = seriesRange === r ? series : null;
       const keep = (ok: boolean, match: (k: string) => boolean) =>
         ok ? [] : (prev?.series.filter((x) => match(x.key)) ?? []);
-      const kept = [...keep(f.mainOk, inMain), ...keep(f.netOk, inNet)];
+      const kept = [...keep(f.mainOk, inMain), ...keep(f.netOk, inNet), ...keep(f.ioOk, inIo)];
       const base = f.res ?? prev;
       series = base ? { ...base, series: [...(f.res?.series ?? []), ...kept] } : null;
       if (series) seriesRange = r;
       seriesFailed = !f.mainOk && kept.every((x) => !inMain(x.key));
       netFailed = !f.netOk && kept.every((x) => !inNet(x.key));
+      ioFailed = !f.ioOk && kept.every((x) => !inIo(x.key));
     } finally {
       if (inflight === r) inflight = null;
     }
@@ -181,7 +195,7 @@
 
 {#if live && range === '1h'}<LivePaused {live} />{/if}
 
-<HostCharts {series} failed={seriesFailed} {netFailed} />
+<HostCharts {series} failed={seriesFailed} {netFailed} {ioFailed} />
 
 <DiskUsage {disks} failed={disksFailed} />
 

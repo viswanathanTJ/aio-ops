@@ -5,8 +5,8 @@
   import { bytes, pct, rate } from '../format.ts';
   import { cpuStats, lastOf, pointsOf, sumOf } from './series.ts';
 
-  /** `failed` marks the CPU, memory and disk I/O cards; `netFailed` (default: same as `failed`) the network card. */
-  const p: { series: SeriesResponse | null; failed: boolean; netFailed?: boolean } = $props();
+  /** `failed` marks the CPU and memory cards; `netFailed` and `ioFailed` (default: same as `failed`) the network and disk I/O cards. */
+  const p: { series: SeriesResponse | null; failed: boolean; netFailed?: boolean; ioFailed?: boolean } = $props();
   const uid = $props.id();
 
   const cpu = $derived(pointsOf(p.series, 'host.cpu.total'));
@@ -17,7 +17,8 @@
   const read = $derived(sumOf(p.series, (k) => k.startsWith('host.diskio.') && k.endsWith('.read_bps')));
   const write = $derived(sumOf(p.series, (k) => k.startsWith('host.diskio.') && k.endsWith('.write_bps')));
 
-  const cardFailed = (id: string): boolean => (id === 'net' ? (p.netFailed ?? p.failed) : p.failed);
+  const cardFailed = (id: string): boolean =>
+    id === 'net' ? (p.netFailed ?? p.failed) : id === 'io' ? (p.ioFailed ?? p.failed) : p.failed;
   const has = (id: string): boolean => p.series !== null && !cardFailed(id);
 
   const dash = '—';

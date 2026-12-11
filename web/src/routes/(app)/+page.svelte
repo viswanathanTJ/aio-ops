@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { getHost, type HostInfo } from '#lib/api/client.ts';
+  import { ApiFailure, getHost, type HostInfo } from '#lib/api/client.ts';
   import { session } from '#lib/auth/session.svelte.ts';
   import Banner from '#lib/components/Banner.svelte';
   import Slot from '#lib/components/Slot.svelte';
@@ -52,7 +52,9 @@
   // Observe data. Each call is wrapped on its own: a failure keeps the last good value and shows a
   // muted "Unavailable" only when there is nothing to show (never role="alert" on this page).
   const RES_KEYS = ['host.cpu.total', 'host.mem.used_pct'];
-  const SPARK_KEYS = ['host.cpu.total', 'host.net.'];
+  const NET_KEYS = ['host.net.'];
+  const SPARK_MAIN = ['host.cpu.total'];
+  const SPARK_NET = NET_KEYS;
 
   let summary = $state<MetricsSummary | null>(null);
   let summaryFailed = $state(false);
@@ -87,9 +89,39 @@
     return { ...res, series: res.series.map((s) => ({ ...s, points: s.points.slice(-n) })) };
   }
 
+  // One request for both key groups. When the server 400s (8+ interfaces can alone exceed the
+  // limit), the page latches a split: the groups go as two requests from then on, so only the
+  // failing group is unavailable.
+  let split = false;
+
+  interface Fetched {
+    res: SeriesResponse;
+    /** False when only the network group came back. */
+    mainOk: boolean;
+  }
+
+  async function fetchGroups(main: string[], net: string[], r: Range, background: boolean): Promise<Fetched> {
+    const o = background ? { background: true } : undefined;
+    if (!split || net.length === 0) {
+      try {
+        return { res: await getSeries([...main, ...net], r, o), mainOk: true };
+      } catch (e) {
+        if (net.length === 0 || !(e instanceof ApiFailure && e.status === 400 && e.code === 'validation')) throw e;
+        split = true;
+      }
+    }
+    const [a, b] = await Promise.allSettled([getSeries(main, r, o), getSeries(net, r, o)]);
+    if (a.status === 'fulfilled') {
+      const more = b.status === 'fulfilled' ? b.value.series : [];
+      return { res: { ...a.value, series: [...a.value.series, ...more] }, mainOk: true };
+    }
+    if (b.status === 'fulfilled') return { res: b.value, mainOk: false };
+    throw a.reason;
+  }
+
   async function loadSparks(): Promise<void> {
     try {
-      sparks = await getSeries(SPARK_KEYS, '1h', { background: true });
+      sparks = (await fetchGroups(SPARK_MAIN, SPARK_NET, '1h', true)).res;
     } catch {
       // The tiles render without sparklines.
     }
@@ -99,11 +131,11 @@
   async function loadResources(r: Range, background: boolean): Promise<void> {
     const withSparks = sharesSparks(r);
     try {
-      const keys = withSparks ? [...RES_KEYS, 'host.net.'] : RES_KEYS;
-      const res = await getSeries(keys, r, background ? { background: true } : undefined);
-      if (withSparks) sparks = lastHour(res);
+      const f = await fetchGroups(RES_KEYS, withSparks ? NET_KEYS : [], r, background);
+      if (withSparks) sparks = lastHour(f.res);
       if (r !== range) return; // the range changed while this was in flight
-      resources = res;
+      if (!f.mainOk) throw new Error('resources unavailable');
+      resources = f.res;
       resourcesRange = r;
       resourcesFailed = false;
     } catch {
@@ -116,7 +148,14 @@
 
   async function tick(): Promise<void> {
     const r = range;
-    await Promise.all([loadSummary(), loadResources(r, true), sharesSparks(r) ? null : loadSparks()]);
+    // The chart reloads only while live (1h) or when it holds another range; the sparklines
+    // ride along with that request when they can, else they refresh on their own.
+    const reload = r === '1h' || resourcesRange !== r;
+    await Promise.all([
+      loadSummary(),
+      reload ? loadResources(r, true) : null,
+      reload && sharesSparks(r) ? null : loadSparks()
+    ]);
   }
 
   onMount(() => {
