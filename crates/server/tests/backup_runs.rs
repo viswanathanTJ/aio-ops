@@ -59,6 +59,8 @@ struct Recorder {
     refuse_start: Mutex<Option<String>>,
     /// When set, every op fails as if the agent socket were down.
     down: std::sync::atomic::AtomicBool,
+    /// When set, `WorkerStart` gets a reply of the wrong kind.
+    odd_start: std::sync::atomic::AtomicBool,
     /// How many `StagingRemove` calls still get `job_running` (the real
     /// agent frees a job's slot only on its next watch tick).
     staging_busy: AtomicUsize,
@@ -125,6 +127,9 @@ impl AgentPort for Recorder {
                     let _ = std::fs::remove_dir_all(dir);
                 }
                 BackupOp::WorkerStart(_) => {
+                    if self.odd_start.load(Ordering::SeqCst) {
+                        return Ok(BackupResult::Done);
+                    }
                     let reason = self.refuse_start.lock().unwrap().clone();
                     if let Some(reason) = reason {
                         return Err(AgentFailure::Agent(aio_ops_proto::AgentError::Refused(
@@ -243,6 +248,7 @@ async fn setup() -> T {
         copies_seen: AtomicUsize::new(0),
         refuse_start: Mutex::new(None),
         down: std::sync::atomic::AtomicBool::new(false),
+        odd_start: std::sync::atomic::AtomicBool::new(false),
         staging_busy: AtomicUsize::new(0),
     });
     let mut ctx = RunCtx::new(
@@ -1359,4 +1365,66 @@ async fn recover_gives_up_waiting_after_the_runtime_cap() {
     let run = get_run(&t, &run_id).await;
     assert_eq!(run.state, RunState::Failed);
     assert_eq!(run.error.as_deref(), Some("interrupted"));
+}
+
+/// I2: a run that has waited 24 h for an unavailable agent fails with
+/// `agent_unavailable`, raises one Critical `backup.failed`, and the
+/// schedule moves on; before that it stays queued silently.
+#[tokio::test]
+async fn agent_unavailable_for_a_day_fails_the_run_once() {
+    let t = setup().await;
+    add_local(&t.st.db, "aio-ops", "local-default").await;
+    let mut c = t.st.db.acquire().await.unwrap();
+    plans::set_next_run_at(&mut c, SELF_PLAN_ID, Some(now(&t) - 60))
+        .await
+        .unwrap();
+    drop(c);
+    t.rec.down.store(true, Ordering::SeqCst);
+    assert_eq!(run::tick(&t.ctx).await, Tick::Unavailable);
+    // Just under a day: still queued, no event.
+    t.clock.advance(24 * 3600 - 120);
+    assert_eq!(run::tick(&t.ctx).await, Tick::Unavailable);
+    assert_eq!(t.sink.count("backup.failed"), 0);
+
+    t.clock.advance(600);
+    let ticked = run::tick(&t.ctx).await;
+    let Tick::Ran(run_id, RunState::Failed) = ticked else {
+        panic!("expected a failed run, got {ticked:?}");
+    };
+    let run = get_run(&t, &run_id).await;
+    assert_eq!(run.error.as_deref(), Some("agent_unavailable"));
+    assert_eq!(t.sink.count("backup.failed"), 1);
+    let sev = t.sink.events.lock().unwrap()[0].2;
+    assert_eq!(sev, Severity::Critical);
+    let mut c = t.st.db.acquire().await.unwrap();
+    let next = plans::next_run_at(&mut c, SELF_PLAN_ID)
+        .await
+        .unwrap()
+        .unwrap();
+    drop(c);
+    assert!(next > now(&t), "the schedule moved on");
+    // Nothing else is queued, and no second event.
+    assert_eq!(run::tick(&t.ctx).await, Tick::Idle);
+    assert_eq!(t.sink.count("backup.failed"), 1);
+}
+
+/// I2: an unexpected reply to `WorkerStart` fails the run; it is not
+/// "the agent is unavailable" (which would requeue it).
+#[tokio::test]
+async fn unexpected_worker_start_reply_fails_the_run() {
+    let t = setup().await;
+    add_local(&t.st.db, "aio-ops", "local-default").await;
+    t.rec.odd_start.store(true, Ordering::SeqCst);
+    let run_id = queue(&t, RunTrigger::Manual).await;
+    let state = run::execute(&t.ctx, &run_id).await;
+    assert_eq!(state, RunState::Failed);
+    let run = get_run(&t, &run_id).await;
+    assert!(
+        run.error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("unexpected reply"),
+        "{:?}",
+        run.error
+    );
 }
