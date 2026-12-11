@@ -234,9 +234,8 @@ done
 S=$OUT/sandbox
 mkdir -p "$S"
 chown aio-ops "$S"
-as_server --backup-group "$PROBE" job --out "$S" --repo m4-probe --bind 0:m4-probe --bind 0:m4-sock /srv/m4-probe &
-PROBE_PID=$!
-wait "$PROBE_PID" || fail "the sandbox probe job ran"
+as_server --backup-group "$PROBE" job --out "$S" --repo m4-probe --bind 0:m4-probe --bind 0:m4-sock /srv/m4-probe ||
+	fail "the sandbox probe job ran"
 umount /srv/m4-sock/agent.sock
 chmod 0660 /run/aio-ops/agent.sock
 cat "$S/result.txt"
@@ -359,13 +358,14 @@ done
 [ "$(chk write /var/backups/aio-ops/m4-probe)" = ok ] || fail "worker writes its repo dir (rw bind under the masked /var)"
 [ "$(chk exists /run/aio-ops-server/backup.sock)" = yes ] || fail "backup.sock is bound under the masked /run"
 [ "$(chk connect /srv/m4-sock/agent.sock)" = eof ] || fail "the bound agent socket hangs up on the worker ($(chk connect /srv/m4-sock/agent.sock))"
-journalctl --no-pager -o cat -u aio-ops-agent.service | grep -q "dropping connection from disallowed uid.*$B_UID" ||
-	grep -q "disallowed uid" "$W/journal-all.txt" ||
-	fail "the agent logged the refused peer uid"
+journalctl --no-pager -o cat -u aio-ops-agent.service | sed 's/\x1b\[[0-9;]*m//g' |
+	grep -q "dropping connection from disallowed uid.*uid=$B_UID" ||
+	fail "the agent logged the refused peer uid $B_UID"
+# ProtectProc=invisible + ProcSubset=pid: the worker sees only itself, so
+# neither PID 1, the agent nor the probe (the server's stand-in, uid aio-ops).
 procs=$(awk '$1 == "procs" {print $3}' "$S/self-test.txt")
-for p in 1 "$AGENT_PID" "$PROBE_PID"; do
-	if grep -qE "(^|,)$p(,|$)" <<<"$procs"; then fail "pid $p is visible in the worker's /proc ($procs)"; fi
-done
+WORKER_PID=$(sed -n 's/^worker_pid //p' "$S/result.txt")
+[ "$procs" = "$WORKER_PID" ] || fail "the worker's /proc shows only itself (pid $WORKER_PID; saw $procs)"
 observe worker_visible_pids "$procs"
 ok "worker cannot read shadow, TLS key, local.key, the live DB, config, /root, an unbound dir or other /proc; reads its 0600 source; rw binds work; the agent refuses it by uid"
 
@@ -387,7 +387,10 @@ observe worker_fixture_elapsed_ms "$(sed -n 's/^elapsed_ms //p' "$F/result.txt")
 for k in high max oom oom_kill; do
 	observe "worker_memory_events_$k" "$(awk -v k="$k" '$1 == k {print $2}' "$F/memory-events.txt")"
 done
-[ "$(awk '$1 == "oom_kill" {print $2}' "$F/memory-events.txt")" = 0 ] || fail "the fixture worker was never OOM-killed"
+# A small fixture can finish before the first 200 ms sample; the job then
+# saved every file (checked above), which an OOM kill would have stopped.
+oomk=$(awk '$1 == "oom_kill" {print $2}' "$F/memory-events.txt")
+[ "${oomk:-0}" = 0 ] || fail "the fixture worker was never OOM-killed (oom_kill $oomk)"
 [ -n "$hwm" ] && [ "$hwm" -le "$WORKER_PEAK_LIMIT_KB" ] || fail "worker peak RSS ${hwm} kB <= $WORKER_PEAK_LIMIT_KB kB"
 ok "worker peak RSS $hwm kB <= $WORKER_PEAK_LIMIT_KB kB (CPUs $fcpus)"
 agent_rss=$(awk '/^VmRSS:/ {print $2}' "/proc/$AGENT_PID/status")
