@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.1.0](https://github.com/viswanathanTJ/aio-ops/compare/v0.0.2...v0.1.0) (2026-12-11)
+
+
+### ⚠ BREAKING CHANGES
+
+* **auth:** removed endpoints
+    - POST /api/setup/allowlist
+    - POST /api/setup/password
+    - POST /api/setup/totp/start
+    - POST /api/setup/totp/confirm
+    with their handlers, AllowlistBody, AllowlistEntries, PasswordBody and
+    their OpenAPI entries.
+
+### Features
+
+* **auth:** branded setup and passkey-first sign-in (M0d-2) ([#19](https://github.com/viswanathanTJ/aio-ops/issues/19)) ([f30a9bc](https://github.com/viswanathanTJ/aio-ops/commit/f30a9bcfc3d02602641340144b7cafa9fa8b3941))
+* **observe:** M1a metrics foundation and overview dashboard ([#21](https://github.com/viswanathanTJ/aio-ops/issues/21)) ([8ab4dce](https://github.com/viswanathanTJ/aio-ops/commit/8ab4dcebc0695172fb2d41c51ebfd9dee512dd03))
+* scaffold contracts for M1–M4 and M0d lanes ([#14](https://github.com/viswanathanTJ/aio-ops/issues/14)) ([7ed896a](https://github.com/viswanathanTJ/aio-ops/commit/7ed896ad0b081b29796aabad991a612cf6e41396))
+* **web:** M0d-1 design tokens, motion and mobile shell ([#17](https://github.com/viswanathanTJ/aio-ops/issues/17)) ([3833aa6](https://github.com/viswanathanTJ/aio-ops/commit/3833aa69b3438dbfd39789fa560dc59112291c6e))
+
 ## [0.0.2](https://github.com/viswanathanTJ/aio-ops/compare/v0.0.1...v0.0.2) (2026-12-06)
 
 
