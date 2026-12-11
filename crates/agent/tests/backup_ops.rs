@@ -1001,6 +1001,14 @@ async fn self_data_start_seals_the_job_dir_and_copies_the_key() {
     let units = Arc::new(FakeUnits::default());
     let ctx = ctx_with_units(AgentRoots::default(), bases.clone(), units.clone());
 
+    // The copy keeps the live key's owner and times.
+    let (lm, cm) = (
+        fs::metadata(&bases.local_key).unwrap(),
+        fs::metadata(&copy).unwrap(),
+    );
+    assert_eq!((cm.uid(), cm.gid()), (lm.uid(), lm.gid()));
+    assert_eq!((cm.mtime(), cm.mtime_nsec()), (lm.mtime(), lm.mtime_nsec()));
+
     // Each bad case is refused with `path_denied` and starts nothing.
     let other = t.path().join("other");
     fs::write(&other, b"x").unwrap();
@@ -1105,4 +1113,32 @@ async fn job_status_bus_error_is_not_unknown() {
     // NotFound is still the definitive `Unknown`.
     let ctx = ctx_with(AgentRoots::default(), bases);
     assert_eq!(status(&ctx, JOB).await.state, JobPhase::Unknown);
+}
+
+/// C1: `SelfCopyPrepare` refuses a job the agent still holds or has kept,
+/// even when its dir is gone (removed by `StagingRemove`).
+#[tokio::test]
+async fn self_copy_prepare_refuses_a_known_job() {
+    let t = tempfile::tempdir().unwrap();
+    let bases = temp_bases(&t.path().join("b"));
+    let units = Arc::new(FakeUnits::default());
+    let ctx = ctx_with_units(AgentRoots::default(), bases.clone(), units.clone());
+    // An ended unit the agent reads and keeps the outcome of.
+    units.set(
+        &unit_name(JOB2),
+        unit_status("active", "exited", "success", 1, 0),
+    );
+    assert_eq!(status(&ctx, JOB2).await.state, JobPhase::Succeeded);
+    assert!(ctx.backup.jobs().outcome(JOB2).is_some());
+    assert!(!bases.self_copy.join(JOB2).exists());
+    let e = run(
+        &ctx,
+        BackupOp::SelfCopyPrepare {
+            job_id: JOB2.into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(reason(&e).0, "self_copy_exists", "{e:?}");
+    assert!(!bases.self_copy.join(JOB2).exists());
 }

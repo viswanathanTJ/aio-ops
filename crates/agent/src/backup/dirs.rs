@@ -198,8 +198,9 @@ fn file_type(mode: u32) -> SFlag {
 /// link owned by the server user. The local key is never bound by its live
 /// path: it is opened `O_NOFOLLOW|O_NONBLOCK`, checked the same way, and
 /// copied into the sealed dir (0600, created `O_EXCL` after any planted
-/// entry is removed without following). The config must be a regular file
-/// owned by the base's owner. Every refusal is `path_denied`.
+/// entry is removed without following), keeping the live key's owner and
+/// times so the snapshot records what a restore must put back. The config
+/// must be a regular file. Every refusal is `path_denied`.
 ///
 /// A dir already sealed (owned by the base's owner) is accepted, so a
 /// retried start of the same job works.
@@ -248,14 +249,16 @@ pub fn seal_self_copy(
     let db_path = job_dir.join(SELF_COPY_DB);
     let mut binds = vec![(db_path.clone(), db_path)];
 
+    // `/etc/aio-ops` is root's, so the entry cannot be swapped; it must
+    // only be a regular file, never a link.
     let cfg = fs::symlink_metadata(&bases.config).map_err(|_| path_denied("config"))?;
-    if !cfg.file_type().is_file() || cfg.uid() != bases.base_owner_uid {
+    if !cfg.file_type().is_file() {
         return Err(path_denied("config"));
     }
     binds.push((bases.config.clone(), PathBuf::from(CONFIG_TOML)));
 
     if include_local_key {
-        let key = read_local_key(&bases.local_key, server_uid.as_raw())?;
+        let (key, live) = read_local_key(&bases.local_key, server_uid.as_raw())?;
         let name = CString::new(LOCAL_KEY_COPY).map_err(|e| internal("key name", e))?;
         match remove_tree_at(&dir, &name) {
             Ok(()) | Err(Errno::ENOENT) => {}
@@ -270,6 +273,18 @@ pub fn seal_self_copy(
         .map_err(|e| internal("create key copy", e))?;
         let mut f = File::from(fd);
         io::Write::write_all(&mut f, &key).map_err(|e| internal("write key copy", e))?;
+        fchown(
+            &f,
+            Some(Uid::from_raw(live.uid())),
+            Some(Gid::from_raw(live.gid())),
+        )
+        .map_err(|e| internal("chown key copy", e))?;
+        nix::sys::stat::futimens(
+            &f,
+            &nix::sys::time::TimeSpec::new(live.atime(), live.atime_nsec()),
+            &nix::sys::time::TimeSpec::new(live.mtime(), live.mtime_nsec()),
+        )
+        .map_err(|e| internal("time key copy", e))?;
         f.sync_all().map_err(|e| internal("sync key copy", e))?;
         binds.push((job_dir.join(LOCAL_KEY_COPY), PathBuf::from(LOCAL_KEY)));
     }
@@ -279,7 +294,10 @@ pub fn seal_self_copy(
 /// The live local key, opened without following a symlink or blocking on
 /// a FIFO, and only when it is a small regular file with one link owned by
 /// `owner_uid`.
-fn read_local_key(path: &Path, owner_uid: u32) -> Result<Zeroizing<Vec<u8>>, AgentError> {
+fn read_local_key(
+    path: &Path,
+    owner_uid: u32,
+) -> Result<(Zeroizing<Vec<u8>>, fs::Metadata), AgentError> {
     let f = fs::OpenOptions::new()
         .read(true)
         .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC).bits())
@@ -299,7 +317,7 @@ fn read_local_key(path: &Path, owner_uid: u32) -> Result<Zeroizing<Vec<u8>>, Age
     if buf.len() as u64 > MAX_LOCAL_KEY_BYTES {
         return Err(path_denied("local_key"));
     }
-    Ok(buf)
+    Ok((buf, m))
 }
 
 /// Create `<root>/<name>/` owned by [`Bases::repo_owner`] with mode 0700
