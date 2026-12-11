@@ -84,6 +84,9 @@ pub async fn run_worker(
     socket: &Path,
     engine: &dyn RepoEngine,
 ) -> ExitCode {
+    // Only in the container test's build: report the sandbox first.
+    #[cfg(feature = "m4-sandbox-test")]
+    crate::sandbox_test::run();
     run_worker_with(stdin, socket, engine, Path::new(crate::CACHE_DIR))
         .await
         .into()

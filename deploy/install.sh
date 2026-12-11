@@ -132,7 +132,41 @@ M3_PLAIN_EOF
 }
 # <<< M3 install
 # >>> M4 install
-install_m4() { :; }
+# Backups (spec M4 §6.3): the worker user, the base dirs and two drop-ins.
+# Per-job dirs below the bases are made by the agent, never here.
+install_m4() {
+	local b_user=aio-ops-backup
+	# SFTP destinations run the system ssh client; the other providers do not.
+	command -v ssh >/dev/null 2>&1 ||
+		echo "Warning: ssh not found; SFTP backup destinations need the openssh-client package." >&2
+	getent group "$b_user" >/dev/null 2>&1 || groupadd --system "$b_user"
+	if ! getent passwd "$b_user" >/dev/null 2>&1; then
+		local nologin=/usr/sbin/nologin
+		[ -x "$nologin" ] || nologin=/sbin/nologin
+		[ -x "$nologin" ] || nologin=/bin/false
+		useradd --system --gid "$b_user" --no-create-home --home-dir /nonexistent --shell "$nologin" "$b_user"
+	fi
+	install -d -m 0711 -o root -g root "$DATA_DIR/spool" "$DATA_DIR/restore" "$DATA_DIR/self-copy" /var/backups/aio-ops
+	install -d -m 0755 -o root -g root /var/cache/aio-ops
+	install -d -m 0700 -o "$b_user" -g "$b_user" /var/cache/aio-ops/backup
+	# Kept identical to deploy/systemd/ by deploy/test/install-test.sh.
+	cat >"$UNIT_DIR/aio-ops-agent.service.d/40-m4-backup.conf" <<'M4_AGENT_EOF'
+# M4 backups (spec §6.3): the agent makes per-job dirs under these bases and
+# the local repositories. Written by install.sh (install_m4).
+[Service]
+ReadWritePaths=-/var/lib/aio-ops/spool -/var/lib/aio-ops/restore -/var/lib/aio-ops/self-copy -/var/backups/aio-ops -/var/cache/aio-ops
+M4_AGENT_EOF
+	cat >"$UNIT_DIR/aio-ops-server.service.d/40-m4-backup.conf" <<'M4_SERVER_EOF'
+# M4 backups (spec §6.3): the server writes the self-backup copy, holds the
+# worker socket /run/aio-ops-server/backup.sock and gives it the group of
+# the worker user. Written by install.sh (install_m4).
+[Service]
+ReadWritePaths=-/var/lib/aio-ops/self-copy
+RuntimeDirectory=aio-ops-server
+SupplementaryGroups=aio-ops-backup
+M4_SERVER_EOF
+	chmod 0644 "$UNIT_DIR/aio-ops-agent.service.d/40-m4-backup.conf" "$UNIT_DIR/aio-ops-server.service.d/40-m4-backup.conf"
+}
 # <<< M4 install
 
 # >>> M0d uninstall
@@ -158,7 +192,18 @@ uninstall_m3() {
 }
 # <<< M3 uninstall
 # >>> M4 uninstall
-uninstall_m4() { :; }
+# Removes both drop-ins. The aio-ops-backup user goes only with
+# --remove-managed: local repositories it owns stay under /var/backups/aio-ops.
+# Safe to run again; under the caller's ERR trap every command must succeed.
+uninstall_m4() {
+	rm -f "$UNIT_DIR/aio-ops-agent.service.d/40-m4-backup.conf" "$UNIT_DIR/aio-ops-server.service.d/40-m4-backup.conf"
+	if [ "$REMOVE_MANAGED" -eq 1 ] && getent passwd aio-ops-backup >/dev/null 2>&1; then
+		userdel aio-ops-backup
+	fi
+	if [ "$REMOVE_MANAGED" -eq 1 ] && getent group aio-ops-backup >/dev/null 2>&1; then
+		groupdel aio-ops-backup
+	fi
+}
 # <<< M4 uninstall
 
 main() {
