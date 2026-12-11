@@ -5,10 +5,10 @@
 # documented lane contract): that server is still running on a fresh data
 # dir, so its migrations seeded the self plan.
 #
-# The baseline is main at 7ed896a (before M4a), built and measured like this
-# script's glibc release build (AIO_OPS_REQUIRE_UI=1, the same UI build):
-# 7 209 480 bytes; idle VmRSS 10 008 / 10 068 / 10 136 kB and RssAnon
-# 2 048 / 2 048 / 2 056 kB over three runs (the highest of each is kept).
+# The baseline is main at f30a9bc (before M4a, after M0d-2), built and measured
+# like this script's glibc release build (AIO_OPS_REQUIRE_UI=1, the same UI
+# build): 7 283 720 bytes; idle VmRSS 10 160 / 10 260 / 10 168 kB and RssAnon
+# 2 140 / 2 144 / 2 100 kB over three runs (the highest of each is kept).
 #
 # The RSS budget ("M4 adds <= 3 MB", spec §12) is gated here on RssAnon
 # (coordinator ruling; open question for the owner): measured on the same host, idle VmRSS went
@@ -20,9 +20,9 @@
 # they are approximate. The spec's "5 plans, 3 destinations" scenario
 # needs a signed-in owner, which this unauthenticated server has not, so
 # the delta is measured with the seeded self plan only.
-M4_BASELINE_BYTES=7209480
-M4_BASELINE_RSS_KB=10136
-M4_BASELINE_ANON_KB=2056
+M4_BASELINE_BYTES=7283720
+M4_BASELINE_RSS_KB=10260
+M4_BASELINE_ANON_KB=2144
 M4_DELTA_LIMIT_BYTES=9437184 # 9 MiB (9 * 1024 * 1024 bytes); the brief says "9 MB"
 M4_RSS_DELTA_LIMIT_KB=3072   # 3 MiB (3 * 1024 kB)
 
