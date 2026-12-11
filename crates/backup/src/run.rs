@@ -1357,6 +1357,10 @@ async fn fail_all(
     let now = ctx.now();
     let mut tx = ctx.db.begin_with("BEGIN IMMEDIATE").await?;
     for d in dests {
+        // A destination deleted since the run started has no row to fail.
+        if dest_rows::get(&mut tx, &d.id).await?.is_none() {
+            continue;
+        }
         runs::set_destination_result(
             &mut tx,
             &run.id,
