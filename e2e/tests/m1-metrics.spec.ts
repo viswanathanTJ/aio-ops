@@ -194,9 +194,6 @@ test('viewer_sees_no_retention_card', async ({ page, server, browser }) => {
 
   const link = await createInvite(page, 'viewer');
   owner.credentials = await auth.credentials();
-  // The owner's sign-in, metrics page and Users page share the per-IP request budget (burst 100,
-  // 50/s, static assets included) with the invitee's browser: let it refill first.
-  await page.waitForTimeout(2000);
   const viewer = await acceptInvite(browser, server, link, { username: 'viewer', method: 'passkey' });
   try {
     await openMetrics(viewer.page);
