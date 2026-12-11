@@ -11,6 +11,7 @@ use aio_ops_auth::challenges::{self, ChallengeKind};
 use aio_ops_auth::settings::{self, AuthMethods};
 use aio_ops_auth::token::now_unix;
 use aio_ops_auth::{AuthError, User, guards, lockout, recovery, second_factor, users};
+use aio_ops_db::sqlx;
 use axum::Json;
 use axum::extract::State;
 use axum_extra::extract::CookieJar;
@@ -21,6 +22,7 @@ use webauthn_rs_proto::{PublicKeyCredential, RequestChallengeResponse};
 use crate::audit_ctx;
 use crate::cookies;
 use crate::extract::{ApiJson, ReqMeta};
+use crate::routes::access::errors;
 use crate::routes::session::{SignedIn, sign_in, sign_in_in};
 use crate::util::{audit_in, commit, immediate, internal};
 use crate::{ApiError, AppState, ErrorBody, signals};
@@ -334,7 +336,7 @@ async fn ticket_user(state: &AppState, ticket: &str, now: i64) -> Result<Option<
     request_body = TotpSigninBody,
     responses(
         (status = 200, description = "Signed in; the session cookie is set", body = SignedIn),
-        (status = 401, description = "Unknown or expired ticket, or a wrong or used code", body = ErrorBody),
+        (status = 401, description = "`ticket_expired`: the ticket is unknown, used or past its five minutes. `unauthorized`: a wrong or used code; the message says how many tries are left", body = ErrorBody),
         (status = 403, description = "Password sign-in is turned off", body = ErrorBody),
         (status = 429, description = "Locked out", body = ErrorBody),
     )
@@ -347,23 +349,61 @@ pub(crate) async fn signin_totp(
 ) -> Result<(CookieJar, Json<SignedIn>), ApiError> {
     require_password_method(&state).await?;
     let now = now_unix(&*state.clock);
+    // A missing ticket is not a guess at a code, so it counts no failure.
     let user = ticket_user(&state, &body.ticket, now)
         .await?
-        .ok_or_else(ApiError::unauthorized)?;
+        .ok_or_else(errors::ticket_expired)?;
     let keys = lockout::password_keys(&user.username, meta.ip);
-    guarded(
-        &state,
-        None,
-        &meta,
-        &keys,
-        "totp",
-        second_factor::verify_totp(&state.db, &state.key, &user.id, &body.code, meta.ip, now),
-    )
+    // A wrong code comes back as `Ok(false)` so the answer can say how many
+    // tries are left; the failure that locks still comes back as `Locked`.
+    let matched = guarded(&state, None, &meta, &keys, "totp", async {
+        match second_factor::verify_totp(&state.db, &state.key, &user.id, &body.code, meta.ip, now)
+            .await
+        {
+            Ok(()) => Ok(true),
+            Err(AuthError::Mismatch) => Ok(false),
+            Err(e) => Err(e),
+        }
+    })
     .await?;
+    if !matched {
+        return Err(totp_mismatch(&state, &keys, now).await?);
+    }
     spend_ticket(&state, &body.ticket, now).await?;
     let (jar, signed_in) = sign_in(&state, &user, &meta, jar, "password_totp").await?;
     signals::signed_in(&state, &user.id, &meta);
     Ok((jar, Json(signed_in)))
+}
+
+/// The answer to a wrong authenticator code: how many tries are left before
+/// the lockout (C3). The ticket proves the password, so naming the count leaks
+/// nothing a prober could not already see; the password step stays generic.
+/// Of the user and address keys, the one nearer to locking decides.
+async fn totp_mismatch(state: &AppState, keys: &[String], now: i64) -> Result<ApiError, ApiError> {
+    let mut c = state
+        .db
+        .acquire()
+        .await
+        .map_err(|e| internal(e, "cannot get a database connection"))?;
+    let mut used = 0_i64;
+    for key in keys {
+        let count: Option<i64> = sqlx::query_scalar(
+            "SELECT count FROM auth_failures WHERE key = ? AND ? - window_start < ?",
+        )
+        .bind(key)
+        .bind(now)
+        .bind(lockout::WINDOW_S)
+        .fetch_optional(&mut *c)
+        .await
+        .map_err(|e| internal(e, "cannot read the failure count"))?;
+        used = used.max(count.unwrap_or(0));
+    }
+    let left = lockout::MAX_FAILURES - used;
+    Ok(if left > 0 {
+        errors::totp_mismatch(left)
+    } else {
+        ApiError::mismatch()
+    })
 }
 
 /// Uses the ticket up. Of two requests racing on one ticket only one wins.
@@ -376,7 +416,7 @@ async fn spend_ticket(state: &AppState, ticket: &str, now: i64) -> Result<(), Ap
     challenges::take_secret(&mut c, ticket, ChallengeKind::PasswordOk, now)
         .await?
         .map(|_| ())
-        .ok_or_else(ApiError::unauthorized)
+        .ok_or_else(errors::ticket_expired)
 }
 
 /// Counts a failed recovery attempt and returns its error (`Locked` on the
@@ -394,6 +434,27 @@ async fn recovery_denied(state: &AppState, meta: &ReqMeta, keys: &[String], now:
     }
 }
 
+/// Counts a recovery attempt whose ticket is gone like any failed attempt (as
+/// before C2), then answers `ticket_expired` unless that failure locked.
+async fn recovery_ticket_expired(
+    state: &AppState,
+    meta: &ReqMeta,
+    keys: &[String],
+    now: i64,
+) -> ApiError {
+    let counted = guarded(state, None, meta, keys, "recovery", async {
+        match second_factor::recovery_failed(&state.db, meta.ip, now).await {
+            AuthError::Mismatch => Ok(()),
+            e => Err(e),
+        }
+    })
+    .await;
+    match counted {
+        Ok(()) => errors::ticket_expired(),
+        Err(e) => e,
+    }
+}
+
 /// Signs in with a one-time recovery code.
 #[utoipa::path(
     post,
@@ -401,7 +462,7 @@ async fn recovery_denied(state: &AppState, meta: &ReqMeta, keys: &[String], now:
     request_body = RecoverySigninBody,
     responses(
         (status = 200, description = "Signed in; the session cookie is set", body = SignedIn),
-        (status = 401, description = "Unknown account, ticket or code (indistinguishable)", body = ErrorBody),
+        (status = 401, description = "`ticket_expired`: a ticket was sent and is unknown, used or past its five minutes. `unauthorized`: unknown account or wrong code (indistinguishable)", body = ErrorBody),
         (status = 429, description = "Locked out for this address", body = ErrorBody),
     )
 )]
@@ -428,6 +489,9 @@ pub(crate) async fn signin_recovery(
     })
     .await?;
     // No usable candidate: nothing to spend, so no write transaction either.
+    if body.ticket.is_some() && candidate.is_none() {
+        return Err(recovery_ticket_expired(&state, &meta, &keys, now).await);
+    }
     let Some(user) = second_factor::recovery_candidate(candidate) else {
         return Err(recovery_denied(&state, &meta, &keys, now).await);
     };

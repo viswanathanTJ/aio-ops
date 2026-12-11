@@ -1,3 +1,3 @@
 import { t } from '#lib/i18n/en.ts';
 
-export const load = () => ({ title: t('signin.title') });
+export const load = () => ({ title: t('access.signin.pageTitle') });

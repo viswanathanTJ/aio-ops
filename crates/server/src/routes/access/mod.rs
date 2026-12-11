@@ -4,6 +4,7 @@
 //! sudo, first-run setup and the IP allowlist. The handlers live in
 //! `routes/{auth,sudo,setup,allowlist}.rs`.
 
+pub(crate) mod errors;
 mod openapi;
 
 use axum::Router;
@@ -41,9 +42,5 @@ pub(crate) fn router() -> Router<AppState> {
             "/api/setup/recovery/kit-downloaded",
             post(setup::kit_downloaded),
         )
-        .route("/api/setup/allowlist", post(setup::set_allowlist))
-        .route("/api/setup/password", post(setup::set_password))
-        .route("/api/setup/totp/start", post(setup::totp_start))
-        .route("/api/setup/totp/confirm", post(setup::totp_confirm))
         .route("/api/setup/finish", post(setup::finish))
 }

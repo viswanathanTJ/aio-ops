@@ -20,67 +20,54 @@ export const OWNER_DISPLAY_NAME = 'Test Owner';
 const button = (page: Pick<Page, 'getByRole'>, name: string) => page.getByRole('button', { name, exact: true });
 const heading = (page: Page, name: string) => page.getByRole('heading', { name });
 
-/** The setup wizard, one step at a time, for the specs that exercise it and for `ensureOwner`. */
+/** The setup wizard (welcome, account, passkey, recovery, done), one step at a time, for the specs that exercise it and for `ensureOwner`. */
 export const wizard = {
-  /** Opens the setup link and creates the owner account (step 1). */
+  /** Opens the setup link, leaves the welcome screen and creates the owner account. */
   async owner(page: Page, server: Server, username = 'owner') {
     await page.goto(server.setupUrl());
-    await heading(page, en['setup.owner.title']).waitFor();
-    await page.getByLabel(en['setup.owner.username']).fill(username);
-    await page.getByLabel(en['setup.owner.name']).fill(OWNER_DISPLAY_NAME);
-    await button(page, en['setup.owner.save']).click();
+    await button(page, en['access.setup.welcome.cta']).click();
+    await heading(page, en['access.setup.account.title']).waitFor();
+    await page.getByLabel(en['access.setup.account.name'], { exact: true }).fill(OWNER_DISPLAY_NAME);
+    await page.getByLabel(en['access.setup.account.username'], { exact: true }).fill(username);
+    await button(page, en['access.setup.continue']).click();
+    await heading(page, en['access.setup.passkey.title']).waitFor();
   },
 
-  /** Registers the first passkey (step 2). */
+  /** Registers the first passkey; the screen moves on to the recovery codes by itself. */
   async passkey(page: Page) {
-    await button(page, en['setup.passkey.create']).click();
-    await heading(page, en['setup.second.title']).waitFor();
+    await button(page, en['access.setup.passkey.cta']).click();
+    await heading(page, en['access.setup.recovery.title']).waitFor();
   },
 
-  /** Step 3: skip the second passkey. */
-  async skipSecond(page: Page) {
-    await button(page, en['setup.second.skip']).click();
-    await heading(page, en['setup.recovery.title']).waitFor();
-  },
-
-  /** The recovery codes on screen (step 4). */
+  /** The recovery codes on screen: the brand code grid is a list named "Recovery codes". */
   async codes(page: Page): Promise<string[]> {
-    const items = page.getByRole('list', { name: en['recovery.list'] }).getByRole('listitem');
+    const items = page.getByRole('list', { name: en['access.brand.codesLabel'] }).getByRole('listitem');
     await expect(items).toHaveCount(10);
     return items.allTextContents();
   },
 
-  /** Ticks "I saved these" and continues (step 4 to 5). */
-  async saveCodes(page: Page) {
-    await page.getByLabel(en['recovery.saved']).check();
-    await button(page, en['recovery.continue']).click();
-    await heading(page, en['setup.kit.title']).waitFor();
+  /** Ticks "I saved them somewhere safe". */
+  async ack(page: Page) {
+    await page.getByLabel(en['access.setup.recovery.ack']).check();
   },
 
-  /** Downloads the recovery kit (step 5) and returns the file. */
+  /** Downloads the recovery kit and returns the file. */
   async kit(page: Page): Promise<{ download: Download; text: string }> {
     const [download] = await Promise.all([
       page.waitForEvent('download'),
-      button(page, en['setup.kit.download']).click()
+      button(page, en['access.setup.recovery.kit']).click()
     ]);
     const text = await readFile(await download.path(), 'utf8');
-    await heading(page, en['setup.allowlist.title']).waitFor();
     return { download, text };
   },
 
-  /** Step 6: skip the IP allowlist. */
-  async skipAllowlist(page: Page) {
-    await page.getByLabel(en['setup.allowlist.skip']).check();
-    await button(page, en['setup.allowlist.save']).click();
-    await heading(page, en['setup.password.title']).waitFor();
-  },
+  finishButton: (page: Page) => button(page, en['access.setup.recovery.finish']),
 
-  finishButton: (page: Page) => button(page, en['setup.finish']),
-
-  /** Finishes setup: the success copy shows, then the app opens signed in. */
+  /** Finishes setup: the done screen shows, then "Open dashboard" opens the app signed in. */
   async finish(page: Page) {
-    await button(page, en['setup.finish']).click();
-    await expect(page.getByText(en['setup.complete'])).toBeVisible();
+    await wizard.finishButton(page).click();
+    await expect(heading(page, en['access.setup.done.title'])).toBeVisible();
+    await page.getByRole('link', { name: en['access.setup.done.cta'] }).click();
     await page.waitForURL((url) => url.pathname === '/');
     await expect(page.getByRole('navigation', { name: en['nav.label'] })).toBeVisible();
   }
@@ -88,19 +75,17 @@ export const wizard = {
 
 /**
  * Runs the wizard once per file server (username `owner`, one passkey, codes saved, kit
- * downloaded, allowlist skipped) and returns what later tests need to sign in. The page is left
- * signed out with no authenticator, so every test exercises `signIn`.
+ * downloaded) and returns what later tests need to sign in. The page is left signed out with no
+ * authenticator, so every test exercises `signIn`.
  */
 export async function ensureOwner(page: Page, server: Server): Promise<Owner> {
   if (server.owner) return server.owner;
   const auth = await addAuthenticator(page);
   await wizard.owner(page, server);
   await wizard.passkey(page);
-  await wizard.skipSecond(page);
   const recoveryCodes = await wizard.codes(page);
-  await wizard.saveCodes(page);
+  await wizard.ack(page);
   await wizard.kit(page);
-  await wizard.skipAllowlist(page);
   await wizard.finish(page);
   const credentials = await auth.credentials();
   await auth.remove();
@@ -118,13 +103,45 @@ export async function signIn(page: Page, owner: Owner): Promise<VirtualAuthentic
   const auth = await addAuthenticator(page);
   await auth.importCredentials(owner.credentials);
   await page.goto('/signin');
-  await button(page, en['signin.passkey']).click();
+  await button(page, en['access.signin.passkey']).click();
   await page.waitForURL((url) => url.pathname === '/');
   await expect(page.getByRole('navigation', { name: en['nav.label'] })).toBeVisible();
   // The server remembers the sign count: the next import must carry the new one.
   owner.credentials = await auth.credentials();
   return auth;
 }
+
+/** The sign-in page's other ways (password and code, recovery code), for the specs that exercise them. */
+export const signin = {
+  /** Opens "Other ways to sign in" if closed, then picks `way` (`access.signin.pwAndCode` or `access.signin.recoveryCode`). */
+  async other(page: Page, way: string) {
+    const toggle = button(page, en['access.signin.other']);
+    if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+    await button(page, way).click();
+  },
+
+  /** Password view: username and password, then Continue (the page is already on the password view). */
+  async password(page: Page, username: string, password: string) {
+    // Every sign-in view stays in the DOM (hidden), so the two Username fields are told apart by id.
+    await page.locator('#signin-username').fill(username);
+    await page.getByLabel(en['access.signin.pw.password'], { exact: true }).fill(password);
+    await button(page, en['access.signin.continue']).click();
+  },
+
+  /** The six authenticator-code boxes: types the digits one by one, then Verify. */
+  async totp(page: Page, code: string) {
+    await page.getByLabel(en['access.signin.totp.digit'].replace('{n}', '1'), { exact: true }).click();
+    await page.keyboard.type(code);
+    await button(page, en['access.signin.totp.verify']).click();
+  },
+
+  /** Recovery view reached from the main view (username and code), then Continue. */
+  async recovery(page: Page, username: string, code: string) {
+    await page.locator('#signin-rec-username').fill(username);
+    await page.getByLabel(en['access.signin.rec.code'], { exact: true }).fill(code);
+    await button(page, en['access.signin.continue']).click();
+  }
+};
 
 /** Answers the "Confirm it's you" dialog with the passkey (the owner's authenticator must be present). */
 export async function confirmSudo(page: Page) {

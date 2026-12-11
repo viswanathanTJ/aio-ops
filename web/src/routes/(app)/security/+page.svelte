@@ -4,7 +4,6 @@
   import { api, ApiFailure, type components } from '#lib/api/client.ts';
   import { errorText } from '#lib/api/errors.ts';
   import { session } from '#lib/auth/session.svelte.ts';
-  import { setAllowlistEmpty } from '#lib/banners.svelte.ts';
   import AllowlistEditor from '#lib/components/AllowlistEditor.svelte';
   import Banner from '#lib/components/Banner.svelte';
   import Slot from '#lib/components/Slot.svelte';
@@ -26,7 +25,6 @@
 
   async function reloadAllowlist() {
     view = await api<AllowlistView>('GET', '/api/allowlist');
-    setAllowlistEmpty(view.entries.length === 0);
   }
   async function reloadSettings() {
     settings = await api<AuthSettings>('GET', '/api/settings/auth');

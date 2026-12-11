@@ -26,7 +26,7 @@ test('setup token 404 cases', async ({ page, server }) => {
 
   // A valid link opens the wizard and its token leaves the address bar.
   expect((await page.goto(fresh!))?.status()).toBe(200);
-  await expect(page.getByRole('heading', { name: en['setup.owner.title'] })).toBeVisible();
+  await expect(page.getByRole('heading', { name: en['access.setup.welcome.title'] })).toBeVisible();
   expect(new URL(page.url()).search).toBe('');
 
   // Thirty minutes later the link has expired.
@@ -35,20 +35,14 @@ test('setup token 404 cases', async ({ page, server }) => {
   await expect(notFound(page)).toBeVisible();
 });
 
-test('finish stays disabled until required steps are done, then enables with one passkey', async ({ page, server }) => {
+test('finish stays disabled until the codes are acknowledged and the kit is downloaded', async ({ page, server }) => {
   await addAuthenticator(page);
   await wizard.owner(page, server);
-  await expect(wizard.finishButton(page)).toBeDisabled();
   await wizard.passkey(page);
   await expect(wizard.finishButton(page)).toBeDisabled();
-  await wizard.skipSecond(page);
-  await expect(wizard.finishButton(page)).toBeDisabled();
-  await wizard.saveCodes(page);
+  await wizard.ack(page);
   await expect(wizard.finishButton(page)).toBeDisabled();
   await wizard.kit(page);
-  await expect(wizard.finishButton(page)).toBeDisabled();
-  await wizard.skipAllowlist(page);
-  await expect(page.getByText(en['setup.allowlist.skipWarning'])).toHaveCount(0);
   await expect(wizard.finishButton(page)).toBeEnabled();
 });
 
@@ -56,11 +50,10 @@ test('full setup signs the owner in and downloads the recovery kit', async ({ pa
   const auth = await addAuthenticator(page);
   await wizard.owner(page, server);
   await wizard.passkey(page);
-  await wizard.skipSecond(page);
   const codes = await wizard.codes(page);
   expect(codes).toHaveLength(10);
   for (const code of codes) expect(code).toMatch(/^[A-Z2-7]{5}-[A-Z2-7]{5}$/);
-  await wizard.saveCodes(page);
+  await wizard.ack(page);
   const { download, text } = await wizard.kit(page);
   expect(download.suggestedFilename()).toBe(KIT_FILENAME);
   expect(text).toContain('AIO Ops recovery kit');
@@ -70,13 +63,9 @@ test('full setup signs the owner in and downloads the recovery kit', async ({ pa
   expect(text).toContain('sudo aio-ops allowlist add <your-ip>');
   expect(text).toContain('aio-ops user reset-passkeys owner');
 
-  // Skipping the allowlist shows the fixed warning first.
-  await page.getByLabel(en['setup.allowlist.skip']).check();
-  await expect(page.getByText(en['setup.allowlist.skipWarning'])).toBeVisible();
-  await page.getByRole('button', { name: en['setup.allowlist.save'] }).click();
-
-  await page.getByRole('button', { name: en['setup.finish'] }).click();
-  await expect(page.getByText('Setup complete. AIO Ops is now protecting this server.')).toBeVisible();
+  await wizard.finishButton(page).click();
+  await expect(page.getByRole('heading', { name: en['access.setup.done.title'] })).toBeVisible();
+  await page.getByRole('link', { name: en['access.setup.done.cta'] }).click();
   await page.waitForURL((url) => url.pathname === '/');
   await expect(page.getByRole('navigation', { name: en['nav.label'] })).toBeVisible();
   const session = await page.request.get('/api/session');
@@ -89,7 +78,7 @@ test('full setup signs the owner in and downloads the recovery kit', async ({ pa
   await expect(notFound(page)).toBeVisible();
 });
 
-test('closed tab resumes setup at step 3', async ({ page, server, context }) => {
+test('closed tab resumes setup at the recovery codes', async ({ page, server, context }) => {
   await addAuthenticator(page);
   await wizard.owner(page, server);
   await wizard.passkey(page);
@@ -98,52 +87,31 @@ test('closed tab resumes setup at step 3', async ({ page, server, context }) => 
   // A new tab has no setup token in its sessionStorage: the link resumes where the server left off.
   const tab = await context.newPage();
   await tab.goto(server.setupUrl());
-  await expect(tab.getByRole('heading', { name: en['setup.second.title'] })).toBeVisible();
-  await expect(tab.getByText(en['setup.second.copy'])).toBeVisible();
-  await expect(tab.getByText(en['enrol.added'].replace('{n}', '1'))).toBeVisible();
+  await expect(tab.getByRole('heading', { name: en['access.setup.recovery.title'] })).toBeVisible();
+  await expect(tab.getByRole('list', { name: en['access.brand.codesLabel'] }).getByRole('listitem')).toHaveCount(10);
 });
 
-test('reload after saving codes but before the kit shows new codes and the kit holds them', async ({ page, server }) => {
+test('reload after acknowledging the codes but before the kit shows new codes and the kit holds them', async ({ page, server }) => {
   await addAuthenticator(page);
   await wizard.owner(page, server);
   await wizard.passkey(page);
-  await wizard.skipSecond(page);
   const first = await wizard.codes(page);
-  await wizard.saveCodes(page);
-  await expect(page.getByRole('heading', { name: en['setup.kit.title'] })).toBeVisible();
+  await wizard.ack(page);
+  await expect(wizard.finishButton(page)).toBeDisabled();
 
   // The first set only ever lived in this page's memory.
   await page.reload();
-  await expect(page.getByRole('heading', { name: en['setup.recovery.title'] })).toBeVisible();
+  await expect(page.getByRole('heading', { name: en['access.setup.recovery.title'] })).toBeVisible();
   const second = await wizard.codes(page);
   expect(second.filter((c) => first.includes(c))).toEqual([]);
-  await expect(page.getByLabel(en['recovery.saved'])).not.toBeChecked();
-  await expect(page.getByRole('button', { name: en['recovery.continue'] })).toBeDisabled();
+  await expect(page.getByLabel(en['access.setup.recovery.ack'])).not.toBeChecked();
+  await expect(wizard.finishButton(page)).toBeDisabled();
 
-  await wizard.saveCodes(page);
+  await wizard.ack(page);
   const { text } = await wizard.kit(page);
   for (const code of second) expect(text).toContain(code);
   for (const code of first) expect(text).not.toContain(code);
-  await wizard.skipAllowlist(page);
   await wizard.finish(page);
-});
-
-test('second passkey can be added during setup', async ({ page, server }) => {
-  const laptop = await addAuthenticator(page);
-  await wizard.owner(page, server);
-  await wizard.passkey(page);
-  await expect(page.getByText(en['enrol.added'].replace('{n}', '1'))).toBeVisible();
-
-  // The same device is refused (the server excludes the passkeys it already has), so the second
-  // passkey comes from another device: a second virtual authenticator.
-  await laptop.remove();
-  const phone = await addAuthenticator(page);
-  await page.getByRole('button', { name: en['setup.second.add'], exact: true }).click();
-  await expect(page.getByText(en['enrol.added'].replace('{n}', '2'))).toBeVisible();
-  expect(await phone.credentials()).toHaveLength(1);
-  await expect(page.getByRole('button', { name: en['setup.second.skip'] })).toHaveCount(0);
-  await page.getByRole('button', { name: en['setup.second.continue'], exact: true }).click();
-  await expect(page.getByRole('heading', { name: en['setup.recovery.title'] })).toBeVisible();
 });
 
 test('passkey sign-in after sign-out uses a discoverable credential', async ({ page, server }) => {
@@ -163,7 +131,7 @@ test('passkey sign-in after sign-out uses a discoverable credential', async ({ p
     if (req.url().endsWith('/api/auth/passkey/finish')) finishes.push(req.postData() ?? '');
   });
   await page.goto('/signin');
-  await page.getByRole('button', { name: en['signin.passkey'] }).click();
+  await page.getByRole('button', { name: en['access.signin.passkey'] }).click();
   await page.waitForURL((url) => url.pathname === '/');
   await expect(page.getByRole('navigation', { name: en['nav.label'] })).toBeVisible();
 

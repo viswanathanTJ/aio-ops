@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
@@ -6,26 +6,41 @@ vi.mock('@simplewebauthn/browser', () => ({
   startAuthentication: vi.fn(),
   startRegistration: vi.fn()
 }));
+vi.mock('#lib/download.ts', () => ({ saveBlob: vi.fn() }));
 
+import { startRegistration } from '@simplewebauthn/browser';
 import { goto } from '$app/navigation';
-import { clearSession } from '#lib/auth/session.svelte.ts';
+import { clearSession, session } from '#lib/auth/session.svelte.ts';
+import { toasts } from '#lib/brand/index.ts';
+import { saveBlob } from '#lib/download.ts';
 import { en } from '#lib/i18n/en.ts';
 import Page from './+page.svelte';
 
 const owner = { username: 'owner', display_name: 'Owner', email: null };
 const passkey = { id: 'p1', name: 'Passkey', created_at: '2026-12-06T00:00:00Z', last_used_at: null };
 const base = {
-  owner,
-  passkeys: [passkey],
+  owner: null as typeof owner | null,
+  passkeys: [] as (typeof passkey)[],
   recovery_generated: false,
   recovery_acknowledged: false,
   kit_downloaded: false,
-  allowlist_decision: null,
-  password_set: false,
-  totp_enabled: false,
   client_ip: '203.0.113.5',
   client_ip_is_proxy: false,
   can_finish: false
+};
+const allDone = {
+  ...base,
+  owner,
+  passkeys: [passkey],
+  recovery_generated: true,
+  recovery_acknowledged: true,
+  kit_downloaded: true,
+  can_finish: true
+};
+const signedIn = {
+  user: { id: 'u1', username: 'owner', display_name: 'Owner', role: 'owner' },
+  csrf_token: 'c',
+  recovery_codes_left: 10
 };
 const codesOf = (prefix: string) => Array.from({ length: 10 }, (_, i) => `${prefix}${String(i).padStart(4, '0')}-ABCDE`);
 
@@ -35,11 +50,10 @@ function json(status: number, body: unknown): Response {
 
 const fetchMock = vi.fn<typeof fetch>();
 const calls = () => fetchMock.mock.calls.map(([url, init]) => `${init?.method ?? 'GET'} ${String(url)}`);
-
-/** The `x-setup-token` header of every call so far (asserted in the tests, never inside the mock). */
+const posts = () => calls().filter((c) => c.startsWith('POST '));
 const tokens = () => fetchMock.mock.calls.map(([, init]) => (init?.headers as Record<string, string>)['x-setup-token']);
 
-/** Answers the setup API from `state`, which the test may change between calls. */
+/** Answers the setup API from `state`, which a test may change between calls. Ack and kit follow the server's order rule. */
 function serve(
   state: Record<string, unknown>,
   generated: string[][] = [],
@@ -49,94 +63,343 @@ function serve(
     const route = `${init?.method ?? 'GET'} ${String(url)}`;
     const answer = custom(route, init);
     if (answer) return answer;
-    if (route === 'GET /api/setup/state') return json(200, state);
-    if (route === 'POST /api/setup/recovery/generate') return json(200, { codes: generated.shift() ?? codesOf('ZZ') });
-    return new Response(null, { status: 204 });
+    switch (route) {
+      case 'GET /api/setup/state':
+        return json(200, state);
+      case 'POST /api/setup/recovery/generate':
+        Object.assign(state, { recovery_generated: true, recovery_acknowledged: false, kit_downloaded: false, can_finish: false });
+        return json(200, { codes: generated.shift() ?? codesOf('ZZ') });
+      case 'POST /api/setup/recovery/ack':
+        Object.assign(state, { recovery_acknowledged: true });
+        return new Response(null, { status: 204 });
+      case 'POST /api/setup/recovery/kit-downloaded':
+        if (!state.recovery_acknowledged) return json(409, { error: 'conflict', message: 'Confirm you saved your recovery codes first.' });
+        Object.assign(state, { kit_downloaded: true, can_finish: true });
+        return new Response(null, { status: 204 });
+      case 'POST /api/setup/passkey/start':
+        return json(200, { challenge_id: 'ch1', options: { publicKey: {} } });
+      case 'POST /api/setup/passkey/finish':
+        Object.assign(state, { passkeys: [passkey] });
+        return json(200, { passkeys: [passkey] });
+      default:
+        return new Response(null, { status: 204 });
+    }
   });
 }
 
-describe('setup wizard', () => {
+const visibleHeading = (name: string) => screen.findByRole('heading', { name });
+const button = (name: string) => screen.getByRole('button', { name });
+
+/** Lets pending fetch promises and Svelte updates settle while timers are faked. */
+async function settle() {
+  for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(0);
+}
+
+describe('setup page', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     sessionStorage.clear();
     sessionStorage.setItem('aio.setupToken', 'tok');
     clearSession();
   });
 
   afterEach(() => {
-    vi.restoreAllMocks();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
     history.replaceState(null, '', '/');
   });
 
-  it('finish disabled until can_finish', async () => {
-    serve({ ...base, owner: null, passkeys: [] });
-    const first = render(Page);
-    expect(await screen.findByRole('button', { name: en['setup.finish'] })).toBeDisabled();
-    first.unmount();
+  it('welcome leads to the account step', async () => {
+    serve({ ...base });
+    render(Page);
+    await visibleHeading(en['access.setup.welcome.title']);
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    await fireEvent.click(button(en['access.setup.welcome.cta']));
+    expect(await visibleHeading(en['access.setup.account.title'])).toBeVisible();
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '1');
+    expect(screen.getByText('1 of 3')).toBeVisible();
+  });
 
-    serve({
-      ...base,
-      recovery_generated: true,
-      recovery_acknowledged: true,
-      kit_downloaded: true,
-      allowlist_decision: 'skipped',
-      can_finish: true
+  it('email_field_optional_type_email', async () => {
+    const state = { ...base };
+    const bodies: unknown[] = [];
+    serve(state, [], (route, init) => {
+      if (route !== 'POST /api/setup/owner') return undefined;
+      bodies.push(JSON.parse(String(init?.body)));
+      Object.assign(state, { owner });
+      return new Response(null, { status: 204 });
     });
     render(Page);
-    await waitFor(() => expect(screen.getByRole('button', { name: en['setup.finish'] })).toBeEnabled());
+    await fireEvent.click(await screen.findByRole('button', { name: en['access.setup.welcome.cta'] }));
+    await visibleHeading(en['access.setup.account.title']);
+
+    const email = screen.getByRole('textbox', { name: /Email/ });
+    const label = email.closest('.b-field')?.querySelector('label');
+    expect(label?.textContent?.replace(/\s+/g, ' ').trim()).toBe(`${en['access.setup.account.email']} ${en['access.brand.optional']}`);
+    expect(label?.querySelector('em')).toHaveTextContent(en['access.brand.optional']);
+    expect(email).toHaveAttribute('type', 'email');
+    expect(email).toHaveAttribute('inputmode', 'email');
+    expect(email).toHaveAttribute('autocomplete', 'email');
+    expect(email).toHaveAttribute('enterkeyhint');
+    expect(email).not.toBeRequired();
+
+    const name = screen.getByRole('textbox', { name: en['access.setup.account.name'] });
+    const user = screen.getByRole('textbox', { name: en['access.setup.account.username'] });
+    for (const el of [name, user]) {
+      expect(el).toBeRequired();
+      for (const attr of ['type', 'inputmode', 'autocomplete', 'enterkeyhint']) expect(el).toHaveAttribute(attr);
+    }
+    expect(user).toHaveClass('mono');
+    expect(user).toHaveAttribute('autocomplete', 'username');
+
+    await fireEvent.input(name, { target: { value: ' Owner ' } });
+    await fireEvent.input(user, { target: { value: 'owner' } });
+    await fireEvent.click(button(en['access.setup.continue']));
+    expect(await visibleHeading(en['access.setup.passkey.title'])).toBeVisible();
+    expect(bodies).toEqual([{ username: 'owner', display_name: 'Owner', email: null }]);
+    expect(new Set(tokens())).toEqual(new Set(['tok']));
   });
 
-  it('warns on the allowlist step when the address is the proxy', async () => {
-    const ready = { recovery_generated: true, recovery_acknowledged: true, kit_downloaded: true };
-    serve({ ...base, ...ready, client_ip: '127.0.0.1', client_ip_is_proxy: true });
-    const first = render(Page);
-    expect(await screen.findByText(en['allowlist.proxyWarning'].replace('{ip}', '127.0.0.1'))).toBeVisible();
-    first.unmount();
-    serve({ ...base, ...ready });
+  it('an owner already saved can still edit the account step', async () => {
+    serve({ ...base, owner: { ...owner, email: 'owner@example.com' } });
     render(Page);
-    expect(await screen.findByRole('heading', { name: en['setup.allowlist.title'] })).toBeVisible();
-    expect(screen.queryByText(/reverse proxy, not as you/)).toBeNull();
+    await visibleHeading(en['access.setup.passkey.title']);
+    expect(screen.getByText('2 of 3')).toBeVisible();
+    await fireEvent.click(button(en['access.setup.back']));
+    await visibleHeading(en['access.setup.account.title']);
+    expect(screen.getByRole('textbox', { name: en['access.setup.account.username'] })).toHaveValue('owner');
+    expect(screen.getByRole('textbox', { name: /Email/ })).toHaveValue('owner@example.com');
   });
 
-  it('skip shows the warning text', async () => {
-    serve({ ...base, recovery_generated: true, recovery_acknowledged: true, kit_downloaded: true });
+  it('passkey_cancel_shows_cancelled_and_retry', async () => {
+    serve({ ...base, owner });
+    vi.mocked(startRegistration).mockRejectedValue(new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError'));
     render(Page);
-    expect(await screen.findByRole('heading', { name: en['setup.allowlist.title'] })).toBeVisible();
-    expect(screen.queryByText(en['setup.allowlist.skipWarning'])).toBeNull();
-    await fireEvent.click(screen.getByLabelText(en['setup.allowlist.skip']));
-    expect(screen.getByText(en['setup.allowlist.skipWarning'])).toBeVisible();
-    expect(en['setup.allowlist.skipWarning']).toBe(
-      'Without an IP allowlist, anyone on the internet can reach your login page. You can add one later in Security.'
+    await visibleHeading(en['access.setup.passkey.title']);
+    await fireEvent.click(button(en['access.setup.passkey.cta']));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Cancelled. Nothing was saved. Try again, or use another browser or a security key.');
+    expect(alert).toHaveTextContent(en['access.passkey.detail.NotAllowedError']);
+    expect(alert).toHaveTextContent('Error: NotAllowedError');
+    expect(button('Try again')).toBeEnabled();
+    expect(calls()).not.toContain('POST /api/setup/passkey/finish');
+  });
+
+  it('a non-cancel passkey rejection shows the error detail and retry, not "Cancelled"', async () => {
+    serve({ ...base, owner });
+    vi.mocked(startRegistration).mockRejectedValue(new DOMException('Invalid domain.', 'SecurityError'));
+    render(Page);
+    await visibleHeading(en['access.setup.passkey.title']);
+    await fireEvent.click(button(en['access.setup.passkey.cta']));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).not.toHaveTextContent('Cancelled');
+    expect(alert).toHaveTextContent(en['access.passkey.detail.SecurityError']);
+    expect(alert).toHaveTextContent('Error: SecurityError');
+    expect(button('Try again')).toBeEnabled();
+  });
+
+  it('a server failure on the passkey step shows the server text, not the device detail', async () => {
+    serve({ ...base, owner }, [], (route) =>
+      route === 'POST /api/setup/passkey/finish' ? json(409, { error: 'conflict', message: 'That passkey did not verify.' }) : undefined
     );
-  });
-
-  it('second passkey step shows the fixed copy', async () => {
-    serve(base);
+    vi.mocked(startRegistration).mockResolvedValue({ id: 'cred' } as never);
     render(Page);
-    expect(await screen.findByText("Add a second passkey so losing one device doesn't lock you out.")).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Add another' })).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Skip for now' })).toBeVisible();
+    await visibleHeading(en['access.setup.passkey.title']);
+    await fireEvent.click(button(en['access.setup.passkey.cta']));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('That passkey did not verify.');
+    expect(alert).not.toHaveTextContent('Error:');
   });
 
-  it('reload between ack and kit regenerates and asks to save again', async () => {
+  it('passkey_success_auto_advances_after_900ms', async () => {
+    serve({ ...base, owner }, [codesOf('PK')]);
+    vi.mocked(startRegistration).mockResolvedValue({ id: 'cred' } as never);
+    render(Page);
+    await visibleHeading(en['access.setup.passkey.title']);
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await fireEvent.click(button(en['access.setup.passkey.cta']));
+    await settle();
+    expect(screen.getByRole('button', { name: en['access.setup.passkey.created'] })).toBeDisabled();
+    expect(screen.getByRole('heading', { name: en['access.setup.passkey.title'] })).toBeVisible();
+
+    await vi.advanceTimersByTimeAsync(899);
+    expect(screen.getByRole('heading', { name: en['access.setup.passkey.title'] })).toBeVisible();
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    expect(screen.getByRole('heading', { name: en['access.setup.recovery.title'] })).toBeVisible();
+    expect(screen.getByText('PK0000-ABCDE')).toBeVisible();
+    expect(posts()).toEqual([
+      'POST /api/setup/passkey/start',
+      'POST /api/setup/passkey/finish',
+      'POST /api/setup/recovery/generate'
+    ]);
+  });
+
+  it('finish_disabled_until_ack_and_kit', async () => {
+    // Kit first, then the checkbox: the kit is recorded only after the acknowledgement.
     const fresh = codesOf('NEW');
-    serve({ ...base, recovery_generated: true, recovery_acknowledged: true, kit_downloaded: false }, [fresh]);
+    serve({ ...base, owner, passkeys: [passkey] }, [fresh]);
+    const first = render(Page);
+    await visibleHeading(en['access.setup.recovery.title']);
+    const finish = await screen.findByRole('button', { name: en['access.setup.recovery.finish'] });
+    await waitFor(() => expect(screen.getByText('NEW0009-ABCDE')).toBeVisible());
+    expect(finish).toBeDisabled();
+
+    await fireEvent.click(button(en['access.setup.recovery.kit']));
+    expect(saveBlob).toHaveBeenCalledTimes(1);
+    expect(toasts.current?.msg).toBe(en['access.setup.recovery.kitDone']);
+    const kit = await (vi.mocked(saveBlob).mock.calls[0][0] as Blob).text();
+    for (const code of fresh) expect(kit).toContain(code);
+    expect(vi.mocked(saveBlob).mock.calls[0][1]).toBe('aio-ops-recovery-kit.txt');
+    expect(finish).toBeDisabled();
+    expect(posts()).not.toContain('POST /api/setup/recovery/kit-downloaded');
+
+    await fireEvent.click(screen.getByRole('checkbox', { name: en['access.setup.recovery.ack'] }));
+    await waitFor(() => expect(finish).toBeEnabled());
+    expect(posts().slice(-2)).toEqual(['POST /api/setup/recovery/ack', 'POST /api/setup/recovery/kit-downloaded']);
+
+    // Unticking the box disables Finish again.
+    await fireEvent.click(screen.getByRole('checkbox', { name: en['access.setup.recovery.ack'] }));
+    expect(finish).toBeDisabled();
+    first.unmount();
+
+    // Checkbox first, then the kit.
+    fetchMock.mockClear();
+    serve({ ...base, owner, passkeys: [passkey] }, [codesOf('TWO')]);
     render(Page);
-    expect(await screen.findByRole('heading', { name: en['setup.recovery.title'] })).toBeVisible();
-    for (const code of fresh) expect(screen.getByText(code)).toBeVisible();
-    expect(calls()).toContain('POST /api/setup/recovery/generate');
-    // The acknowledgement was cleared with the old set: the person has to confirm again.
-    expect(screen.getByLabelText(en['recovery.saved'])).not.toBeChecked();
-    expect(screen.getByRole('button', { name: en['recovery.continue'] })).toBeDisabled();
+    await visibleHeading(en['access.setup.recovery.title']);
+    await waitFor(() => expect(screen.getByText('TWO0000-ABCDE')).toBeVisible());
+    await fireEvent.click(screen.getByRole('checkbox', { name: en['access.setup.recovery.ack'] }));
+    await waitFor(() => expect(posts()).toContain('POST /api/setup/recovery/ack'));
+    const finish2 = button(en['access.setup.recovery.finish']);
+    expect(finish2).toBeDisabled();
+    await fireEvent.click(button(en['access.setup.recovery.kit']));
+    await waitFor(() => expect(finish2).toBeEnabled());
+    expect(posts()).toEqual([
+      'POST /api/setup/recovery/generate',
+      'POST /api/setup/recovery/ack',
+      'POST /api/setup/recovery/kit-downloaded'
+    ]);
+  });
+
+  it('copy puts the codes on the clipboard and says so', async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    serve({ ...base, owner, passkeys: [passkey] }, [codesOf('CP')]);
+    render(Page);
+    await waitFor(() => expect(screen.getByText('CP0000-ABCDE')).toBeVisible());
+    await fireEvent.click(button(en['access.setup.recovery.copy']));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(codesOf('CP').join('\n')));
+    await waitFor(() => expect(toasts.current?.msg).toBe(en['access.setup.recovery.copied']));
+  });
+
+  it('reload after the codes were shown regenerates them and asks again', async () => {
+    serve({ ...base, owner, passkeys: [passkey], recovery_generated: true, recovery_acknowledged: true }, [codesOf('RE')]);
+    render(Page);
+    await waitFor(() => expect(screen.getByText('RE0000-ABCDE')).toBeVisible());
+    expect(posts()).toEqual(['POST /api/setup/recovery/generate']);
+    expect(screen.getByRole('checkbox', { name: en['access.setup.recovery.ack'] })).not.toBeChecked();
+    expect(button(en['access.setup.recovery.finish'])).toBeDisabled();
+  });
+
+  it('codes that replace an earlier set say the old ones no longer work', async () => {
+    serve({ ...base, owner, passkeys: [passkey], recovery_generated: true }, [codesOf('RP')]);
+    render(Page);
+    await waitFor(() => expect(screen.getByText('RP0000-ABCDE')).toBeVisible());
+    expect(screen.getByText(en['access.setup.recovery.replaced'])).toBeVisible();
+  });
+
+  it('first codes carry no replaced warning', async () => {
+    serve({ ...base, owner, passkeys: [passkey] }, [codesOf('FS')]);
+    render(Page);
+    await waitFor(() => expect(screen.getByText('FS0000-ABCDE')).toBeVisible());
+    expect(screen.queryByText(en['access.setup.recovery.replaced'])).toBeNull();
+  });
+
+  it('the recovery screen counts the passkeys on the account', async () => {
+    serve({ ...base, owner, passkeys: [passkey] }, [codesOf('PK')]);
+    const one = render(Page);
+    await waitFor(() => expect(screen.getByText('PK0000-ABCDE')).toBeVisible());
+    expect(screen.getByText(en['access.setup.recovery.passkeyOne'].replace('{n}', '1'))).toBeVisible();
+    one.unmount();
+    fetchMock.mockReset();
+    serve({ ...base, owner, passkeys: [passkey, { ...passkey, id: 'p2' }] }, [codesOf('PM')]);
+    render(Page);
+    await waitFor(() => expect(screen.getByText('PM0000-ABCDE')).toBeVisible());
+    expect(screen.getByText(en['access.setup.recovery.passkeyMany'].replace('{n}', '2'))).toBeVisible();
+  });
+
+  it('a failed generate offers Try again, which shows the codes', async () => {
+    let failOnce = true;
+    serve({ ...base, owner, passkeys: [passkey] }, [codesOf('TA')], (route) => {
+      if (route === 'POST /api/setup/recovery/generate' && failOnce) {
+        failOnce = false;
+        return json(500, { error: 'internal', message: 'Something went wrong on the server.' });
+      }
+      return undefined;
+    });
+    render(Page);
+    const retry = await screen.findByRole('button', { name: en['access.setup.recovery.retry'] });
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    await fireEvent.click(retry);
+    await waitFor(() => expect(screen.getByText('TA0000-ABCDE')).toBeVisible());
+    expect(screen.queryByRole('button', { name: en['access.setup.recovery.retry'] })).toBeNull();
+    expect(posts()).toEqual(['POST /api/setup/recovery/generate', 'POST /api/setup/recovery/generate']);
+    expect(screen.queryByText(en['access.setup.recovery.replaced'])).toBeNull();
+  });
+
+  it('resume with codes saved and kit downloaded keeps them and allows Finish', async () => {
+    serve({ ...allDone });
+    render(Page);
+    await visibleHeading(en['access.setup.recovery.title']);
+    await waitFor(() => expect(button(en['access.setup.recovery.finish'])).toBeEnabled());
+    expect(posts()).toEqual([]);
+  });
+
+  it('done_shows_ip_line_unless_proxy', async () => {
+    serve({ ...allDone }, [], (route) =>
+      route === 'POST /api/setup/finish' ? json(200, { ...signedIn, setup_ip: '203.0.113.7' }) : undefined
+    );
+    const first = render(Page);
+    const finish = await screen.findByRole('button', { name: en['access.setup.recovery.finish'] });
+    await waitFor(() => expect(finish).toBeEnabled());
+    await fireEvent.click(finish);
+    const done = (await visibleHeading(en['access.setup.done.title'])).closest('[data-step]') as HTMLElement;
+    expect(done).toBeVisible();
+    expect(within(done).getByText('203.0.113.7')).toHaveClass('mono');
+    expect(done).toHaveTextContent('Your IP 203.0.113.7 is saved for when you turn on the IP allowlist.');
+    expect(within(done).getByRole('link', { name: en['access.setup.done.cta'] })).toHaveAttribute('href', '/');
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(session.csrf).toBe('c');
+    expect(sessionStorage.getItem('aio.setupToken')).toBeNull();
+    expect(goto).not.toHaveBeenCalled();
+    first.unmount();
+
+    // Behind a proxy that hides the address, nothing was saved and the line is gone.
+    sessionStorage.setItem('aio.setupToken', 'tok');
+    serve({ ...allDone, client_ip: '127.0.0.1', client_ip_is_proxy: true }, [], (route) =>
+      route === 'POST /api/setup/finish' ? json(200, { ...signedIn, setup_ip: null }) : undefined
+    );
+    render(Page);
+    const finish2 = await screen.findByRole('button', { name: en['access.setup.recovery.finish'] });
+    await waitFor(() => expect(finish2).toBeEnabled());
+    await fireEvent.click(finish2);
+    await visibleHeading(en['access.setup.done.title']);
+    expect(screen.queryByText(/is saved for when you turn on/)).toBeNull();
+    expect(screen.queryByText('127.0.0.1')).toBeNull();
   });
 
   it('keeps the token out of the address bar', async () => {
     sessionStorage.clear();
     history.replaceState(null, '', '/setup?token=from-link');
-    fetchMock.mockImplementation(async () => json(200, { ...base, owner: null, passkeys: [] }));
+    serve({ ...base });
     render(Page);
-    await screen.findByRole('heading', { name: en['setup.owner.title'] });
+    await visibleHeading(en['access.setup.welcome.title']);
     expect(new Set(tokens())).toEqual(new Set(['from-link']));
     expect(location.search).toBe('');
     expect(sessionStorage.getItem('aio.setupToken')).toBe('from-link');
@@ -145,83 +408,38 @@ describe('setup wizard', () => {
   it('shows not found without a token or when the server answers 404', async () => {
     sessionStorage.clear();
     const first = render(Page);
-    expect(await screen.findByRole('heading', { name: en['error.notFound.title'] })).toBeVisible();
+    expect(await visibleHeading(en['error.notFound.title'])).toBeVisible();
     expect(fetchMock).not.toHaveBeenCalled();
     first.unmount();
 
     sessionStorage.setItem('aio.setupToken', 'tok');
     fetchMock.mockResolvedValue(json(404, { error: 'not_found', message: 'Not found.' }));
     render(Page);
-    expect(await screen.findByRole('heading', { name: en['error.notFound.title'] })).toBeVisible();
+    expect(await visibleHeading(en['error.notFound.title'])).toBeVisible();
   });
 
-  it('step 6 self-block 409 shows TypedConfirm and re-posts with confirm_self_block', async () => {
-    const state = { ...base, recovery_generated: true, recovery_acknowledged: true, kit_downloaded: true };
-    const posted: Record<string, unknown>[] = [];
-    serve(state, [], (route, init) => {
-      if (route !== 'POST /api/setup/allowlist') return undefined;
-      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      posted.push(body);
-      if (body.confirm_self_block) {
-        Object.assign(state, { allowlist_decision: 'ranges' });
-        return new Response(null, { status: 204 });
-      }
-      return json(409, { error: 'self_block', message: "Those ranges don't include your address." });
-    });
-    render(Page);
-    await fireEvent.click(await screen.findByLabelText(en['setup.allowlist.ranges']));
-    await fireEvent.input(screen.getByLabelText(en['setup.allowlist.rangesLabel']), {
-      target: { value: '198.51.100.0/24' }
-    });
-    await fireEvent.click(screen.getByRole('button', { name: en['setup.allowlist.save'] }));
-
-    const phrase = en['setup.allowlist.lockoutPhrase'];
-    const confirm = await screen.findByRole('button', { name: en['typed.confirm'] });
-    expect(confirm).toBeDisabled();
-    expect(screen.queryByRole('button', { name: en['setup.allowlist.save'] })).toBeNull();
-    expect(posted).toEqual([{ decision: 'ranges', ranges: ['198.51.100.0/24'] }]);
-
-    await fireEvent.input(screen.getByLabelText(en['setup.allowlist.lockoutLabel']), { target: { value: phrase } });
-    await fireEvent.click(confirm);
-    await waitFor(() => expect(posted).toHaveLength(2));
-    expect(posted[1]).toEqual({ decision: 'ranges', ranges: ['198.51.100.0/24'], confirm_self_block: true });
-    // The wizard moved on to the password step.
-    expect(await screen.findByRole('heading', { name: en['setup.password.title'] })).toBeVisible();
-  });
-
-  it('shows the 409 wording once', async () => {
-    const state = { ...base, recovery_generated: true, recovery_acknowledged: true, kit_downloaded: true };
-    serve(state, [], (route) =>
-      route === 'POST /api/setup/allowlist'
-        ? json(409, { error: 'self_block', message: "Those ranges don't include your address." })
-        : undefined
-    );
-    render(Page);
-    await fireEvent.click(await screen.findByLabelText(en['setup.allowlist.ranges']));
-    await fireEvent.input(screen.getByLabelText(en['setup.allowlist.rangesLabel']), { target: { value: '198.51.100.0/24' } });
-    await fireEvent.click(screen.getByRole('button', { name: en['setup.allowlist.save'] }));
-    await screen.findByRole('button', { name: en['typed.confirm'] });
-    expect(screen.getAllByText(/Those ranges don't include your address/)).toHaveLength(1);
-    expect(screen.queryByRole('alert')).toBeNull();
-  });
+  async function submitOwner() {
+    await fireEvent.click(await screen.findByRole('button', { name: en['access.setup.welcome.cta'] }));
+    await fireEvent.input(screen.getByRole('textbox', { name: en['access.setup.account.name'] }), { target: { value: 'Owner' } });
+    await fireEvent.input(screen.getByRole('textbox', { name: en['access.setup.account.username'] }), { target: { value: 'owner' } });
+    await fireEvent.click(button(en['access.setup.continue']));
+  }
 
   it('only token 404s switch to not-found', async () => {
-    serve({ ...base, owner: null, passkeys: [] }, [], (route) =>
+    serve({ ...base }, [], (route) =>
       route === 'POST /api/setup/owner' ? json(404, { error: 'not_found', message: 'Not found.' }) : undefined
     );
     render(Page);
-    await fireEvent.input(await screen.findByLabelText(en['setup.owner.username']), { target: { value: 'owner' } });
-    await fireEvent.input(screen.getByLabelText(en['setup.owner.name']), { target: { value: 'Owner' } });
-    await fireEvent.click(screen.getByRole('button', { name: en['setup.owner.save'] }));
+    await submitOwner();
     // The token still works (the state call answers), so this 404 is an ordinary failure.
     expect(await screen.findByRole('alert')).toHaveTextContent(en['error.internal']);
     expect(screen.queryByRole('heading', { name: en['error.notFound.title'] })).toBeNull();
-    expect(screen.getByRole('heading', { name: en['setup.owner.title'] })).toBeVisible();
+    expect(screen.getByRole('heading', { name: en['access.setup.account.title'] })).toBeVisible();
   });
 
   it('a 404 that comes with a dead token shows not-found', async () => {
     let tokenDead = false;
-    serve({ ...base, owner: null, passkeys: [] }, [], (route) => {
+    serve({ ...base }, [], (route) => {
       if (route === 'POST /api/setup/owner') {
         tokenDead = true;
         return json(404, { error: 'not_found', message: 'Not found.' });
@@ -229,75 +447,7 @@ describe('setup wizard', () => {
       return tokenDead ? json(404, { error: 'not_found', message: 'Not found.' }) : undefined;
     });
     render(Page);
-    await fireEvent.input(await screen.findByLabelText(en['setup.owner.username']), { target: { value: 'owner' } });
-    await fireEvent.input(screen.getByLabelText(en['setup.owner.name']), { target: { value: 'Owner' } });
-    await fireEvent.click(screen.getByRole('button', { name: en['setup.owner.save'] }));
-    expect(await screen.findByRole('heading', { name: en['error.notFound.title'] })).toBeVisible();
-  });
-
-  it('finish redirect timer is cleared on unmount', async () => {
-    const state = {
-      ...base,
-      recovery_generated: true,
-      recovery_acknowledged: true,
-      kit_downloaded: true,
-      allowlist_decision: 'skipped',
-      can_finish: true
-    };
-    const signedIn = { user: { id: 'u1', username: 'owner', display_name: 'Owner', role: 'owner' }, csrf_token: 'c', recovery_codes_left: 10 };
-    serve(state, [], (route) => (route === 'POST /api/setup/finish' ? json(200, signedIn) : undefined));
-    render(Page);
-    const finish = await screen.findByRole('button', { name: en['setup.finish'] });
-    await waitFor(() => expect(finish).toBeEnabled());
-    const started = vi.spyOn(globalThis, 'setTimeout');
-    const cleared = vi.spyOn(globalThis, 'clearTimeout');
-    await fireEvent.click(finish);
-    expect(await screen.findByText(en['setup.complete'])).toBeVisible();
-    const redirect = started.mock.calls.findIndex(([, ms]) => ms === 1500);
-    expect(redirect).toBeGreaterThanOrEqual(0);
-    cleanup();
-    expect(cleared).toHaveBeenCalledWith(started.mock.results[redirect].value);
-    expect(goto).not.toHaveBeenCalled();
-  });
-
-  it('step 7 sets a password then confirms TOTP', async () => {
-    const state: Record<string, unknown> = {
-      ...base,
-      recovery_generated: true,
-      recovery_acknowledged: true,
-      kit_downloaded: true,
-      allowlist_decision: 'skipped',
-      can_finish: true
-    };
-    const enrolment = { enrolment_id: 'en1', otpauth_uri: 'otpauth://totp/x', qr_svg: '<svg xmlns="http://www.w3.org/2000/svg"/>', secret: 'JBSWY3DPEHPK3PXP' };
-    const bodies: Record<string, unknown> = {};
-    serve(state, [], (route, init) => {
-      if (init?.body) bodies[route] = JSON.parse(String(init.body));
-      if (route === 'POST /api/setup/password') {
-        Object.assign(state, { password_set: true });
-        return new Response(null, { status: 204 });
-      }
-      if (route === 'POST /api/setup/totp/start') return json(200, enrolment);
-      if (route === 'POST /api/setup/totp/confirm') {
-        Object.assign(state, { totp_enabled: true });
-        return new Response(null, { status: 204 });
-      }
-      return undefined;
-    });
-    render(Page);
-    await fireEvent.input(await screen.findByLabelText(en['setup.password.label']), {
-      target: { value: 'correct horse battery' }
-    });
-    await fireEvent.click(screen.getByRole('button', { name: en['setup.password.save'] }));
-
-    await fireEvent.input(await screen.findByLabelText(en['totp.code']), { target: { value: ' 123456 ' } });
-    await fireEvent.click(screen.getByRole('button', { name: en['totp.confirm'] }));
-
-    expect(await screen.findByText(en['totp.done'])).toBeVisible();
-    expect(bodies['POST /api/setup/password']).toEqual({ password: 'correct horse battery' });
-    expect(bodies['POST /api/setup/totp/confirm']).toEqual({ enrolment_id: 'en1', code: '123456' });
-    const order = calls();
-    expect(order.indexOf('POST /api/setup/password')).toBeLessThan(order.indexOf('POST /api/setup/totp/start'));
-    expect(order.indexOf('POST /api/setup/totp/start')).toBeLessThan(order.indexOf('POST /api/setup/totp/confirm'));
+    await submitOwner();
+    expect(await visibleHeading(en['error.notFound.title'])).toBeVisible();
   });
 });

@@ -66,7 +66,7 @@ test('break-glass allowlist add lets the blocked IP back in', async ({ page, ser
 
     await blocked.reload();
     await blocked.waitForURL((url) => url.pathname === '/signin');
-    await expect(blocked.getByRole('button', { name: en['signin.passkey'] })).toBeVisible();
+    await expect(blocked.getByRole('button', { name: en['access.signin.passkey'] })).toBeVisible();
   } finally {
     await outsider.close();
   }

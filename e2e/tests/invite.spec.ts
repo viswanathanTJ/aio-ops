@@ -1,6 +1,6 @@
 import { en } from '../../web/src/lib/i18n/en.ts';
 import { acceptInvite, createInvite, displayNameOf } from '../fixtures/invite.ts';
-import { ensureOwner, signIn, signOut, sudoThen } from '../fixtures/owner.ts';
+import { ensureOwner, signIn, signin, signOut, sudoThen } from '../fixtures/owner.ts';
 import { templateRegex } from '../fixtures/helpers.ts';
 import { expect, test } from '../fixtures/server.ts';
 import { totp } from '../fixtures/totp.ts';
@@ -48,12 +48,10 @@ test('invitee accepts with password and authenticator, then signs in again with 
     await signOut(pat.page);
     // Accepting used this 30-second step; a second code for the same user needs the next one.
     await server.clock.advance(30);
-    await pat.page.getByRole('button', { name: en['signin.password.link'] }).click();
-    await pat.page.getByLabel(en['signin.username']).fill('pat');
-    await pat.page.getByLabel(en['signin.password'], { exact: true }).fill(pat.password!);
-    await pat.page.getByRole('button', { name: en['signin.continue'] }).click();
-    await pat.page.getByLabel(en['signin.totp.code']).fill(totp(pat.totpSecret!, await server.clock.now()));
-    await pat.page.getByRole('button', { name: en['signin.verify'] }).click();
+    await signin.other(pat.page, en['access.signin.pwAndCode']);
+    await signin.password(pat.page, 'pat', pat.password!);
+    await expect(pat.page.getByRole('heading', { name: en['access.signin.totp.title'] })).toBeVisible();
+    await signin.totp(pat.page, totp(pat.totpSecret!, await server.clock.now()));
     await pat.page.waitForURL((url) => url.pathname === '/');
     await expect(pat.page.getByRole('navigation', { name: en['nav.label'] })).toBeVisible();
   } finally {

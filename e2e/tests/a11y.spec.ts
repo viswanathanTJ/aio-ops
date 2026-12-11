@@ -1,10 +1,10 @@
 import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
 import { en } from '../../web/src/lib/i18n/en.ts';
-import { confirmSudo, ensureOwner, openAccount, signIn, signOut } from '../fixtures/owner.ts';
+import { confirmSudo, ensureOwner, openAccount, signIn, signOut, signin } from '../fixtures/owner.ts';
 import { createInvite, displayNameOf } from '../fixtures/invite.ts';
 import { collectCspViolations, expect, expectNoThirdPartyRequests, test } from '../fixtures/server.ts';
-import { templateRegex, type CspViolation } from '../fixtures/helpers.ts';
+import { settleAnimations, templateRegex, type CspViolation } from '../fixtures/helpers.ts';
 import { tamperAuditRow } from '../fixtures/tamper.ts';
 import { totp } from '../fixtures/totp.ts';
 import { addAuthenticator } from '../fixtures/webauthn.ts';
@@ -41,6 +41,8 @@ function scanner(page: Page) {
   return {
     async scan(label: string) {
       await page.waitForLoadState('networkidle');
+      // The brand screens fade in: axe reads colours mid-fade as low contrast, so let every finite animation end.
+      await settleAnimations(page);
       const { violations } = await new AxeBuilder({ page }).withTags(TAGS).analyze();
       for (const v of violations) {
         if (v.impact === 'serious' || v.impact === 'critical') {
@@ -64,7 +66,7 @@ for (const scheme of ['light', 'dark'] as const) {
 
     // Setup: the first wizard step, before the owner exists.
     await page.goto(server.setupUrl());
-    await expect(heading(en['setup.owner.title'])).toBeVisible();
+    await expect(heading(en['access.setup.welcome.title'])).toBeVisible();
     await axe.scan('/setup');
 
     const owner = await ensureOwner(page, server);
@@ -106,23 +108,19 @@ for (const scheme of ['light', 'dark'] as const) {
     await signOut(page);
 
     // Every sign-in state.
-    await expect(page.getByRole('button', { name: en['signin.passkey'] })).toBeVisible();
+    await expect(page.getByRole('button', { name: en['access.signin.passkey'] })).toBeVisible();
     await axe.scan('/signin (choose)');
-    await page.getByRole('button', { name: en['signin.password.link'] }).click();
+    await signin.other(page, en['access.signin.pwAndCode']);
     await axe.scan('/signin (password)');
-    await page.getByLabel(en['signin.username']).fill(owner.username);
-    await page.getByLabel(en['signin.password'], { exact: true }).fill('correct horse battery staple');
-    await page.getByRole('button', { name: en['signin.continue'] }).click();
-    await expect(heading(en['signin.totp.title'])).toBeVisible();
+    await signin.password(page, owner.username, 'correct horse battery staple');
+    await expect(heading(en['access.signin.totp.title'])).toBeVisible();
     await axe.scan('/signin (second step)');
     await page.goto('/signin');
-    await page.getByRole('button', { name: en['signin.recovery.link'] }).click();
-    await expect(heading(en['signin.recovery.title'])).toBeVisible();
+    await signin.other(page, en['access.signin.recoveryCode']);
+    await expect(heading(en['access.signin.rec.title'])).toBeVisible();
     await axe.scan('/signin (recovery)');
     // A failed attempt shows an error banner.
-    await page.getByLabel(en['signin.username']).fill(owner.username);
-    await page.getByLabel(en['signin.recovery.code']).fill('NOPE-NOPE');
-    await page.getByRole('button', { name: en['signin.verify'] }).click();
+    await signin.recovery(page, owner.username, 'NOPE-NOPE');
     await expect(page.getByRole('alert')).toBeVisible();
     await axe.scan('/signin (error)');
     await auth.remove();

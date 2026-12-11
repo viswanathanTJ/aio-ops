@@ -1,5 +1,6 @@
 use aio_ops_auth::setup::{self, AllowlistDecision, SETUP_TOKEN_TTL_S};
 use aio_ops_auth::{AuthError, Role, allowlist, users};
+use aio_ops_db::sqlx::SqliteConnection;
 use aio_ops_db::{open, sqlx::SqlitePool};
 
 const NOW: i64 = 1_800_000_000;
@@ -10,6 +11,15 @@ async fn db() -> (tempfile::TempDir, SqlitePool) {
     (dir, pool)
 }
 
+/// What a v0.0.2 wizard stored; nothing in the app writes the column now.
+async fn seed_v002_decision(c: &mut SqliteConnection, decision: &str) {
+    aio_ops_db::sqlx::query("UPDATE setup_state SET allowlist_decision = ? WHERE id = 1")
+        .bind(decision)
+        .execute(c)
+        .await
+        .unwrap();
+}
+
 /// Every step done, so `complete` can succeed.
 async fn fulfil(pool: &SqlitePool) {
     let mut c = pool.acquire().await.unwrap();
@@ -17,9 +27,6 @@ async fn fulfil(pool: &SqlitePool) {
         .await
         .unwrap();
     setup::set_owner(&mut c, &owner.id).await.unwrap();
-    setup::set_allowlist_decision(&mut c, AllowlistDecision::Skipped)
-        .await
-        .unwrap();
     setup::mark_recovery_generated(&mut c, NOW).await.unwrap();
     setup::ack_recovery(&mut c, NOW).await.unwrap();
     setup::mark_kit_downloaded(&mut c, NOW).await.unwrap();
@@ -96,9 +103,7 @@ async fn regenerating_clears_ack_and_kit_and_acks_have_prerequisites() {
         .await
         .unwrap();
     setup::set_owner(&mut c, &owner.id).await.unwrap();
-    setup::set_allowlist_decision(&mut c, AllowlistDecision::Ranges)
-        .await
-        .unwrap();
+    seed_v002_decision(&mut c, "ranges").await;
 
     assert!(!setup::ack_recovery(&mut c, NOW).await.unwrap());
     setup::mark_recovery_generated(&mut c, NOW).await.unwrap();
@@ -171,9 +176,6 @@ async fn complete_rechecks_every_step_at_commit() {
         .await
         .unwrap();
     setup::set_owner(&mut c, &owner.id).await.unwrap();
-    setup::set_allowlist_decision(&mut c, AllowlistDecision::Skipped)
-        .await
-        .unwrap();
     setup::mark_recovery_generated(&mut c, NOW).await.unwrap();
     setup::ack_recovery(&mut c, NOW).await.unwrap();
     setup::mark_kit_downloaded(&mut c, NOW).await.unwrap();
@@ -190,6 +192,8 @@ async fn complete_rechecks_every_step_at_commit() {
     .unwrap();
     let st = setup::state(&mut c).await.unwrap();
     assert_eq!(setup::missing_step(&st, 1), None, "the check would pass");
+    assert!(setup::can_finish(&mut c, &owner.id).await.unwrap());
+    assert!(!setup::can_finish(&mut c, "someone-else").await.unwrap());
 
     // A concurrent regenerate clears ack and kit between check and commit.
     setup::mark_recovery_generated(&mut c, NOW + 2)
@@ -227,16 +231,22 @@ async fn missing_step_names_the_first_gap() {
         setup::missing_step(&st, 1),
         Some("Save your recovery codes first.")
     );
+    st.recovery_generated_at = Some(1);
+    assert_eq!(
+        setup::missing_step(&st, 1),
+        Some("Save your recovery codes first.")
+    );
     st.recovery_ack_at = Some(1);
     assert_eq!(
         setup::missing_step(&st, 1),
         Some("Download your recovery kit first.")
     );
     st.kit_downloaded_at = Some(1);
+    assert_eq!(setup::missing_step(&st, 1), None, "no allowlist step");
+    st.allowlist_decision = Some(AllowlistDecision::Skipped);
     assert_eq!(
         setup::missing_step(&st, 1),
-        Some("Choose an IP allowlist option first.")
+        None,
+        "a v0.0.2 decision changes nothing"
     );
-    st.allowlist_decision = Some(AllowlistDecision::Skipped);
-    assert_eq!(setup::missing_step(&st, 1), None);
 }

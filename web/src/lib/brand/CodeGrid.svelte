@@ -1,5 +1,7 @@
 <script lang="ts">
-  const p: { codes: string[] } = $props();
+  import { t } from "#lib/i18n/en.ts";
+
+  const p: { codes: string[]; label?: string } = $props();
 
   let grid = $state<HTMLElement>();
 
@@ -11,8 +13,8 @@
   });
 </script>
 
-<div class="b-codes" bind:this={grid}>
-  {#each p.codes as c, i (i)}<span data-brand-dynamic>{c}</span>{/each}
+<div class="b-codes" role="list" aria-label={p.label ?? t("access.brand.codesLabel")} bind:this={grid}>
+  {#each p.codes as c, i (i)}<span role="listitem" data-brand-dynamic>{c}</span>{/each}
 </div>
 
 <style>

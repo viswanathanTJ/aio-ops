@@ -33,16 +33,12 @@ const hostEntry = (ip: string) => `${ip}/${ip.includes(':') ? 128 : 32}`;
 
 test('allowlist change prompts for sudo and succeeds after passkey confirm', async ({ page, server }) => {
   await signIn(page, await ensureOwner(page, server));
-  const warning = page.getByRole('status').filter({ hasText: en['banner.noAllowlist'] });
-  await expect(warning).toBeVisible();
   await openSecurity(page);
 
   await addEntry(page, await myIp(page));
   await expect(sudoDialog(page)).toBeVisible();
   await confirmSudo(page);
   await expect(entry(page, hostEntry(await myIp(page)))).toBeVisible();
-  // The list is no longer empty, so the shell's warning goes away.
-  await expect(warning).toHaveCount(0);
 });
 
 test('sudo expires after 10 minutes', async ({ page, server }) => {
