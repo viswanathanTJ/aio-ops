@@ -340,8 +340,10 @@ async fn connection(
                 break;
             }
             Ok(None) => break,
-            Err(e) => {
-                debug!(job_id, error = %e, "backup socket: bad frame from worker");
+            // A fixed message: a worker frame may quote provider error text,
+            // which stays out of the server log (as the worker does).
+            Err(_) => {
+                debug!(job_id, "backup socket: bad frame from worker");
                 break;
             }
         };
