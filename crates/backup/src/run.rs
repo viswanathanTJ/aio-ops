@@ -22,7 +22,10 @@
 //! transaction ([`enqueue_in`]). No transaction is held across an agent,
 //! secret-store or event call. Every exit finishes the run, so no run stays
 //! `running` (which would block its plan through the not-queued-twice
-//! rule); only a busy or unreachable agent puts it back in the queue.
+//! rule); only a busy or unreachable agent puts it back in the queue. The
+//! one exception is a run a restart cut off whose worker the agent cannot
+//! yet vouch for as ended: it stays `running` and holds back every other
+//! run until [`recover`] settles it (bounded by the run limits).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -306,6 +309,13 @@ pub async fn tick(ctx: &RunCtx) -> Tick {
     if now < ctx.backoff().until {
         return Tick::Idle;
     }
+    // A run left `running` by a restart whose worker may still run: no
+    // other run starts until recovery settles it (a second worker would
+    // race the first on the same repositories).
+    if recover_detail(ctx).await.1 > 0 {
+        back_off(ctx);
+        return Tick::Unavailable;
+    }
     let claimed = async {
         let mut c = ctx.db.acquire().await?;
         runs::claim_next_queued(&mut c, now).await
@@ -320,22 +330,28 @@ pub async fn tick(ctx: &RunCtx) -> Tick {
         }
     };
     let (state, requeue) = execute_detail(ctx, &run.id).await;
-    let mut b = ctx.backoff();
     if let Some(why) = requeue {
-        let delay = BACKOFF_FIRST
-            .saturating_mul(1 << b.streak.min(5))
-            .min(BACKOFF_MAX);
-        b.streak = b.streak.saturating_add(1);
-        b.until = ctx.now() + delay;
+        let delay = back_off(ctx);
         info!(run_id = run.id, delay, reason = ?why, "backup run stays queued");
         match why {
             Requeue::Busy => Tick::Busy,
             Requeue::Unavailable => Tick::Unavailable,
         }
     } else {
-        *b = Backoff::default();
+        *ctx.backoff() = Backoff::default();
         Tick::Ran(run.id, state)
     }
+}
+
+/// Starts or lengthens the pick-up back-off; returns the delay in seconds.
+fn back_off(ctx: &RunCtx) -> i64 {
+    let mut b = ctx.backoff();
+    let delay = BACKOFF_FIRST
+        .saturating_mul(1 << b.streak.min(5))
+        .min(BACKOFF_MAX);
+    b.streak = b.streak.saturating_add(1);
+    b.until = ctx.now() + delay;
+    delay
 }
 
 // ------------------------------------------------------------ recovery --
@@ -377,14 +393,74 @@ async fn staging_remove(ctx: &RunCtx, job_id: &str) {
     }
 }
 
-/// Startup: every run still `running` was cut off by the restart (its
-/// spec and socket link lived in the old process), so each becomes
-/// `failed` with error `interrupted`. For a run with an agent job,
-/// `JobStatus` is asked first (it also releases the agent's job slot), a
-/// unit still starting or running is cancelled, and the job's self-copy
-/// dir is removed. An unreachable agent does not stop the recovery.
-/// Returns the number of runs recovered.
+/// What recovery could tell about an interrupted run's worker.
+enum JobFate {
+    /// The agent gave a definitive answer and any live unit was stopped:
+    /// the run can be finished and its self copy removed.
+    Ended,
+    /// The agent could not say (a bus or socket error, an unexpected
+    /// reply, or a failed cancel): the worker may still run.
+    Undecided,
+}
+
+/// Asks the agent about an interrupted run's job and stops a unit still
+/// starting or running. `Unknown` is definitive: the agent answers it only
+/// when systemd has no such unit.
+async fn settle_job(ctx: &RunCtx, job: &str) -> JobFate {
+    let status = agent_call(
+        ctx,
+        BackupOp::JobStatus {
+            job_id: job.to_owned(),
+        },
+    )
+    .await;
+    match status {
+        Ok(BackupResult::Job(s)) if matches!(s.state, JobPhase::Starting | JobPhase::Running) => {
+            let op = BackupOp::JobCancel {
+                job_id: job.to_owned(),
+            };
+            match agent_call(ctx, op).await {
+                Ok(_) => JobFate::Ended,
+                Err(e) => {
+                    warn!(job_id = job, error = %e, "cannot cancel an interrupted backup job");
+                    JobFate::Undecided
+                }
+            }
+        }
+        Ok(BackupResult::Job(_)) => JobFate::Ended,
+        Ok(_) => {
+            warn!(
+                job_id = job,
+                "unexpected reply to JobStatus of an interrupted job"
+            );
+            JobFate::Undecided
+        }
+        Err(e) => {
+            warn!(job_id = job, error = %e, "JobStatus of an interrupted job failed");
+            JobFate::Undecided
+        }
+    }
+}
+
+/// Startup (and every tick while one is left): every run still `running`
+/// was cut off by a restart (its spec and socket link lived in the old
+/// process), so each becomes `failed` with error `interrupted`. For a run
+/// with an agent job, `JobStatus` is asked first (it also releases the
+/// agent's job slot), a unit still starting or running is cancelled, and
+/// the job's self-copy dir is removed.
+///
+/// When the agent cannot answer definitively, the worker may still run, so
+/// the run stays `running`, its self copy stays, and [`tick`] starts no
+/// other run until a later pass settles it. The wait is bounded: once the
+/// run limits' overall bound (the unit's `RuntimeMaxUSec` plus a margin)
+/// has passed since the run started, systemd has stopped any worker, and
+/// the run is finished anyway. Returns the number of runs recovered.
 pub async fn recover(ctx: &RunCtx) -> usize {
+    recover_detail(ctx).await.0
+}
+
+/// [`recover`], also returning how many runs are left `running`.
+async fn recover_detail(ctx: &RunCtx) -> (usize, usize) {
     let interrupted = async {
         let mut c = ctx.db.acquire().await?;
         runs::interrupted(&mut c).await
@@ -394,34 +470,25 @@ pub async fn recover(ctx: &RunCtx) -> usize {
         Ok(r) => r,
         Err(e) => {
             warn!(error = %e, "cannot list interrupted backup runs");
-            return 0;
+            return (0, 0);
         }
     };
-    let mut n = 0;
+    let overall = i64::try_from(ctx.limits.overall.as_secs()).unwrap_or(i64::MAX);
+    let (mut n, mut left) = (0, 0);
     for run in interrupted {
         if let Some(job) = &run.agent_job_id {
-            let status = agent_call(
-                ctx,
-                BackupOp::JobStatus {
-                    job_id: job.clone(),
-                },
-            )
-            .await;
-            match status {
-                Ok(BackupResult::Job(s))
-                    if matches!(s.state, JobPhase::Starting | JobPhase::Running) =>
-                {
-                    let op = BackupOp::JobCancel {
-                        job_id: job.clone(),
-                    };
-                    if let Err(e) = agent_call(ctx, op).await {
-                        warn!(job_id = job, error = %e, "cannot cancel an interrupted backup job");
-                    }
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    debug!(job_id = job, error = %e, "JobStatus of an interrupted job failed")
-                }
+            let fate = settle_job(ctx, job).await;
+            let capped = run
+                .started_at
+                .is_some_and(|s| ctx.now() > s.saturating_add(overall));
+            if matches!(fate, JobFate::Undecided) && !capped {
+                info!(
+                    run_id = run.id,
+                    job_id = job,
+                    "interrupted backup run kept until the agent can tell its worker ended"
+                );
+                left += 1;
+                continue;
             }
             staging_remove(ctx, job).await;
         }
@@ -431,10 +498,13 @@ pub async fn recover(ctx: &RunCtx) -> usize {
         // written as they arrived and are kept.
         match fail_all(ctx, &run, plan.as_ref(), &[], ERR_INTERRUPTED).await {
             Ok(_) => n += 1,
-            Err(e) => warn!(run_id = run.id, error = %e, "cannot finish an interrupted run"),
+            Err(e) => {
+                warn!(run_id = run.id, error = %e, "cannot finish an interrupted run");
+                left += 1;
+            }
         }
     }
-    n
+    (n, left)
 }
 
 // ------------------------------------------------------------- execute --

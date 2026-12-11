@@ -1287,3 +1287,76 @@ async fn worker_exit_without_done_fails_the_run_but_caches_the_snapshot() {
     assert!(snaps(&t).await.iter().any(|s| s.restic_id == restic));
     assert_eq!(t.sink.count("backup.failed"), 1);
 }
+
+/// Leaves a `running` run with an agent job, as a crash would.
+async fn interrupted_run(t: &T) -> (String, String) {
+    let run_id = queue(t, RunTrigger::Schedule).await;
+    let mut c = t.st.db.acquire().await.unwrap();
+    runs::claim_next_queued(&mut c, now(t))
+        .await
+        .unwrap()
+        .unwrap();
+    let job = aio_ops_backup::ids::new_id();
+    runs::set_running(&mut c, &run_id, &job).await.unwrap();
+    (run_id, job)
+}
+
+/// I3: when the agent cannot say whether an interrupted run's worker still
+/// runs, recovery keeps the run `running`, leaves its self copy alone and
+/// starts no other worker; it tries again on the next tick.
+#[tokio::test]
+async fn recover_waits_for_a_definitive_job_status() {
+    let t = setup().await;
+    add_local(&t.st.db, "aio-ops", "local-default").await;
+    let (run_id, job) = interrupted_run(&t).await;
+
+    t.rec.down.store(true, Ordering::SeqCst);
+    assert_eq!(run::recover(&t.ctx).await, 0);
+    assert_eq!(get_run(&t, &run_id).await.state, RunState::Running);
+    assert!(t.rec.staging_removed().is_empty());
+    assert_eq!(t.rec.count(|o| matches!(o, BackupOp::JobCancel { .. })), 0);
+
+    // A queued run is not started while that one is unresolved.
+    let waiting = queue(&t, RunTrigger::Manual).await;
+    assert_eq!(run::tick(&t.ctx).await, Tick::Unavailable);
+    assert!(t.rec.worker_starts().is_empty());
+    assert_eq!(get_run(&t, &waiting).await.state, RunState::Queued);
+    assert_eq!(get_run(&t, &run_id).await.state, RunState::Running);
+
+    // The agent answers: the next tick recovers the run, then runs the
+    // queued one.
+    t.rec.down.store(false, Ordering::SeqCst);
+    t.rec
+        .phases
+        .lock()
+        .unwrap()
+        .insert(job.clone(), JobPhase::Unknown);
+    t.clock.advance(300);
+    let sock = t.sock.clone();
+    let w = tokio::spawn(async move { FakeWorker::for_socket(&sock, vec![saved(vec![]).1]).await });
+    let ticked = run::tick(&t.ctx).await;
+    w.await.unwrap().unwrap();
+    assert_eq!(ticked, Tick::Ran(waiting.clone(), RunState::Succeeded));
+    let run = get_run(&t, &run_id).await;
+    assert_eq!(run.state, RunState::Failed);
+    assert_eq!(run.error.as_deref(), Some("interrupted"));
+    assert!(t.rec.staging_removed().contains(&job));
+}
+
+/// I3: the wait is bounded. Once the unit's runtime cap (the run limits'
+/// overall bound) has passed since the run started, no worker can still
+/// run, so recovery fails the run even if the agent cannot answer.
+#[tokio::test]
+async fn recover_gives_up_waiting_after_the_runtime_cap() {
+    let t = setup().await;
+    add_local(&t.st.db, "aio-ops", "local-default").await;
+    let (run_id, _) = interrupted_run(&t).await;
+    t.rec.down.store(true, Ordering::SeqCst);
+    assert_eq!(run::recover(&t.ctx).await, 0);
+    t.clock
+        .advance(i64::try_from(TEST_LIMITS.overall.as_secs()).unwrap() + 1);
+    assert_eq!(run::recover(&t.ctx).await, 1);
+    let run = get_run(&t, &run_id).await;
+    assert_eq!(run.state, RunState::Failed);
+    assert_eq!(run.error.as_deref(), Some("interrupted"));
+}
