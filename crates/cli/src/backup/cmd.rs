@@ -16,6 +16,33 @@ use crate::rfc3339;
 
 /// How often `run --wait` reads the run.
 pub const WAIT_POLL: Duration = Duration::from_secs(2);
+/// After this long still `queued`, `run --wait` hints that the server may
+/// not be running.
+pub const QUEUED_HINT_AFTER: Duration = Duration::from_secs(60);
+
+/// How `run --wait` waits.
+#[derive(Debug, Clone, Copy)]
+pub struct Wait {
+    /// Time between reads of the run.
+    pub every: Duration,
+    /// Give up (exit 1) after this long; the run itself is left as is.
+    pub timeout: Option<Duration>,
+    /// Print the "server may not be running" hint once the run has been
+    /// queued this long.
+    pub hint_after: Duration,
+}
+
+impl Wait {
+    /// `--wait [--timeout <secs>]` as the command line gives it.
+    #[must_use]
+    pub fn cli(timeout_secs: Option<u64>) -> Self {
+        Self {
+            every: WAIT_POLL,
+            timeout: timeout_secs.map(Duration::from_secs),
+            hint_after: QUEUED_HINT_AFTER,
+        }
+    }
+}
 
 fn time_or_dash(t: Option<i64>) -> anyhow::Result<String> {
     t.map_or_else(|| Ok("-".to_owned()), rfc3339)
@@ -138,12 +165,14 @@ fn is_final(s: RunState) -> bool {
 
 /// `aio-ops backup run <plan>`: queues a run with trigger `cli` and audits
 /// `backup.run_requested` in one `BEGIN IMMEDIATE` transaction. The
-/// server's scheduler starts it. With `wait`, reads the run every `wait`
-/// until it is final: `Done` for succeeded or skipped, `Failed` otherwise.
+/// server's scheduler starts it. With `wait`, reads the run every
+/// `wait.every` until it is final: `Done` for succeeded or skipped,
+/// `Failed` otherwise, and `Failed` when `wait.timeout` passes first (the
+/// run is left queued or running).
 ///
 /// # Errors
 /// When the database cannot be written (nothing is left queued).
-pub async fn run_plan(db: &CliDb, plan: &str, wait: Option<Duration>) -> anyhow::Result<Outcome> {
+pub async fn run_plan(db: &CliDb, plan: &str, wait: Option<Wait>) -> anyhow::Result<Outcome> {
     let found = {
         let mut c = db.pool.acquire().await?;
         plans::get_by_name(&mut c, plan).await?
@@ -178,7 +207,7 @@ pub async fn run_plan(db: &CliDb, plan: &str, wait: Option<Duration>) -> anyhow:
             plan.name, row.id
         )));
     }
-    let Some(every) = wait else {
+    let Some(wait) = wait else {
         return Ok(Outcome::Done(format!(
             "Queued run {} of plan {}. The server starts it within a minute; \
              `aio-ops backup ls` shows how it went.",
@@ -189,8 +218,10 @@ pub async fn run_plan(db: &CliDb, plan: &str, wait: Option<Duration>) -> anyhow:
         "Queued run {} of plan {}; waiting for it.",
         row.id, plan.name
     );
+    let started = tokio::time::Instant::now();
+    let mut hinted = false;
     loop {
-        tokio::time::sleep(every).await;
+        tokio::time::sleep(wait.every).await;
         let r = {
             let mut c = db.pool.acquire().await?;
             runs::get(&mut c, &row.id)
@@ -198,6 +229,24 @@ pub async fn run_plan(db: &CliDb, plan: &str, wait: Option<Duration>) -> anyhow:
                 .context("the run disappeared")?
         };
         if !is_final(r.state) {
+            let waited = started.elapsed();
+            if !hinted && r.state == RunState::Queued && waited >= wait.hint_after {
+                hinted = true;
+                eprintln!(
+                    "Run {} is still queued after {} s; is the AIO Ops server running \
+                     (systemctl status aio-ops-server)?",
+                    r.id,
+                    waited.as_secs()
+                );
+            }
+            if wait.timeout.is_some_and(|t| waited >= t) {
+                return Ok(Outcome::Failed(format!(
+                    "Gave up waiting after {} s; run {} is still {}.",
+                    waited.as_secs(),
+                    r.id,
+                    r.state.as_str()
+                )));
+            }
             continue;
         }
         let detail = r

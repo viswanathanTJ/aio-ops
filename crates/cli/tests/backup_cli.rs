@@ -250,7 +250,12 @@ async fn run_wait_follows_the_run_to_its_end() {
                 return;
             }
         });
-        let out = cmd::run_plan(&db, "aio-ops-self", Some(Duration::from_millis(20)))
+        let wait = cmd::Wait {
+            every: Duration::from_millis(20),
+            timeout: None,
+            hint_after: Duration::from_secs(60),
+        };
+        let out = cmd::run_plan(&db, "aio-ops-self", Some(wait))
             .await
             .unwrap();
         finisher.await.unwrap();
@@ -260,6 +265,30 @@ async fn run_wait_follows_the_run_to_its_end() {
             _ => panic!("wrong outcome for {end:?}"),
         }
     }
+}
+
+/// `--wait --timeout` gives up (exit 1) and leaves the run queued.
+#[tokio::test]
+async fn run_wait_times_out_and_leaves_the_run() {
+    let (db, _dir) = cli_db().await;
+    let wait = cmd::Wait {
+        every: Duration::from_millis(10),
+        timeout: Some(Duration::from_millis(80)),
+        hint_after: Duration::from_millis(20),
+    };
+    match cmd::run_plan(&db, "aio-ops-self", Some(wait))
+        .await
+        .unwrap()
+    {
+        Outcome::Failed(m) => assert!(m.contains("still queued"), "{m}"),
+        _ => panic!("the wait did not time out"),
+    }
+    let mut c = db.pool.acquire().await.unwrap();
+    let run = runs::last_for_plan(&mut c, SELF_PLAN_ID)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(run.state, RunState::Queued);
 }
 
 #[tokio::test]
@@ -328,7 +357,7 @@ fn local_kit(password: &str, repo: &Path) -> String {
             },
         }],
     };
-    kit::render(&k).to_string()
+    kit::render(&k).unwrap().to_string()
 }
 
 #[test]
@@ -390,7 +419,7 @@ fn kit_round_trips_every_provider() {
             },
         ],
     };
-    let text = kit::render(&k);
+    let text = kit::render(&k).unwrap();
     assert!(text.starts_with("aio-ops-backup-kit: 1\n"));
     // Prose lines starting with `#` are allowed anywhere.
     let with_prose = format!(
@@ -401,6 +430,30 @@ fn kit_round_trips_every_provider() {
     assert_eq!(back.instance, k.instance);
     assert_eq!(back.password.expose(), pw);
     assert_eq!(back.destinations, k.destinations);
+}
+
+#[test]
+fn kit_render_refuses_what_parse_would_refuse() {
+    let pw = random_password();
+    let kit_with = |instance: &str, label: &str| Kit {
+        instance: instance.to_owned(),
+        password: SecretString::from(pw.as_str()),
+        destinations: vec![KitDestination {
+            label: label.to_owned(),
+            location: Location::Local {
+                path: PathBuf::from("/var/backups/aio-ops/aio-ops"),
+            },
+        }],
+    };
+    assert!(kit::render(&kit_with("ops.example.com", "local")).is_ok());
+    // A newline in the instance would smuggle in another key line.
+    let forged = format!("ops.example.com\ndestination: x|local|/{}", "tmp");
+    let err = kit::render(&kit_with(&forged, "local"))
+        .unwrap_err()
+        .to_string();
+    assert!(!err.contains(&pw), "{err}");
+    assert!(kit::render(&kit_with("ops.example.com", "lo\u{7}cal")).is_err());
+    assert!(kit::render(&kit_with("", "local")).is_err());
 }
 
 // --------------------------------------------------------------- recover
@@ -509,6 +562,46 @@ async fn recover_refuses_non_empty_target() {
     assert_eq!(fs::read(to.join("keep-me")).unwrap(), b"precious");
 }
 
+/// Root recover must never restore through a symlink or into a dir other
+/// users can change.
+#[tokio::test]
+async fn recover_refuses_symlinked_or_shared_targets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pw = random_password();
+    let kit_path = tmp.path().join("kit.txt");
+    fs::write(&kit_path, local_kit(&pw, &tmp.path().join("repo"))).unwrap();
+    let args = |to: PathBuf| RecoverArgs {
+        kit: kit_path.clone(),
+        destination: None,
+        snapshot: "latest".to_owned(),
+        to,
+    };
+    let work = tmp.path().join("work");
+
+    // A symlink to an (empty) dir elsewhere.
+    let outside = tmp.path().join("outside");
+    mkdir(&outside, 0o755);
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    match recover::recover(&args(link), &mut NoPrompt, &work).await {
+        Err(RecoverError::Usage(m)) => assert!(m.contains("symbolic link"), "{m}"),
+        other => panic!("symlinked target accepted: {:?}", other.map(|_| ())),
+    }
+    assert_eq!(
+        fs::metadata(&outside).unwrap().permissions().mode() & 0o7777,
+        0o755
+    );
+
+    // A parent everyone can write to (no sticky bit).
+    let shared = tmp.path().join("shared");
+    mkdir(&shared, 0o777);
+    match recover::recover(&args(shared.join("out")), &mut NoPrompt, &work).await {
+        Err(RecoverError::Usage(m)) => assert!(m.contains("other users can write"), "{m}"),
+        other => panic!("shared parent accepted: {:?}", other.map(|_| ())),
+    }
+    assert!(!shared.join("out").exists());
+}
+
 #[tokio::test]
 async fn recover_needs_a_destination_choice_and_a_repo() {
     let tmp = tempfile::tempdir().unwrap();
@@ -532,7 +625,7 @@ async fn recover_needs_a_destination_choice_and_a_repo() {
         ],
     };
     let kit_path = tmp.path().join("kit.txt");
-    fs::write(&kit_path, kit::render(&k).as_bytes()).unwrap();
+    fs::write(&kit_path, kit::render(&k).unwrap().as_bytes()).unwrap();
     let mut args = RecoverArgs {
         kit: kit_path,
         destination: None,

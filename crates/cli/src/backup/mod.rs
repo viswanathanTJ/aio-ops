@@ -14,6 +14,7 @@ pub mod cmd;
 pub mod doctor;
 pub mod kit;
 pub mod recover;
+pub mod target;
 mod worker;
 
 /// The backup lane's top-level subcommands.
@@ -65,6 +66,10 @@ pub enum BackupCmd {
         /// Wait until the run has finished.
         #[arg(long)]
         wait: bool,
+        /// With --wait: give up after this many seconds (exit 1; the run is
+        /// left queued or running).
+        #[arg(long, value_name = "SECS", requires = "wait")]
+        timeout: Option<u64>,
         /// Path to the config file.
         #[arg(long)]
         config: Option<PathBuf>,
@@ -133,11 +138,14 @@ fn run_backup(c: BackupCmd) -> ExitCode {
                 |db| async move { cmd::ls(&db, json).await },
             )
         }
-        BackupCmd::Run { plan, wait, config } => {
-            run_command("backup run", config, |db| async move {
-                cmd::run_plan(&db, &plan, wait.then_some(cmd::WAIT_POLL)).await
-            })
-        }
+        BackupCmd::Run {
+            plan,
+            wait,
+            timeout,
+            config,
+        } => run_command("backup run", config, |db| async move {
+            cmd::run_plan(&db, &plan, wait.then(|| cmd::Wait::cli(timeout))).await
+        }),
         BackupCmd::Snapshots {
             plan,
             destination,

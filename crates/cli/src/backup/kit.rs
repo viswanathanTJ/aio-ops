@@ -117,9 +117,15 @@ fn at(line: usize, what: &str) -> KitError {
 
 // ------------------------------------------------------------------ write
 
-/// The kit as text (`Zeroizing`: it holds the password).
-#[must_use]
-pub fn render(kit: &Kit) -> Zeroizing<String> {
+/// The kit as text (`Zeroizing`: it holds the password). Refuses what
+/// [`parse`] would refuse, so every rendered kit parses back.
+///
+/// # Errors
+/// When the instance, the password, a label or a location field is not
+/// representable (control characters, empty, a relative local path, an
+/// endpoint with a query).
+pub fn render(kit: &Kit) -> Result<Zeroizing<String>, KitError> {
+    validate(kit)?;
     let mut out = Zeroizing::new(String::new());
     out.push_str(&format!("{VERSION_KEY}: {KIT_VERSION}\n"));
     out.push_str(&format!("instance: {}\n", kit.instance));
@@ -134,7 +140,81 @@ pub fn render(kit: &Kit) -> Zeroizing<String> {
             render_location(&d.location)
         ));
     }
-    out
+    Ok(out)
+}
+
+fn plain(s: &str) -> bool {
+    !s.chars().any(char::is_control)
+}
+
+fn password_ok(p: &str) -> bool {
+    !p.is_empty()
+        && p.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'='))
+}
+
+fn validate(kit: &Kit) -> Result<(), KitError> {
+    let bad = |what: &str| Err(KitError(format!("cannot write the kit: {what}")));
+    if kit.instance.trim().is_empty() || !plain(&kit.instance) {
+        return bad("the instance name is empty or has control characters");
+    }
+    if !password_ok(kit.password.expose()) {
+        return bad("the password is not base64url text");
+    }
+    if kit.destinations.is_empty() {
+        return bad("there is no destination");
+    }
+    for (i, d) in kit.destinations.iter().enumerate() {
+        let n = i + 1;
+        if d.label.trim().is_empty() || d.label.trim() != d.label || !plain(&d.label) {
+            return bad(&format!(
+                "destination {n}: the label is empty, padded or has control characters"
+            ));
+        }
+        let fields: Vec<&str> = match &d.location {
+            Location::Local { path } => {
+                let Some(p) = path.to_str().filter(|_| path.is_absolute()) else {
+                    return bad(&format!(
+                        "destination {n}: the local path is not absolute UTF-8"
+                    ));
+                };
+                vec![p]
+            }
+            Location::S3 {
+                endpoint,
+                region,
+                bucket,
+                prefix,
+            } => vec![endpoint, region, bucket, prefix],
+            Location::Sftp {
+                host, user, root, ..
+            } => vec![host, user, root],
+            Location::WebDav {
+                endpoint,
+                root,
+                user,
+            } => vec![endpoint, root, user],
+        };
+        if !fields.iter().all(|f| plain(f)) {
+            return bad(&format!("destination {n}: a field has control characters"));
+        }
+        let endpoint_ok = match &d.location {
+            Location::S3 { endpoint, .. } | Location::WebDav { endpoint, .. } => {
+                (endpoint.starts_with("https://") || endpoint.starts_with("http://"))
+                    && !endpoint.contains('?')
+            }
+            Location::Sftp { host, user, .. } => {
+                !host.is_empty() && !user.is_empty() && !user.contains('@')
+            }
+            Location::Local { .. } => true,
+        };
+        if !endpoint_ok {
+            return bad(&format!(
+                "destination {n}: the endpoint or host is not valid"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn encode_label(label: &str) -> String {
@@ -249,11 +329,7 @@ pub fn parse(text: &str) -> Result<Kit, KitError> {
                 if password.is_some() {
                     return Err(at(n, "`password` is repeated"));
                 }
-                let ok = !value.is_empty()
-                    && value
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'='));
-                if !ok {
+                if !password_ok(value) {
                     return Err(at(n, "the password is not base64url text"));
                 }
                 password = Some(SecretString::from(value));
@@ -295,6 +371,9 @@ fn decode_label(n: usize, s: &str) -> Result<String, KitError> {
         }
     }
     let label = String::from_utf8(out).map_err(|_| bad())?;
+    if !plain(&label) {
+        return Err(at(n, "the destination label has control characters"));
+    }
     if label.trim().is_empty() {
         return Err(at(n, "the destination label is empty"));
     }
