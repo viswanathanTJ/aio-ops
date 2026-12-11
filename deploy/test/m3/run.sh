@@ -17,17 +17,21 @@ ok() { echo "ok - $1"; }
 # What systemd made of the server's credentials: names, sizes and modes only,
 # never contents.
 diag() {
-	local pid
+	local pid kv
 	echo "--- diagnostics" >&2
 	systemctl show -p ActiveState,DropInPaths,LoadCredentialEncrypted,LoadCredential,MainPID aio-ops-server.service >&2 || true
 	grep -E ' / / | /run(/credentials[^ ]*)? ' /proc/1/mountinfo | cut -d' ' -f5-7 >&2 || true
 	ls -la /run/credentials/aio-ops-server.service >&2 || true
 	pid=$(systemctl show -p MainPID --value aio-ops-server.service 2>/dev/null || true)
 	if [ -n "$pid" ] && [ "$pid" != 0 ]; then
-		echo "server env names: $(tr '\0' '\n' </proc/"$pid"/environ | cut -d= -f1 | tr '\n' ' ')" >&2 || true
+		# NUL-delimited, so a value holding a newline cannot pose as a name.
+		printf 'server env names:' >&2
+		while IFS= read -r -d '' kv; do printf ' %s' "${kv%%=*}" >&2; done </proc/"$pid"/environ || true
+		echo >&2
 		nsenter -t "$pid" -m ls -la /run/credentials/aio-ops-server.service >&2 || true
 	fi
-	journalctl -b --no-pager -o cat | grep -i credential | tail -n 20 >&2 || true
+	# The server's own lines and systemd's lines about the unit (-u matches both).
+	journalctl -b --no-pager -o cat -u aio-ops-server.service | grep -i credential | tail -n 20 >&2 || true
 }
 fail() {
 	echo "FAIL - $1" >&2

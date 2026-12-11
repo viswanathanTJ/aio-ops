@@ -12,7 +12,7 @@ use aio_ops_observe_api::Severity;
 use aio_ops_secrets::{SecretError, VaultEvent};
 use aio_ops_vault::import::{self, Pending};
 use aio_ops_vault::store::VaultStore;
-use aio_ops_vault::unlock::{UnlockKeyError, load_unlock_key};
+use aio_ops_vault::unlock::{CREDENTIAL_NAME, UnlockKeyError, load_unlock_key};
 use serde_json::json;
 
 use crate::AppState;
@@ -34,7 +34,21 @@ pub async fn startup(state: &AppState) -> anyhow::Result<()> {
         tracing::warn!(error = %e, "could not turn core dumps off");
     }
     let creds = std::env::var_os("CREDENTIALS_DIRECTORY");
-    let uk = match load_unlock_key(&state.config, creds.as_deref().map(Path::new)) {
+    let creds = creds.as_deref().map(Path::new);
+    let uk = match load_unlock_key(&state.config, creds) {
+        Ok(None) => {
+            if let Some(dir_exists) =
+                missing_credential(state.config.vault.unlock_key_file.as_deref(), creds)
+            {
+                tracing::warn!(
+                    credential = CREDENTIAL_NAME,
+                    dir_exists,
+                    "systemd set CREDENTIALS_DIRECTORY but the {CREDENTIAL_NAME} credential is \
+                     missing (mount propagation in a container?); starting without it"
+                );
+            }
+            None
+        }
         Ok(uk) => uk,
         Err(e) => {
             tracing::warn!(
@@ -117,6 +131,19 @@ async fn sweep_previews(imports: &Pending, clock: &dyn Clock, period: Duration) 
     }
 }
 
+/// systemd gave the server a credentials directory, yet the unlock key is not
+/// in it and no `vault.unlock_key_file` is configured: usually a credential
+/// mount that never reached the service (systemd under a container manager
+/// with private mounts). `Some(whether the directory exists)` then, else
+/// `None`. Looks at names only, never reads the key.
+fn missing_credential(unlock_key_file: Option<&Path>, creds: Option<&Path>) -> Option<bool> {
+    let dir = creds?;
+    if unlock_key_file.is_some() || dir.join(CREDENTIAL_NAME).symlink_metadata().is_ok() {
+        return None;
+    }
+    Some(dir.is_dir())
+}
+
 /// The variant name of `e` (`TooOpen`, `InsideDataDir`, …): a stable reason to
 /// log next to the message. Built from `Debug`, which holds the path only.
 fn reason_of(e: &UnlockKeyError) -> String {
@@ -187,6 +214,22 @@ mod tests {
             map: PrefixMap::default(),
             created_at: at,
         }
+    }
+
+    /// C49: a credentials directory without the unlock key (and no
+    /// `vault.unlock_key_file`) is reported, with whether the directory
+    /// exists; every other case stays quiet.
+    #[test]
+    fn missing_credential_flags_an_empty_credentials_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone");
+        let kf = Path::new("/etc/aio-ops/vault.key");
+        assert_eq!(missing_credential(None, Some(dir.path())), Some(true));
+        assert_eq!(missing_credential(None, Some(&gone)), Some(false));
+        assert_eq!(missing_credential(Some(kf), Some(dir.path())), None);
+        assert_eq!(missing_credential(None, None), None);
+        std::fs::write(dir.path().join(CREDENTIAL_NAME), [0u8; 32]).unwrap();
+        assert_eq!(missing_credential(None, Some(dir.path())), None);
     }
 
     /// C44: the sweep drops an expired preview on its own (a later take
