@@ -5,7 +5,7 @@
 #   - the idle RSS increase with 5,000 stored values (500 keys x 10 layers)
 #     is at most M3_RSS_LIMIT_KB (amended by ruling C38, see below);
 #   - GET /api/vault/projects/{p}/keys answers in under 50 ms at p95 with
-#     500 keys.
+#     500 keys: the median of M3_RUNS sampled p95s (ruling C50, see below).
 # It runs its own server (own port, data dir and unlock key under $TMP),
 # because the base server has no Vault. The owner session is minted straight
 # into SQLite (no passkey needed for a benchmark); every value is generated
@@ -20,7 +20,16 @@ M3_LAYERS=10
 # after the M3 fixes (9,524 kB on 2026-12-10) + 25%.
 M3_RSS_LIMIT_KB=11905
 M3_P95_LIMIT_MS=50
-M3_SAMPLES=100
+# Ruling C50: one p95 of 100 samples flaked on shared CI runners (36-53 ms
+# across four runs of the same commit; locally, bursts of 110-180 ms while
+# other work held the CPU). The limit stays 50 ms; the method changed: a
+# warm-up, then M3_RUNS separate runs of M3_SAMPLES samples each, and the
+# budget is the MEDIAN of the runs' p95s. Every sample counts within its run
+# (no outlier is dropped), so a slow server fails at least two runs; one run
+# caught by a neighbour's burst does not decide the result.
+M3_SAMPLES=200
+M3_RUNS=3
+M3_WARMUP=20
 M3_IDLE_SECS=10
 M3_DIR="$TMP/m3"
 M3_PID=""
@@ -200,23 +209,38 @@ m3_budgets_run() {
   report "m3-idle-rss-delta-kb (5,000 values; $rss0 -> $rss1)" "$delta" "<=$M3_RSS_LIMIT_KB" \
     "$((delta <= M3_RSS_LIMIT_KB ? 0 : 1))"
 
-  # p95 of the key list, sequential, after a warm-up. Paced under the
-  # general rate limit (50 a second per address).
-  samples="$M3_DIR/samples.txt"
-  : >"$samples"
-  for ((i = 0; i < M3_SAMPLES + 10; i++)); do
+  # The key list, sequential and paced under the general rate limit (50 a
+  # second per address): a warm-up, then M3_RUNS runs of M3_SAMPLES, each
+  # run's own p95, and the median of those (ruling C50, above).
+  m3_get_keys() { # prints time_total in seconds
+    local code t
     read -r code t < <(LC_ALL=C curl -s -o /dev/null -w '%{http_code} %{time_total}\n' --max-time 5 \
       -H "Cookie: aio_session=$token" "$M3_URL/api/vault/projects/shop/keys" || echo "000 0")
     if [[ "$code" != "200" ]]; then
       echo "budgets m3: GET keys answered $code" >&2
       return 1
     fi
-    ((i < 10)) || echo "$t" >>"$samples"
+    echo "$t"
+  }
+  for ((i = 0; i < M3_WARMUP; i++)); do
+    m3_get_keys >/dev/null || return 1
     sleep 0.03
   done
-  p95="$(LC_ALL=C sort -n "$samples" | LC_ALL=C awk -v n="$M3_SAMPLES" '{a[NR]=$1} END {i=int(n*0.95+0.999); printf "%d", a[i]*1000 + 0.5}')"
-  report "m3-keys-list-p95-ms ($M3_KEYS keys, $M3_SAMPLES samples)" "$p95" "<$M3_P95_LIMIT_MS" \
-    "$((p95 < M3_P95_LIMIT_MS ? 0 : 1))"
+  local run p95s=()
+  for ((run = 0; run < M3_RUNS; run++)); do
+    samples="$M3_DIR/samples.$run.txt"
+    : >"$samples"
+    for ((i = 0; i < M3_SAMPLES; i++)); do
+      t="$(m3_get_keys)" || return 1
+      echo "$t" >>"$samples"
+      sleep 0.03
+    done
+    p95s+=("$(LC_ALL=C sort -n "$samples" | LC_ALL=C awk -v n="$M3_SAMPLES" '{a[NR]=$1} END {i=int(n*0.95+0.999); printf "%d", a[i]*1000 + 0.5}')")
+    sleep 1
+  done
+  p95="$(printf '%s\n' "${p95s[@]}" | sort -n | awk '{a[NR]=$1} END {print a[int((NR+1)/2)]}')"
+  report "m3-keys-list-p95-ms ($M3_KEYS keys, median of $M3_RUNS runs x $M3_SAMPLES samples; p95s ${p95s[*]})" \
+    "$p95" "<$M3_P95_LIMIT_MS" "$((p95 < M3_P95_LIMIT_MS ? 0 : 1))"
   m3_cleanup
 }
 
