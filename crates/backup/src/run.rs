@@ -15,7 +15,16 @@
 //!
 //! An unreachable agent or an unserved worker socket never loses a run: the
 //! run goes back to the queue and pick-up backs off, and the self plan's
-//! `next_run_at` moves on only once a scheduled run actually ran.
+//! `next_run_at` moves on only once a scheduled run actually ran. A run
+//! that has waited a day that way fails with `agent_unavailable` (one
+//! Critical `backup.failed`), and the schedule moves on.
+//!
+//! [`recover`] fails interrupted runs but does not move the schedule: a
+//! scheduled run cut off by a restart left `next_run_at` in the past, so
+//! the first tick after the restart queues it again at once. A crash that
+//! repeats on every run therefore repeats on every restart (accepted: each
+//! attempt is a failed run with its own Critical event, and a crash loop
+//! is visible anyway).
 //!
 //! The executor writes no audit row: runs are observations (events), and a
 //! caller that queues a run on someone's behalf audits that in its own

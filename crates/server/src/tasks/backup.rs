@@ -11,7 +11,8 @@ use crate::AppState;
 
 /// Runs once before the listener binds: binds `backup.sock` and serves the
 /// worker protocol on it. Never fails startup: without the worker user or
-/// the socket, runs fail with `worker_unavailable`, and this is logged once.
+/// the socket, runs stay queued (backing off) and fail with
+/// `agent_unavailable` after a day, and this is logged once.
 pub async fn startup(state: &AppState) -> anyhow::Result<()> {
     // The agent binds the self copy and the local key from fixed paths
     // under /var/lib/aio-ops. Another data dir is not a reason to refuse to
