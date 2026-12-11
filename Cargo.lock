@@ -96,7 +96,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aio-ops-audit",
  "aio-ops-auth",
@@ -114,11 +114,11 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-access"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "aio-ops-access-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "secrecy",
@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-agent"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aio-ops-core",
  "aio-ops-proto",
@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-apps-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aio-ops-audit",
  "async-trait",
@@ -167,7 +167,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-audit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes-gcm",
  "aio-ops-core",
@@ -191,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-auth"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aio-ops-audit",
  "aio-ops-core",
@@ -222,7 +222,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-backup"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aio-ops-audit",
  "aio-ops-backup-api",
@@ -254,7 +254,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-backup-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aio-ops-apps-api",
  "async-trait",
@@ -266,7 +266,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-backup-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes256ctr_poly1305aes",
  "aio-ops-proto",
@@ -292,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-backup-worker"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aio-ops-backup",
  "aio-ops-backup-engine",
@@ -312,7 +312,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aio-ops-agent",
  "aio-ops-audit",
@@ -343,7 +343,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ipnet",
  "serde",
@@ -355,7 +355,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-db"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sqlx",
  "tempfile",
@@ -365,7 +365,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-deploy-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aio-ops-apps-api",
  "aio-ops-audit",
@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-hub"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aio-ops-access-api",
  "aio-ops-apps-api",
@@ -399,7 +399,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-metrics"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -413,14 +413,14 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-netguard"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "url",
 ]
 
 [[package]]
 name = "aio-ops-observe-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "serde",
@@ -433,7 +433,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -444,7 +444,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-redact"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aho-corasick",
  "proptest",
@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-secrets"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aio-ops-audit",
  "aio-ops-db",
@@ -470,7 +470,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aio-ops-access-api",
  "aio-ops-agent",
@@ -518,7 +518,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-test-support"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aio-ops-backup",
  "aio-ops-proto",
@@ -531,7 +531,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-vault"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes-gcm",
  "aio-ops-audit",
@@ -565,7 +565,7 @@ dependencies = [
 
 [[package]]
 name = "aio-ops-web-embed"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
