@@ -237,10 +237,13 @@ async fn run_job(
     };
     match started {
         Ok(BackupResult::Started { .. }) => {}
+        // A reply of the wrong kind is a failure, not an unreachable agent
+        // (which a caller retries).
         Ok(_) => {
-            return Err(JobError::Agent(AgentFailure::Unavailable(
+            job_cancel(agent, &job_id).await;
+            return Err(JobError::Agent(AgentFailure::Agent(AgentError::Internal(
                 "unexpected reply to WorkerStart".to_owned(),
-            )));
+            ))));
         }
         Err(AgentFailure::Agent(AgentError::Busy)) => return Err(JobError::Busy),
         Err(AgentFailure::Agent(AgentError::Refused(r))) => return Err(JobError::Refused(r)),
