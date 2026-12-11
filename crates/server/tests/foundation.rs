@@ -189,6 +189,35 @@ async fn general_limit_is_separate_and_larger() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+/// Static SPA assets skip the General limiter: a page load fetches dozens of
+/// them. API routes from the same IP are still limited.
+#[tokio::test]
+async fn static_assets_skip_the_general_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = app(state(dir.path(), HTTP).await, peer("203.0.113.2"));
+    for i in 1..=200 {
+        for uri in [
+            "/_app/immutable/chunks/app.js",
+            "/_app/version.json",
+            "/favicon.svg",
+        ] {
+            assert_ne!(
+                get(&a, uri).await.0,
+                StatusCode::TOO_MANY_REQUESTS,
+                "{uri} request {i}"
+            );
+        }
+    }
+    for i in 1..=100 {
+        assert_ne!(
+            get(&a, "/api/nope").await.0,
+            StatusCode::TOO_MANY_REQUESTS,
+            "api request {i}"
+        );
+    }
+    assert_eq!(get(&a, "/api/nope").await.0, StatusCode::TOO_MANY_REQUESTS);
+}
+
 #[tokio::test]
 async fn client_ip_follows_trusted_proxy_xff() {
     use aio_ops_server::middleware::ClientIp;
