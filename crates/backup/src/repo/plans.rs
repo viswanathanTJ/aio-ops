@@ -39,6 +39,25 @@ pub async fn get(db: &mut SqliteConnection, id: &str) -> Result<Option<PlanRow>>
     .await?)
 }
 
+/// Every plan, the self plan first, then by name.
+pub async fn list(db: &mut SqliteConnection) -> Result<Vec<PlanRow>> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLS} FROM backup_plans ORDER BY kind != 'self', name"
+    )))
+    .fetch_all(db)
+    .await?)
+}
+
+/// The plan with this (unique) name.
+pub async fn get_by_name(db: &mut SqliteConnection, name: &str) -> Result<Option<PlanRow>> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLS} FROM backup_plans WHERE name = ?"
+    )))
+    .bind(name)
+    .fetch_optional(db)
+    .await?)
+}
+
 /// The seeded `kind = self` plan.
 pub async fn self_plan(db: &mut SqliteConnection) -> Result<Option<PlanRow>> {
     get(db, SELF_PLAN_ID).await
