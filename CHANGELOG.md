@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.0](https://github.com/viswanathanTJ/aio-ops/compare/v0.1.0...v0.2.0) (2026-12-11)
+
+
+### ⚠ BREAKING CHANGES
+
+* **backup:** agent protocol version 2 -> 3.
+
+### Features
+
+* **backup:** M4a backup engine, sandboxed worker and self-backup ([#26](https://github.com/viswanathanTJ/aio-ops/issues/26)) ([f25f9b2](https://github.com/viswanathanTJ/aio-ops/commit/f25f9b2d9a113193fd755e243d21b86412a370bb))
+* **vault:** encrypted Vault core, step-up, dotenv import, CLI and Vault screen (M3a) ([#20](https://github.com/viswanathanTJ/aio-ops/issues/20)) ([66759ed](https://github.com/viswanathanTJ/aio-ops/commit/66759edc948c550e2409f0e647a0938d713028f5))
+
 ## [0.1.0](https://github.com/viswanathanTJ/aio-ops/compare/v0.0.2...v0.1.0) (2026-12-11)
 
 
