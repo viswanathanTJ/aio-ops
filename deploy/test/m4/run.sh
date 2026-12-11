@@ -242,6 +242,12 @@ for rel in m4-escape/link m4-escape/link/ssl; do
 	case "$r" in refused* | bad_request) ok "WorkerStart with source /srv/$rel is refused ($r)" ;; *) fail "symlink escape /srv/$rel: $r" ;; esac
 done
 
+# 4b. A symlink planted as the self copy (review C1): the agent seals the job
+# dir and refuses a non-regular aio-ops.db, and never hands the dir back.
+r=$(as_server "$PROBE" self-symlink /etc/shadow) || fail "self-copy symlink probe: $r"
+[ "$r" = "start refused:path_denied again refused:self_copy_exists" ] || fail "self-copy symlink: $r"
+ok "WorkerStart with a symlinked self copy is refused, and a repeat SelfCopyPrepare too ($r)"
+
 # 2 + 3. The sandbox job.
 S=$OUT/sandbox
 mkdir -p "$S"

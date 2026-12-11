@@ -8,6 +8,12 @@
 //! m4-agent-probe start-refused <root_id> <rel>
 //!     WorkerStart with that one source; prints `refused <reason>`,
 //!     `bad_request` or `started` (and exits 1 on `started`).
+//! m4-agent-probe self-symlink <target>
+//!     SelfCopyPrepare, then (as the server user) plant `aio-ops.db` in the
+//!     job dir as a symlink to <target>, then WorkerStart with that
+//!     SelfData source, then SelfCopyPrepare again, then StagingRemove.
+//!     Prints `start <answer> again <answer>` and exits 1 when the start
+//!     was accepted.
 //! m4-agent-probe job --out DIR --repo NAME [--bind ROOT:REL]... SOURCE...
 //!     One real backup job: SOURCEs (absolute paths) into the local repo
 //!     NAME under local_repo_roots[0]; the WorkerStart binds every --bind.
@@ -142,6 +148,52 @@ async fn start_refused(root: &str, rel: &str) -> Res<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn answer(r: &Result<BackupResult, AgentError>) -> String {
+    match r {
+        Err(AgentError::Refused(r)) => format!("refused:{}", r.reason),
+        Err(AgentError::BadRequest(_)) => "bad_request".to_owned(),
+        Err(e) => format!("error:{e:?}"),
+        Ok(BackupResult::Started { .. }) => "started".to_owned(),
+        Ok(r) => format!("ok:{r:?}"),
+    }
+}
+
+async fn self_symlink(target: &str) -> Res<ExitCode> {
+    let job_id = new_job_id();
+    let prep = || BackupOp::SelfCopyPrepare {
+        job_id: job_id.clone(),
+    };
+    if let Err(e) = call(prep()).await? {
+        return Err(format!("SelfCopyPrepare: {e:?}"));
+    }
+    let link = PathBuf::from("/var/lib/aio-ops/self-copy")
+        .join(&job_id)
+        .join("aio-ops.db");
+    std::os::unix::fs::symlink(target, &link).map_err(|e| format!("plant symlink: {e}"))?;
+    let start = WorkerStart {
+        job_id: job_id.clone(),
+        kind: WorkerKind::Backup,
+        sources: vec![Source::SelfData {
+            job_id: job_id.clone(),
+        }],
+        local_repos: vec![],
+        include_local_key: false,
+        nonce: SecretBytes::from(random(32)?),
+    };
+    let started = call(BackupOp::WorkerStart(start)).await?;
+    let again = call(prep()).await?;
+    let _ = call(BackupOp::StagingRemove {
+        job_id: job_id.clone(),
+    })
+    .await?;
+    println!("start {} again {}", answer(&started), answer(&again));
+    Ok(if matches!(started, Ok(BackupResult::Started { .. })) {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 fn cmdline_hits(needles: &[String]) -> usize {
@@ -384,11 +436,12 @@ async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let r = match args.first().map(String::as_str) {
         Some("start-refused") if args.len() == 3 => start_refused(&args[1], &args[2]).await,
+        Some("self-symlink") if args.len() == 2 => self_symlink(&args[1]).await,
         Some("job") => match parse_job(&args[1..]) {
             Ok(a) => job(a).await,
             Err(e) => Err(e),
         },
-        _ => Err("usage: m4-agent-probe start-refused ROOT REL | job --out DIR --repo NAME [--bind ROOT:REL]... SOURCE...".to_owned()),
+        _ => Err("usage: m4-agent-probe start-refused ROOT REL | self-symlink TARGET | job --out DIR --repo NAME [--bind ROOT:REL]... SOURCE...".to_owned()),
     };
     match r {
         Ok(c) => c,

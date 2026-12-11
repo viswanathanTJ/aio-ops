@@ -468,7 +468,6 @@ mod tests {
         use aio_ops_proto::rooted::RootedPath;
         use aio_ops_proto::secret::SecretBytes;
 
-        use super::super::dirs::Bases;
         use super::super::unit_spec::{BindMount, Resolved, unit_name, unit_spec};
 
         let scratch = PathBuf::from(std::env::var("AIO_M4A_SCRATCH").unwrap()).join("t8-smoke");
@@ -517,8 +516,9 @@ mod tests {
             repos: vec![],
             deny_candidates: vec![src.join("hidden")],
             cpus: vec![0, 1, 2, 3],
+            self_binds: vec![],
         };
-        let mut spec = unit_spec(&start, &resolved, &exe, &Bases::default());
+        let mut spec = unit_spec(&start, &resolved, &exe);
         spec.properties.retain(|(n, _)| {
             !matches!(
                 n.as_str(),

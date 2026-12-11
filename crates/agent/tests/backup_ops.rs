@@ -161,11 +161,17 @@ fn temp_bases(t: &Path) -> Bases {
         self_copy_owner: Owner::Ids(me.uid(), me.gid()),
         repo_owner: Owner::Ids(me.uid(), me.gid()),
         base_owner_uid: me.uid(),
+        local_key: t.join("local.key"),
+        config: t.join("config.toml"),
     };
     for d in [&b.self_copy, &b.restore] {
         fs::create_dir_all(d).unwrap();
         fs::set_permissions(d, fs::Permissions::from_mode(0o755)).unwrap();
     }
+    // Key bytes built at run time.
+    let key: Vec<u8> = (0u8..32).map(|i| i.wrapping_mul(7) ^ 0x3c).collect();
+    fs::write(&b.local_key, key).unwrap();
+    fs::write(&b.config, b"[server]\n").unwrap();
     b
 }
 
@@ -401,7 +407,7 @@ async fn staging_remove_only_under_bases() {
 }
 
 #[tokio::test]
-async fn self_copy_prepare_idempotent_0700() {
+async fn self_copy_prepare_0700_and_never_twice() {
     let t = tempfile::tempdir().unwrap();
     let bases = temp_bases(t.path());
     let dir = dirs::prepare_self_copy(&bases, JOB).unwrap();
@@ -410,9 +416,13 @@ async fn self_copy_prepare_idempotent_0700() {
     assert_eq!(mode(&dir), 0o700);
     fs::write(dir.join("aio-ops.db"), b"x").unwrap();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-    // A replay keeps the contents and restores the mode.
-    assert_eq!(dirs::prepare_self_copy(&bases, JOB).unwrap(), dir);
-    assert_eq!(mode(&dir), 0o700);
+    // A replay is refused and leaves the dir alone (C1: a sealed dir must
+    // never be handed back to the server).
+    assert_eq!(
+        reason(&dirs::prepare_self_copy(&bases, JOB).unwrap_err()).0,
+        "self_copy_exists"
+    );
+    assert_eq!(mode(&dir), 0o755);
     assert!(dir.join("aio-ops.db").is_file());
 
     let ctx = ctx_with(AgentRoots::default(), bases.clone());
@@ -442,7 +452,7 @@ async fn self_copy_prepare_idempotent_0700() {
         ..bases
     };
     assert!(matches!(
-        dirs::prepare_self_copy(&named, JOB).unwrap_err(),
+        dirs::prepare_self_copy(&named, "01JF3Q9V7K2M4N6P8R0S1T2W32").unwrap_err(),
         AgentError::Internal(_)
     ));
 }
@@ -889,4 +899,166 @@ fn untrusted_bases_are_refused() {
         dirs::prepare_self_copy(&good, JOB).unwrap();
         dirs::remove_job_dirs(&good, JOB).unwrap();
     }
+}
+
+fn self_start(job_id: &str, include_local_key: bool) -> BackupOp {
+    BackupOp::WorkerStart(WorkerStart {
+        job_id: job_id.into(),
+        kind: WorkerKind::Backup,
+        sources: vec![Source::SelfData {
+            job_id: job_id.into(),
+        }],
+        local_repos: vec![],
+        include_local_key,
+        nonce: SecretBytes::from(nonce(32)),
+    })
+}
+
+/// C1: a server that plants a symlink as `self-copy/<job>/aio-ops.db` must
+/// not make the root agent bind the link's target into the worker, and a
+/// second `SelfCopyPrepare` must not hand an existing job dir back.
+#[tokio::test]
+async fn self_copy_symlinked_db_is_refused() {
+    let t = tempfile::tempdir().unwrap();
+    let bases = temp_bases(&t.path().join("b"));
+    let units = Arc::new(FakeUnits::default());
+    let ctx = ctx_with_units(AgentRoots::default(), bases.clone(), units.clone());
+    let secret = t.path().join("root-only");
+    fs::write(&secret, b"x").unwrap();
+
+    let prep = BackupOp::SelfCopyPrepare { job_id: JOB.into() };
+    run(&ctx, prep.clone()).await.unwrap();
+    let dir = bases.self_copy.join(JOB);
+    std::os::unix::fs::symlink(&secret, dir.join("aio-ops.db")).unwrap();
+    let e = run(&ctx, self_start(JOB, false)).await.unwrap_err();
+    assert_eq!(reason(&e).0, "path_denied", "{e:?}");
+    assert!(units.started().is_empty());
+    assert_eq!(ctx.backup.jobs().running(), 0);
+
+    // A repeat prepare of an existing job dir is refused.
+    let e = run(&ctx, prep).await.unwrap_err();
+    assert_eq!(reason(&e).0, "self_copy_exists", "{e:?}");
+}
+
+/// A job id, what to plant in its dir, and whether to ask for the key.
+type Plant<'a> = (&'a str, &'a dyn Fn(&Path), bool);
+
+fn ro_pairs(spec: &UnitSpec) -> Vec<(String, String)> {
+    match spec.get("BindReadOnlyPaths") {
+        Some(PropValue::Binds(b)) => b.iter().map(|b| (b.0.clone(), b.1.clone())).collect(),
+        other => panic!("BindReadOnlyPaths: {other:?}"),
+    }
+}
+
+/// C1: what a `SelfData` start accepts and binds. The job dir is sealed
+/// (base owner, 0700) before its entries are read; only a regular,
+/// single-link `aio-ops.db` passes; the local key is copied into the
+/// sealed dir and the copy is bound, never the live path; a planted or
+/// symlinked key, a symlinked config, a FIFO and a hard link are refused.
+#[tokio::test]
+async fn self_data_start_seals_the_job_dir_and_copies_the_key() {
+    let t = tempfile::tempdir().unwrap();
+    let bases = temp_bases(&t.path().join("b"));
+    let units = Arc::new(FakeUnits::default());
+    let ctx = ctx_with_units(AgentRoots::default(), bases.clone(), units.clone());
+    let mode = |p: &Path| fs::symlink_metadata(p).unwrap().mode() & 0o7777;
+    let prepare = |j: &str| {
+        let d = dirs::prepare_self_copy(&bases, j).unwrap();
+        fs::write(d.join("aio-ops.db"), b"db").unwrap();
+        d
+    };
+
+    // The good path, with the key and a planted `local.key` symlink that
+    // must be replaced, not written through.
+    let dir = prepare(JOB);
+    let victim = t.path().join("victim");
+    fs::write(&victim, b"keep").unwrap();
+    std::os::unix::fs::symlink(&victim, dir.join("local.key")).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    run(&ctx, self_start(JOB, true)).await.unwrap();
+    assert_eq!(mode(&dir), 0o700);
+    assert_eq!(fs::read(&victim).unwrap(), b"keep");
+    let copy = dir.join("local.key");
+    assert!(fs::symlink_metadata(&copy).unwrap().file_type().is_file());
+    assert_eq!(mode(&copy), 0o600);
+    assert_eq!(
+        fs::read(&copy).unwrap(),
+        fs::read(&bases.local_key).unwrap()
+    );
+    let pairs = ro_pairs(&units.started()[0].spec);
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let db = s(&dir.join("aio-ops.db"));
+    assert!(pairs.contains(&(db.clone(), db)));
+    assert!(pairs.contains(&(s(&bases.config), "/etc/aio-ops/config.toml".into())));
+    assert!(pairs.contains(&(s(&copy), "/var/lib/aio-ops/local.key".into())));
+    assert!(!pairs.iter().any(|p| p.0 == s(&bases.local_key)));
+    // The worker slot stays taken: check the bad cases on a fresh agent.
+    let units = Arc::new(FakeUnits::default());
+    let ctx = ctx_with_units(AgentRoots::default(), bases.clone(), units.clone());
+
+    // Each bad case is refused with `path_denied` and starts nothing.
+    let other = t.path().join("other");
+    fs::write(&other, b"x").unwrap();
+    let cases: [Plant; 5] = [
+        (
+            "01JF3Q9V7K2M4N6P8R0S1T2W41",
+            &|d: &Path| {
+                fs::remove_file(d.join("aio-ops.db")).unwrap();
+                nix::unistd::mkfifo(
+                    &d.join("aio-ops.db"),
+                    nix::sys::stat::Mode::from_bits_truncate(0o600),
+                )
+                .unwrap();
+            },
+            false,
+        ),
+        (
+            "01JF3Q9V7K2M4N6P8R0S1T2W42",
+            &|d: &Path| {
+                fs::remove_file(d.join("aio-ops.db")).unwrap();
+                fs::hard_link(&other, d.join("aio-ops.db")).unwrap();
+            },
+            false,
+        ),
+        (
+            "01JF3Q9V7K2M4N6P8R0S1T2W43",
+            &|d: &Path| {
+                fs::remove_file(d.join("aio-ops.db")).unwrap();
+                fs::create_dir(d.join("aio-ops.db")).unwrap();
+            },
+            false,
+        ),
+        (
+            "01JF3Q9V7K2M4N6P8R0S1T2W44",
+            &|_: &Path| {
+                fs::remove_file(&bases.local_key).unwrap();
+                std::os::unix::fs::symlink(&other, &bases.local_key).unwrap();
+            },
+            true,
+        ),
+        (
+            "01JF3Q9V7K2M4N6P8R0S1T2W45",
+            &|_: &Path| {
+                fs::remove_file(&bases.config).unwrap();
+                std::os::unix::fs::symlink(&other, &bases.config).unwrap();
+            },
+            false,
+        ),
+    ];
+    for (job, plant, key) in cases {
+        let d = prepare(job);
+        plant(&d);
+        let e = run(&ctx, self_start(job, key)).await.unwrap_err();
+        assert_eq!(reason(&e).0, "path_denied", "{job}: {e:?}");
+        assert_eq!(ctx.backup.jobs().running(), 0, "{job}");
+    }
+    assert!(units.started().is_empty());
+
+    // A SelfData source naming another job is refused outright.
+    let BackupOp::WorkerStart(mut w) = self_start(JOB2, false) else {
+        unreachable!()
+    };
+    w.sources = vec![Source::SelfData { job_id: JOB.into() }];
+    let e = run(&ctx, BackupOp::WorkerStart(w)).await.unwrap_err();
+    assert!(matches!(e, AgentError::BadRequest(_)), "{e:?}");
 }

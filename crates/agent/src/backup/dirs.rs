@@ -25,6 +25,10 @@ use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag, openat};
 use nix::sys::stat::{Mode, SFlag, fchmod, fstatat, mkdirat};
 use nix::unistd::{Gid, Group, Uid, UnlinkatFlags, User, fchown, geteuid, unlinkat};
+use zeroize::Zeroizing;
+
+use super::paths::path_denied;
+use super::unit_spec::{CONFIG_TOML, LOCAL_KEY, SELF_COPY_DB};
 
 /// Base of the server-made self-backup copies.
 pub const SELF_COPY_BASE: &str = "/var/lib/aio-ops/self-copy";
@@ -55,6 +59,11 @@ pub struct Bases {
     /// The uid each base (and each local repo root) must be owned by: the agent's own euid (root in
     /// production).
     pub base_owner_uid: u32,
+    /// The live local key a `SelfData` source with `include_local_key`
+    /// copies into the job dir (never bound by this path).
+    pub local_key: PathBuf,
+    /// The config file a `SelfData` source binds.
+    pub config: PathBuf,
 }
 
 impl Default for Bases {
@@ -65,6 +74,8 @@ impl Default for Bases {
             self_copy_owner: Owner::Named(SELF_COPY_OWNER.to_owned()),
             repo_owner: Owner::Named(REPO_OWNER.to_owned()),
             base_owner_uid: geteuid().as_raw(),
+            local_key: PathBuf::from(LOCAL_KEY),
+            config: PathBuf::from(CONFIG_TOML),
         }
     }
 }
@@ -128,19 +139,21 @@ fn open_base(base: &Path, uid: u32) -> Result<File, AgentError> {
 }
 
 /// Create `<self_copy>/<job_id>/` owned by [`Bases::self_copy_owner`] with
-/// mode 0700 and return it. Idempotent: an existing dir keeps its contents
-/// and gets its owner and mode set again.
+/// mode 0700 and return it. An existing entry of that name is refused
+/// (`self_copy_exists`): once a worker start has sealed the dir (see
+/// [`seal_self_copy`]) a repeat must not hand it back to the server.
 ///
 /// # Errors
-/// `BadRequest` for an invalid `job_id`; `Internal` when the owner is
-/// unknown, the base is missing, a symlink, foreign-owned or writable by
-/// others, or the job path is not a plain directory.
+/// `BadRequest` for an invalid `job_id`; `Refused(self_copy_exists)` when
+/// the name exists; `Internal` when the owner is unknown, the base is
+/// missing, a symlink, foreign-owned or writable by others.
 pub fn prepare_self_copy(bases: &Bases, job_id: &str) -> Result<PathBuf, AgentError> {
     check_job_id(job_id)?;
     let (uid, gid) = owner_ids(&bases.self_copy_owner)?;
     let base = open_base(&bases.self_copy, bases.base_owner_uid)?;
     match mkdirat(&base, job_id, Mode::from_bits_truncate(0o700)) {
-        Ok(()) | Err(Errno::EEXIST) => {}
+        Ok(()) => {}
+        Err(Errno::EEXIST) => return Err(self_copy_exists()),
         Err(e) => return Err(internal("create self-copy dir", e)),
     }
     let dir = openat(&base, job_id, DIR_FLAGS, Mode::empty())
@@ -149,6 +162,144 @@ pub fn prepare_self_copy(bases: &Bases, job_id: &str) -> Result<PathBuf, AgentEr
     fchmod(&dir, Mode::from_bits_truncate(0o700))
         .map_err(|e| internal("chmod self-copy dir", e))?;
     Ok(bases.self_copy.join(job_id))
+}
+
+/// `Refused(self_copy_exists)`.
+#[must_use]
+pub fn self_copy_exists() -> AgentError {
+    AgentError::Refused(aio_ops_proto::Refusal {
+        reason: "self_copy_exists".to_owned(),
+        detail: String::new(),
+    })
+}
+
+/// Largest local key copied into a job dir.
+const MAX_LOCAL_KEY_BYTES: u64 = 4096;
+/// The copy of the local key inside the sealed job dir.
+const LOCAL_KEY_COPY: &str = "local.key";
+
+/// One read-only bind of a `SelfData` source: the host path the agent
+/// checked, and where the worker sees it.
+pub type SelfBind = (PathBuf, PathBuf);
+
+fn file_type(mode: u32) -> SFlag {
+    SFlag::from_bits_truncate(mode & SFlag::S_IFMT.bits())
+}
+
+/// Take `<self_copy>/<job_id>/` from the server before a worker binds it,
+/// and return the binds of the `SelfData` source (the copy, the config and,
+/// with `include_local_key`, a copy of the local key), in that order.
+///
+/// The server owned the dir until now and could have planted anything in
+/// it, so the dir is opened `O_NOFOLLOW` beneath the checked base, made
+/// owned by the base's owner (root) with mode 0700 through that fd, and
+/// only then are its entries inspected: from that point the server cannot
+/// add, swap or unlink one. `aio-ops.db` must be a regular file with one
+/// link owned by the server user. The local key is never bound by its live
+/// path: it is opened `O_NOFOLLOW|O_NONBLOCK`, checked the same way, and
+/// copied into the sealed dir (0600, created `O_EXCL` after any planted
+/// entry is removed without following). The config must be a regular file
+/// owned by the base's owner. Every refusal is `path_denied`.
+///
+/// A dir already sealed (owned by the base's owner) is accepted, so a
+/// retried start of the same job works.
+///
+/// # Errors
+/// `BadRequest` for an invalid `job_id`; `Refused(path_denied)` as above;
+/// `Internal` for a failing base or a failed chown, chmod or copy.
+pub fn seal_self_copy(
+    bases: &Bases,
+    job_id: &str,
+    include_local_key: bool,
+) -> Result<Vec<SelfBind>, AgentError> {
+    check_job_id(job_id)?;
+    let (server_uid, _) = owner_ids(&bases.self_copy_owner)?;
+    let base = open_base(&bases.self_copy, bases.base_owner_uid)?;
+    let root_gid = base
+        .metadata()
+        .map_err(|e| internal("stat base dir", e))?
+        .gid();
+    let dir =
+        openat(&base, job_id, DIR_FLAGS, Mode::empty()).map_err(|_| path_denied("self_copy"))?;
+    let owner = nix::sys::stat::fstat(&dir)
+        .map_err(|e| internal("stat self-copy dir", e))?
+        .st_uid;
+    if owner != server_uid.as_raw() && owner != bases.base_owner_uid {
+        return Err(path_denied("self_copy"));
+    }
+    fchown(
+        &dir,
+        Some(Uid::from_raw(bases.base_owner_uid)),
+        Some(Gid::from_raw(root_gid)),
+    )
+    .map_err(|e| internal("chown self-copy dir", e))?;
+    fchmod(&dir, Mode::from_bits_truncate(0o700))
+        .map_err(|e| internal("chmod self-copy dir", e))?;
+
+    let db = fstatat(&dir, SELF_COPY_DB, AtFlags::AT_SYMLINK_NOFOLLOW)
+        .map_err(|_| path_denied("self_copy"))?;
+    if file_type(db.st_mode) != SFlag::S_IFREG
+        || db.st_nlink != 1
+        || db.st_uid != server_uid.as_raw()
+    {
+        return Err(path_denied("self_copy"));
+    }
+    let job_dir = bases.self_copy.join(job_id);
+    let db_path = job_dir.join(SELF_COPY_DB);
+    let mut binds = vec![(db_path.clone(), db_path)];
+
+    let cfg = fs::symlink_metadata(&bases.config).map_err(|_| path_denied("config"))?;
+    if !cfg.file_type().is_file() || cfg.uid() != bases.base_owner_uid {
+        return Err(path_denied("config"));
+    }
+    binds.push((bases.config.clone(), PathBuf::from(CONFIG_TOML)));
+
+    if include_local_key {
+        let key = read_local_key(&bases.local_key, server_uid.as_raw())?;
+        let name = CString::new(LOCAL_KEY_COPY).map_err(|e| internal("key name", e))?;
+        match remove_tree_at(&dir, &name) {
+            Ok(()) | Err(Errno::ENOENT) => {}
+            Err(e) => return Err(internal("remove planted key", io::Error::from(e))),
+        }
+        let fd = openat(
+            &dir,
+            LOCAL_KEY_COPY,
+            OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::from_bits_truncate(0o600),
+        )
+        .map_err(|e| internal("create key copy", e))?;
+        let mut f = File::from(fd);
+        io::Write::write_all(&mut f, &key).map_err(|e| internal("write key copy", e))?;
+        f.sync_all().map_err(|e| internal("sync key copy", e))?;
+        binds.push((job_dir.join(LOCAL_KEY_COPY), PathBuf::from(LOCAL_KEY)));
+    }
+    Ok(binds)
+}
+
+/// The live local key, opened without following a symlink or blocking on
+/// a FIFO, and only when it is a small regular file with one link owned by
+/// `owner_uid`.
+fn read_local_key(path: &Path, owner_uid: u32) -> Result<Zeroizing<Vec<u8>>, AgentError> {
+    let f = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC).bits())
+        .open(path)
+        .map_err(|_| path_denied("local_key"))?;
+    let m = f.metadata().map_err(|e| internal("stat local key", e))?;
+    if !m.file_type().is_file()
+        || m.nlink() != 1
+        || m.uid() != owner_uid
+        || m.len() > MAX_LOCAL_KEY_BYTES
+    {
+        return Err(path_denied("local_key"));
+    }
+    let mut buf = Zeroizing::new(Vec::with_capacity(usize::try_from(m.len()).unwrap_or(0)));
+    io::Read::read_to_end(&mut io::Read::take(&f, MAX_LOCAL_KEY_BYTES + 1), &mut buf)
+        .map_err(|e| internal("read local key", e))?;
+    if buf.len() as u64 > MAX_LOCAL_KEY_BYTES {
+        return Err(path_denied("local_key"));
+    }
+    Ok(buf)
 }
 
 /// Create `<root>/<name>/` owned by [`Bases::repo_owner`] with mode 0700
@@ -248,6 +399,7 @@ mod tests {
             self_copy_owner: Owner::Ids(geteuid().as_raw(), nix::unistd::getegid().as_raw()),
             repo_owner: Owner::Ids(geteuid().as_raw(), nix::unistd::getegid().as_raw()),
             base_owner_uid: geteuid().as_raw(),
+            ..Bases::default()
         };
         let j = "01JF3Q9V7K2M4N6P8R0S1T2W3X";
         assert!(matches!(
@@ -285,6 +437,7 @@ mod tests {
             self_copy_owner: Owner::Ids(me.0, me.1),
             repo_owner: Owner::Ids(me.0, me.1),
             base_owner_uid: me.0,
+            ..Bases::default()
         }
     }
 
