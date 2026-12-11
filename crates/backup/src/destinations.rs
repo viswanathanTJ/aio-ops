@@ -447,7 +447,7 @@ pub async fn local_roots(agent: &dyn AgentPort) -> Result<Vec<String>, DestError
         BackupResult::Roots {
             local_repo_roots, ..
         } => Ok(local_repo_roots),
-        _ => Err(DestError::AgentUnavailable(
+        _ => Err(DestError::Internal(
             "unexpected reply to BackupRoots".to_owned(),
         )),
     }
@@ -1179,6 +1179,26 @@ pub async fn probe(deps: &ProbeDeps<'_>, row: &DestinationRow) -> Result<ProbeOu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An agent that answers every op with `Done`.
+    struct OddAgent;
+
+    impl AgentPort for OddAgent {
+        fn call(
+            &self,
+            _op: BackupOp,
+        ) -> crate::agent::BoxFuture<'_, Result<BackupResult, AgentFailure>> {
+            Box::pin(async { Ok(BackupResult::Done) })
+        }
+    }
+
+    /// I2: an unexpected reply is a failure, not "the agent is unavailable"
+    /// (which callers retry or answer 503).
+    #[tokio::test]
+    async fn unexpected_backup_roots_reply_is_internal() {
+        let e = local_roots(&OddAgent).await.unwrap_err();
+        assert!(matches!(e, DestError::Internal(_)), "{e:?}");
+    }
 
     #[test]
     fn strip_urls_drops_userinfo_and_query() {

@@ -94,6 +94,11 @@ const EVENT_ERROR_MAX: usize = 1024;
 /// Stable run errors.
 pub const ERR_INTERRUPTED: &str = "interrupted";
 pub const ERR_DATA_DIR_UNSUPPORTED: &str = "data_dir_unsupported";
+pub const ERR_AGENT_UNAVAILABLE: &str = "agent_unavailable";
+
+/// How long a run may wait in the queue for an unavailable agent or worker
+/// socket before it fails with [`ERR_AGENT_UNAVAILABLE`].
+pub const UNAVAILABLE_GIVE_UP: Duration = Duration::from_secs(24 * 3600);
 /// `skip_reason` values.
 pub const SKIP_NO_CHANGES: &str = "no changes";
 pub const SKIP_NO_DESTINATION: &str = "no_destination";
@@ -584,13 +589,29 @@ async fn load_plan(ctx: &RunCtx, plan_id: &str) -> Option<PlanRow> {
     plans::get(&mut c, plan_id).await.ok().flatten()
 }
 
+/// Puts the run back in the queue, unless it has waited
+/// [`UNAVAILABLE_GIVE_UP`] for an unavailable agent: then it fails with
+/// `agent_unavailable` (one Critical `backup.failed`, and the schedule
+/// moves on). `runs::requeue` keeps `queued_at`, so the age counts from
+/// when the run was first queued.
 async fn requeue(
     ctx: &RunCtx,
-    run_id: &str,
+    run: &RunRow,
+    plan: &PlanRow,
+    dests: &[DestinationRow],
     why: Requeue,
 ) -> Result<(RunState, Option<Requeue>), RunError> {
+    let limit = i64::try_from(UNAVAILABLE_GIVE_UP.as_secs()).unwrap_or(i64::MAX);
+    if why == Requeue::Unavailable && ctx.now() > run.queued_at.saturating_add(limit) {
+        warn!(
+            run_id = run.id,
+            "backup run waited a day for the agent; failing it"
+        );
+        let state = fail_all(ctx, run, Some(plan), dests, ERR_AGENT_UNAVAILABLE).await?;
+        return Ok((state, None));
+    }
     let mut c = ctx.db.acquire().await?;
-    runs::requeue(&mut c, run_id).await?;
+    runs::requeue(&mut c, &run.id).await?;
     Ok((RunState::Queued, Some(why)))
 }
 
@@ -638,7 +659,7 @@ async fn execute_inner(
         return done(skip_no_destination(ctx, &run, &plan).await?);
     }
     if !ctx.worker_available.load(Ordering::Acquire) {
-        return requeue(ctx, run_id, Requeue::Unavailable).await;
+        return requeue(ctx, &run, &plan, &dests, Requeue::Unavailable).await;
     }
 
     // One job id for the agent job, the self copy, `SelfData` and the spec,
@@ -657,7 +678,7 @@ async fn execute_inner(
     let outcome = self_job(ctx, &run, &plan, &dests, &job_id).await;
     staging_remove(ctx, &job_id).await;
     match outcome {
-        Err(Abort::Requeue(why)) => requeue(ctx, run_id, why).await,
+        Err(Abort::Requeue(why)) => requeue(ctx, &run, &plan, &dests, why).await,
         Err(Abort::Fail(msg)) => done(fail_all(ctx, &run, Some(&plan), &dests, &msg).await?),
         Ok((prep, report)) => done(record(ctx, &run, &plan, &dests, prep, &report).await?),
     }
