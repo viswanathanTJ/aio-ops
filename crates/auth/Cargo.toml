@@ -18,7 +18,7 @@ aio-ops-audit = { path = "../audit" }
 aio-ops-core = { path = "../core" }
 aio-ops-db = { path = "../db" }
 argon2 = "0.6"
-base64 = "0.22"
+base64 = "0.23"
 getrandom = "0.4.3"
 ipnet = "2.12.3"
 qrcodegen = "1"
