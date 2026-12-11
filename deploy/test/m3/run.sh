@@ -276,10 +276,14 @@ ok "install without install_m3, then vault init, ends in needs_recovery_kit with
 wipe
 
 # --- 8. systemd-creds cannot encrypt: the plain fallback, from install.sh and from init.
-mkdir -p "$W/nocreds"
-printf '#!/bin/sh\nexit 1\n' >"$W/nocreds/systemd-creds"
-chmod +x "$W/nocreds/systemd-creds"
-PATH="$W/nocreds:$PATH" install_full >"$W/plain.out" 2>&1 || { cat "$W/plain.out" >&2; fail "install with the plain fallback succeeds"; }
+# The stub lives on an exec mount: Docker's --tmpfs /tmp is noexec, and a
+# stub that cannot run is skipped for the real systemd-creds further on PATH.
+NOCREDS=$(mktemp -d /var/tmp/aio-ops-m3-nocreds.XXXXXX)
+printf '#!/bin/sh\nexit 1\n' >"$NOCREDS/systemd-creds"
+chmod +x "$NOCREDS/systemd-creds"
+[ "$(PATH="$NOCREDS:$PATH" command -v systemd-creds)" = "$NOCREDS/systemd-creds" ] || fail "the systemd-creds stub comes first on PATH"
+[ "$(PATH="$NOCREDS:$PATH" bash -c 'systemd-creds; echo $?' 2>&1)" = 1 ] || fail "the systemd-creds stub is executable (exec mount)"
+PATH="$NOCREDS:$PATH" install_full >"$W/plain.out" 2>&1 || { cat "$W/plain.out" >&2; fail "install with the plain fallback succeeds"; }
 grep -q "Created the vault unlock key $PLAIN (unencrypted" "$W/plain.out" || fail "install says it stored $PLAIN: $(cat "$W/plain.out")"
 check_credential "$PLAIN"
 [ "$(stat -c %s "$PLAIN")" -eq 32 ] || fail "the plain key is 32 bytes"
@@ -295,7 +299,7 @@ keyhex=$(od -An -tx1 "$PLAIN" | tr -d ' \n')
 assert_absent "$keyhex" "the plain unlock key" "$W/plain.out"
 ok "plain fallback: $PLAIN (0400, dir 0700) plus 31-m3-vault-plain.conf, and the server loads it"
 make_kit
-PATH="$W/nocreds:$PATH" "$AIO" vault init --rotate-unlock >"$W/prot.out" 2>&1 || { cat "$W/prot.out" >&2; fail "plain rotation succeeds"; }
+PATH="$NOCREDS:$PATH" "$AIO" vault init --rotate-unlock >"$W/prot.out" 2>&1 || { cat "$W/prot.out" >&2; fail "plain rotation succeeds"; }
 [ "$(od -An -tx1 "$PLAIN" | tr -d ' \n')" != "$keyhex" ] || fail "plain rotation replaced the key"
 check_credential "$PLAIN"
 [ -z "$(find /etc/credstore -name '.aio-ops-vault*')" ] || fail "plain rotation left no staged file"
@@ -305,7 +309,7 @@ ok "plain rotation rewraps and the server opens the vault"
 wipe
 install_without_m3 >/dev/null 2>&1 || fail "install without install_m3 succeeds"
 start_server
-PATH="$W/nocreds:$PATH" "$AIO" vault init >"$W/pinit.out" 2>&1 || { cat "$W/pinit.out" >&2; fail "plain vault init succeeds"; }
+PATH="$NOCREDS:$PATH" "$AIO" vault init >"$W/pinit.out" 2>&1 || { cat "$W/pinit.out" >&2; fail "plain vault init succeeds"; }
 grep -q "Created the unlock key $PLAIN (unencrypted" "$W/pinit.out" || fail "init stored $PLAIN: $(cat "$W/pinit.out")"
 check_credential "$PLAIN"
 cmp "$W/plain-dropin.sh.conf" "$DROPINS/31-m3-vault-plain.conf" || fail "init's plain drop-in equals install.sh's"
@@ -313,6 +317,7 @@ wait_server
 seed_session
 expect_state needs_recovery_kit "after plain vault init"
 ok "plain vault init writes the same files as install.sh and the server opens the vault"
+rm -rf -- "$NOCREDS"
 
 # --- 9. vault.unlock_key_file and no systemd credential: the drop-in names a
 # credential that does not exist, and the server still starts and reads the
