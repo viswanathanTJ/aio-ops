@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use aio_ops_auth::Role;
 use aio_ops_auth::token::now_unix;
 use aio_ops_db::sqlx::SqliteConnection;
+use aio_ops_observe_api::Severity;
 use aio_ops_vault::crypto::Key32;
 use aio_ops_vault::model::{self, Exposure, KeyKind};
 use aio_ops_vault::repo::keys::{self, KeyRow};
@@ -530,6 +531,27 @@ pub(crate) async fn update(
     if kind != old_kind {
         // Only secret-kind values feed the redaction matcher (spec §5.5).
         state.vault.store.refresh_feed().await;
+    }
+    if old_kind == KeyKind::Secret && kind == KeyKind::Plain {
+        // A stored secret is now readable on the list: warn in the feed.
+        // Names only, never a value.
+        let data = serde_json::json!({
+            "project": project.slug,
+            "key": out.name,
+            "from": old_kind.as_str(),
+            "to": kind.as_str(),
+            "by": auth.user.username,
+        });
+        state
+            .hub
+            .events()
+            .emit(
+                "secret.exposure_changed",
+                &project.slug,
+                Severity::Warning,
+                data,
+            )
+            .await;
     }
     Ok(Json(out))
 }

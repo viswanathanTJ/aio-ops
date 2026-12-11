@@ -14,6 +14,11 @@ pub const KINDS: &[EventKindDef] = &[
         default_severity: Severity::Info,
         summary: "A secret was revealed",
     },
+    EventKindDef {
+        kind: "secret.exposure_changed",
+        default_severity: Severity::Warning,
+        summary: "A secret was turned into a plain key",
+    },
 ];
 
 #[cfg(test)]
@@ -34,6 +39,7 @@ mod tests {
             [
                 ("vault.sealed", Severity::Critical),
                 ("secret.revealed", Severity::Info),
+                ("secret.exposure_changed", Severity::Warning),
             ]
         );
         for k in KINDS {

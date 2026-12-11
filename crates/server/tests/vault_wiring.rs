@@ -238,6 +238,7 @@ fn kinds_validate() {
         [
             ("vault.sealed", Severity::Critical),
             ("secret.revealed", Severity::Info),
+            ("secret.exposure_changed", Severity::Warning),
         ]
     );
     for k in kinds::vault::KINDS {

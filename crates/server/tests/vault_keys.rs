@@ -6,8 +6,13 @@
 mod common;
 mod vault_support;
 
+use std::sync::Arc;
+
 use aio_ops_auth::Role;
 use aio_ops_db::sqlx;
+use aio_ops_hub::Hub;
+use aio_ops_observe_api::Severity;
+use aio_ops_secrets::LocalSealedStore;
 use aio_ops_vault::aad;
 use aio_ops_vault::crypto::{envelope_seal, fingerprint};
 use aio_ops_vault::model;
@@ -16,7 +21,7 @@ use axum::http::{Method, StatusCode};
 use common::Reply;
 use common::acct::{self, Acct, Env, Login, add, add_with_role, login};
 use serde_json::{Value, json};
-use vault_support::{VaultSetup, login_secrets, login_sudo_secrets, vault_env};
+use vault_support::{CaptureSink, VaultSetup, login_secrets, login_sudo_secrets, vault_env};
 
 const KEYS: &str = "/api/vault/projects/shop/keys";
 
@@ -872,4 +877,106 @@ async fn kind_flip_changes_who_sees_the_value_on_the_next_list() {
     assert_eq!(entry(&l, "PAYMENT_KEY")["value"], Value::Null);
     assert_eq!(entry(&l, "SITE_URL")["value"], Value::Null);
     assert!(!l.to_string().contains(&secret) && !l.to_string().contains(&url));
+}
+
+/// Swaps the state's hub for one whose events land in the returned sink, and
+/// rebuilds the router over it.
+fn capture_events(e: &mut Env) -> Arc<CaptureSink> {
+    let sink = Arc::new(CaptureSink::default());
+    let hub = Hub::new();
+    hub.set_events(sink.clone()).unwrap();
+    hub.set_secrets(e.st.vault.store.clone()).unwrap();
+    hub.seal(Arc::new(LocalSealedStore::new(
+        e.st.key.clone(),
+        e.st.db.clone(),
+    )));
+    e.st.hub = hub;
+    e.app = common::app(e.st.clone(), common::peer(acct::CLIENT));
+    sink
+}
+
+/// The `secret.exposure_changed` events captured so far.
+fn exposure_events(sink: &CaptureSink) -> Vec<vault_support::Emitted> {
+    sink.events()
+        .into_iter()
+        .filter(|x| x.kind == "secret.exposure_changed")
+        .collect()
+}
+
+#[tokio::test]
+async fn secret_to_plain_warns_once_with_names_only() {
+    let (mut e, owner, who) = shop_env().await;
+    let sink = capture_events(&mut e);
+    for (name, kind, exposure) in [
+        ("PAYMENT_KEY", "secret", "server_only"),
+        ("SITE_URL", "plain", "public"),
+        ("DB_PASSWORD", "secret", "server_only"),
+    ] {
+        let r = create(&e, &who, new_key(name, kind, exposure)).await;
+        assert_eq!(r.0, StatusCode::CREATED, "{}", r.2);
+    }
+    let secret = format!("sk-{}", model::new_id());
+    put_value(&e, "PAYMENT_KEY", None, 1, Some(&secret)).await;
+    let other = format!("pw-{}", model::new_id());
+    put_value(&e, "DB_PASSWORD", None, 1, Some(&other)).await;
+
+    // Refused PATCHes emit nothing: no sudo (403), a plain revealable (400).
+    let secrets_only = login_secrets(&e, &owner).await;
+    assert_error(
+        &patch(&e, &secrets_only, "PAYMENT_KEY", json!({ "kind": "plain" })).await,
+        StatusCode::FORBIDDEN,
+        "sudo_required",
+    );
+    assert_error(
+        &patch(
+            &e,
+            &who,
+            "PAYMENT_KEY",
+            json!({ "kind": "plain", "revealable": true }),
+        )
+        .await,
+        StatusCode::BAD_REQUEST,
+        "validation",
+    );
+    // plain → secret and a note-only change emit nothing either.
+    let r = patch(&e, &who, "SITE_URL", json!({ "kind": "secret" })).await;
+    assert_eq!(r.0, StatusCode::OK, "{}", r.2);
+    let r = patch(&e, &who, "DB_PASSWORD", json!({ "note": "Primary DB." })).await;
+    assert_eq!(r.0, StatusCode::OK, "{}", r.2);
+    assert!(exposure_events(&sink).is_empty(), "{:?}", sink.events());
+
+    // secret → plain: exactly one Warning event, names only.
+    let r = patch(&e, &who, "PAYMENT_KEY", json!({ "kind": "plain" })).await;
+    assert_eq!(r.0, StatusCode::OK, "{}", r.2);
+    let got = exposure_events(&sink);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].subject, "shop");
+    assert_eq!(got[0].severity, Severity::Warning);
+    assert_eq!(
+        got[0].data,
+        json!({
+            "project": "shop",
+            "key": "PAYMENT_KEY",
+            "from": "secret",
+            "to": "plain",
+            "by": "alice",
+        })
+    );
+    let all = sink
+        .events()
+        .iter()
+        .map(|x| x.data.to_string())
+        .collect::<String>();
+    assert!(!all.contains(&secret) && !all.contains(&other), "{all}");
+    // The audit row is still written alongside.
+    let updated = audits(&e, "vault.key_updated").await;
+    assert_eq!(
+        updated.last().unwrap().1["kind"],
+        json!({ "from": "secret", "to": "plain" })
+    );
+
+    // Flipping it back is plain → secret: still just the one event.
+    let r = patch(&e, &who, "PAYMENT_KEY", json!({ "kind": "secret" })).await;
+    assert_eq!(r.0, StatusCode::OK, "{}", r.2);
+    assert_eq!(exposure_events(&sink).len(), 1);
 }
