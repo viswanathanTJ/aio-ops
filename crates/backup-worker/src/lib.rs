@@ -12,7 +12,7 @@ mod run;
 #[cfg(feature = "m4-sandbox-test")]
 pub mod sandbox_test;
 
-pub use entry::{AFFINITY_SET_FLAG, EntryAction, MAX_CPUS, decide, entry};
+pub use entry::{AFFINITY_SET_FLAG, EntryAction, MAX_CPUS, SELF_EXE, decide, entry, self_command};
 pub use run::{WorkerExit, run_worker, run_worker_with};
 
 /// The worker's cache dir (repository cache and per-job ssh dirs). Must equal

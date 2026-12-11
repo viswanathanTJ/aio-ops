@@ -11,13 +11,12 @@
 //! with that environment and a hidden `--ssh-work-dir`, before any prompt
 //! or thread (as the backup worker's entry does).
 
-use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::io::{self, BufRead, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -572,19 +571,9 @@ fn re_exec_with_ssh_env(work: &Path) -> RecoverError {
         Ok(env) => env,
         Err(e) => return failed(format!("cannot prepare ssh: {e}")),
     };
-    let exe = match std::env::current_exe() {
-        Ok(exe) => exe,
-        Err(e) => return failed(format!("cannot find this executable: {e}")),
-    };
-    let mut args: Vec<OsString> = std::env::args_os().collect();
-    let arg0 = if args.is_empty() {
-        exe.clone().into_os_string()
-    } else {
-        args.remove(0)
-    };
-    let err = Command::new(&exe)
-        .arg0(arg0)
-        .args(args)
+    // Our own image through /proc/self/exe, never a path an upgrade may
+    // have renamed over.
+    let err = aio_ops_backup_worker::self_command(std::env::args_os().collect())
         .arg(SSH_WORK_DIR_FLAG)
         .arg(work)
         .envs(env.vars)
