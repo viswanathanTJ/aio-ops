@@ -41,6 +41,8 @@ struct Started {
 struct FakeUnits {
     unavailable: bool,
     fail_start: bool,
+    /// `status` fails with a D-Bus error (not `NotFound`).
+    fail_status: bool,
     started: Mutex<Vec<Started>>,
     stopped: Mutex<Vec<String>>,
     reset: Mutex<Vec<String>>,
@@ -111,6 +113,9 @@ impl UnitBackend for FakeUnits {
         Box::pin(async move {
             if self.unavailable {
                 return Err(UnitError::Unavailable);
+            }
+            if self.fail_status {
+                return Err(UnitError::Call("org.freedesktop.DBus.Error.NoReply".into()));
             }
             self.units
                 .lock()
@@ -1061,4 +1066,43 @@ async fn self_data_start_seals_the_job_dir_and_copies_the_key() {
     w.sources = vec![Source::SelfData { job_id: JOB.into() }];
     let e = run(&ctx, BackupOp::WorkerStart(w)).await.unwrap_err();
     assert!(matches!(e, AgentError::BadRequest(_)), "{e:?}");
+}
+
+/// I3: for a job the table does not hold (an agent restart), only a unit
+/// systemd does not know is `Unknown`; any other bus error is an agent
+/// error, so the server never takes a live worker for gone.
+#[tokio::test]
+async fn job_status_bus_error_is_not_unknown() {
+    let t = tempfile::tempdir().unwrap();
+    let bases = temp_bases(&t.path().join("b"));
+    for (units, want) in [
+        (
+            FakeUnits {
+                fail_status: true,
+                ..FakeUnits::default()
+            },
+            "internal",
+        ),
+        (
+            FakeUnits {
+                unavailable: true,
+                ..FakeUnits::default()
+            },
+            "systemd_unavailable",
+        ),
+    ] {
+        let ctx = ctx_with_units(AgentRoots::default(), bases.clone(), Arc::new(units));
+        let e = run(&ctx, BackupOp::JobStatus { job_id: JOB.into() })
+            .await
+            .unwrap_err();
+        match (&e, want) {
+            (AgentError::Internal(_), "internal") => {}
+            (AgentError::Refused(r), w) if r.reason == w => {}
+            _ => panic!("want {want}, got {e:?}"),
+        }
+        assert!(ctx.backup.jobs().outcome(JOB).is_none());
+    }
+    // NotFound is still the definitive `Unknown`.
+    let ctx = ctx_with(AgentRoots::default(), bases);
+    assert_eq!(status(&ctx, JOB).await.state, JobPhase::Unknown);
 }

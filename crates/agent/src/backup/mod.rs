@@ -153,7 +153,7 @@ pub async fn handle(
         BackupOp::WorkerStart(start) => worker_start(ctx, start).await,
         BackupOp::JobStatus { job_id } => {
             check_job_id(&job_id)?;
-            Ok(BackupResult::Job(job_status(st, job_id).await))
+            Ok(BackupResult::Job(job_status(st, job_id).await?))
         }
         BackupOp::JobCancel { job_id } => {
             check_job_id(&job_id)?;
@@ -206,12 +206,14 @@ fn job_state(job_id: String, phase: JobPhase, o: Option<Outcome>) -> JobState {
 /// A job's state: a kept outcome, else the unit's live state. A unit the
 /// table does not know (left by an earlier agent process) is read by its
 /// name: an ended one is recorded and released, a running one is watched.
-async fn job_status(st: &State, job_id: String) -> JobState {
+/// `Unknown` means systemd has no such unit; any other bus error is an
+/// error, never `Unknown`, so a caller cannot take a live worker for gone.
+async fn job_status(st: &State, job_id: String) -> Result<JobState, AgentError> {
     if let Some(o) = st.jobs.outcome(&job_id) {
-        return job_state(job_id, o.phase, Some(o));
+        return Ok(job_state(job_id, o.phase, Some(o)));
     }
     let name = unit_name(&job_id);
-    match st.jobs.kind(&job_id) {
+    Ok(match st.jobs.kind(&job_id) {
         Some(JobKind::Dump) => job_state(job_id, JobPhase::Running, None),
         Some(JobKind::Worker) => match st.units.status(&name).await {
             Ok(u) => {
@@ -225,7 +227,7 @@ async fn job_status(st: &State, job_id: String) -> JobState {
                 if let Some(o) = units::outcome(&u, false) {
                     st.jobs.record_finished(&job_id, JobKind::Worker, o);
                     units::release(st.units.as_ref(), &name, &u).await;
-                    return job_state(job_id, o.phase, Some(o));
+                    return Ok(job_state(job_id, o.phase, Some(o)));
                 }
                 if let Ok(guard) = st.jobs.try_start(&job_id, JobKind::Worker) {
                     spawn_watch(st, guard, name);
@@ -233,9 +235,11 @@ async fn job_status(st: &State, job_id: String) -> JobState {
                 let o = units::snapshot(&u, false);
                 job_state(job_id, o.phase, Some(o))
             }
-            Err(_) => job_state(job_id, JobPhase::Unknown, None),
+            Err(UnitError::NotFound) => job_state(job_id, JobPhase::Unknown, None),
+            Err(UnitError::Unavailable) => return Err(systemd_unavailable()),
+            Err(e) => return Err(AgentError::Internal(format!("unit status: {e}"))),
         },
-    }
+    })
 }
 
 async fn job_cancel(st: &State, job_id: &str) -> Result<BackupResult, AgentError> {
