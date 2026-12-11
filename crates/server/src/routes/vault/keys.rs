@@ -114,15 +114,23 @@ pub(super) async fn live_key(
         .ok_or_else(ApiError::not_found)
 }
 
-fn layer_view(r: &LayerRow) -> Result<VaultKeyLayer, ApiError> {
+/// The view of one layer, taking the row's strings rather than copying them.
+/// `stamps` caches each `created_at`'s RFC 3339 text: an import writes every
+/// layer with one timestamp, so a list formats a handful, not one per layer.
+fn layer_view(r: LayerRow, stamps: &mut HashMap<i64, String>) -> Result<VaultKeyLayer, ApiError> {
+    let updated_at = match stamps.get(&r.created_at) {
+        Some(s) => s.clone(),
+        None => {
+            let s = rfc3339(r.created_at)?;
+            stamps.insert(r.created_at, s.clone());
+            s
+        }
+    };
     Ok(VaultKeyLayer {
-        env: r.env_slug.clone(),
+        env: r.env_slug,
         version: r.version,
-        updated_at: rfc3339(r.created_at)?,
-        updated_by: r
-            .created_by_name
-            .clone()
-            .unwrap_or_else(|| r.created_by.clone()),
+        updated_at,
+        updated_by: r.created_by_name.unwrap_or(r.created_by),
         is_empty: r.is_empty,
         is_placeholder: r.is_placeholder,
         tombstone: r.tombstone,
@@ -192,10 +200,18 @@ async fn views(
     )
     .await
     .map_err(db_err("vault keys: layers"))?;
-    let mut by_key: HashMap<String, Vec<LayerRow>> = HashMap::new();
+    // The layers arrive ordered by key id: one map entry (and one id copy)
+    // per key, not per layer.
+    let mut by_key: HashMap<String, Vec<LayerRow>> = HashMap::with_capacity(rows.len());
     for r in all {
-        by_key.entry(r.key_id.clone()).or_default().push(r);
+        match by_key.get_mut(r.key_id.as_str()) {
+            Some(v) => v.push(r),
+            None => {
+                by_key.insert(r.key_id.clone(), vec![r]);
+            }
+        }
     }
+    let mut stamps = HashMap::new();
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let kind = kind_of(&row)?;
@@ -216,11 +232,14 @@ async fn views(
                 .map(u32::try_from)
                 .transpose()
                 .map_err(|e| internal(e, "vault key: rotate_after_days"))?,
-            layers: layers.iter().map(layer_view).collect::<Result<_, _>>()?,
+            layers: layers
+                .into_iter()
+                .map(|l| layer_view(l, &mut stamps))
+                .collect::<Result<_, _>>()?,
             value,
             value_error,
-            name: row.name.clone(),
-            note: row.note.clone(),
+            name: row.name,
+            note: row.note,
         });
     }
     Ok(out)

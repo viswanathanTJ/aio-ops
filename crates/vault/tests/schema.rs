@@ -706,3 +706,81 @@ async fn current_layers_tops_live_envs_and_plain_only_ciphertext() {
         (plain.id.as_str(), None)
     );
 }
+
+/// C50: `current_layers` picks a layer's current row with `NOT EXISTS` (no
+/// higher version) rather than a correlated `MAX(version)`. Both must name
+/// the same rows: shared and environment layers, versions inserted out of
+/// order, a tombstone on top and one buried under a newer value. A tie
+/// cannot exist: the unique index refuses a second row at the same version.
+#[tokio::test]
+async fn current_layers_matches_the_max_version_rule() {
+    let (_d, pool) = db().await;
+    let mut c = pool.acquire().await.unwrap();
+    let p = project(&mut c, "shop").await;
+    let dev = dev_env(&mut c, &p.id).await;
+    let prod = EnvRow {
+        id: id(),
+        project_id: p.id.clone(),
+        slug: "prod".to_owned(),
+        position: 1,
+    };
+    projects::environments::insert(&mut c, &prod).await.unwrap();
+    let a = key(&p.id, "A_KEY", "public");
+    let b = key(&p.id, "B_KEY", "public");
+    let other = project(&mut c, "other").await;
+    let o = key(&other.id, "A_KEY", "public");
+    for k in [&a, &b, &o] {
+        keys::insert(&mut c, k).await.unwrap();
+    }
+    let tomb = |k: &str, env: Option<&str>, v: u32| NewValue {
+        tombstone: true,
+        ..value(k, env, v)
+    };
+    for v in [
+        value(&a.id, None, 2),
+        value(&a.id, None, 1),
+        value(&a.id, None, 3),
+        tomb(&a.id, Some(&dev.id), 1),
+        value(&a.id, Some(&dev.id), 2),
+        value(&a.id, Some(&prod.id), 1),
+        tomb(&a.id, Some(&prod.id), 2),
+        tomb(&b.id, None, 1),
+        value(&b.id, Some(&prod.id), 4),
+        value(&b.id, Some(&prod.id), 2),
+        value(&o.id, None, 9),
+    ] {
+        values::insert(&mut c, &v).await.unwrap();
+    }
+    // No tie: the same layer and version twice is refused.
+    assert!(
+        values::insert(&mut c, &value(&a.id, None, 3))
+            .await
+            .is_err()
+    );
+
+    let want: Vec<(String, String, Option<String>, i64, bool)> = sqlx::query_as(
+        "SELECT v.id, v.key_id, v.env_id, v.version, v.tombstone FROM vault_values v \
+         JOIN vault_keys k ON k.id = v.key_id \
+         WHERE k.project_id = ?1 AND v.version = ( \
+             SELECT MAX(w.version) FROM vault_values w WHERE w.key_id = v.key_id \
+               AND COALESCE(w.env_id, '') = COALESCE(v.env_id, '')) \
+         ORDER BY v.id",
+    )
+    .bind(&p.id)
+    .fetch_all(&mut *c)
+    .await
+    .unwrap();
+    let mut got: Vec<(String, String, Option<String>, i64, bool)> =
+        values::current_layers(&mut c, &p.id, None, None, false)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.id, r.key_id, r.env_id, i64::from(r.version), r.tombstone))
+            .collect();
+    got.sort();
+    assert_eq!(got, want);
+    let tops: Vec<(i64, bool)> = got.iter().map(|g| (g.3, g.4)).collect();
+    assert_eq!(tops.len(), 5, "{tops:?}");
+    assert!(tops.contains(&(3, false)) && tops.contains(&(2, true)));
+    assert!(tops.contains(&(1, true)) && tops.contains(&(4, false)));
+}
