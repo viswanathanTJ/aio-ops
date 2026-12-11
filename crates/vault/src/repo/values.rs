@@ -370,8 +370,12 @@ pub async fn current_layers(
     .bind(key_id)
     .fetch_one(db)
     .await?;
-    let wire: Vec<Wire> =
-        serde_json::from_str(&json).map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
+    // A serde error can quote the row it failed on: log and return a fixed
+    // message, never the error's text.
+    let wire: Vec<Wire> = serde_json::from_str(&json).map_err(|_| {
+        tracing::error!("vault layers: the JSON row did not parse");
+        sqlx::Error::Decode("vault layers: the JSON row did not parse".into())
+    })?;
     drop(json);
     let mut rows = wire
         .into_iter()
@@ -430,4 +434,20 @@ fn unhex(s: &str) -> Result<Vec<u8>, sqlx::Error> {
             _ => Err(sqlx::Error::Decode("bad hex digit".into())),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unhex;
+
+    #[test]
+    fn unhex_decodes_sqlite_hex_and_refuses_the_rest() {
+        assert_eq!(unhex("").unwrap(), Vec::<u8>::new());
+        assert_eq!(unhex("00FF7f0a").unwrap(), vec![0x00, 0xff, 0x7f, 0x0a]);
+        assert_eq!(unhex("aBcD").unwrap(), vec![0xab, 0xcd]);
+        assert!(unhex("ABC").is_err(), "odd length");
+        assert!(unhex("0G").is_err(), "non-hex digit");
+        assert!(unhex("zz").is_err(), "non-hex digits");
+        assert!(unhex("é0").is_err(), "non-ASCII");
+    }
 }
