@@ -118,7 +118,7 @@ jobs:
           docker version --format '{{.Server.Version}}'
           stat -fc %T /sys/fs/cgroup | grep -qx cgroup2fs
           zig version
-          cargo zigbuild --version
+          cargo-zigbuild --version
           rustup target list --installed | grep -qx x86_64-unknown-linux-musl
           df -h "$RUNNER_TEMP" .
       - run: make m4-backup-test
