@@ -250,7 +250,10 @@ fn runtime() -> Result<&'static tokio::runtime::Runtime, EngineError> {
 }
 
 /// The workspace reqwest (rustls, no built-in provider) with ring installed
-/// as the process provider first, and with timeouts (R-HTTP).
+/// as the process provider first, and with timeouts (R-HTTP). Redirects are
+/// never followed: netguard checked only the configured host, so a 3xx to
+/// another address (link-local metadata, a private service) would bypass
+/// it. A 3xx comes back as an error response, redacted like any other.
 fn http_transport(opts: &HttpOptions) -> Result<HttpTransporter, EngineError> {
     // Err means a provider is installed already; only ring is linked.
     // rustls 0.23.48 deprecates the ring default provider (no post-quantum
@@ -260,6 +263,7 @@ fn http_transport(opts: &HttpOptions) -> Result<HttpTransporter, EngineError> {
     let client = reqwest::Client::builder()
         .connect_timeout(opts.connect_timeout)
         .timeout(opts.timeout)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| EngineError::io(format!("building the HTTP client failed: {e}")))?;
     Ok(HttpTransporter::new(ReqwestTransport::new(client)))
@@ -646,6 +650,87 @@ mod tests {
                 took >= Duration::from_millis(1400) && took < Duration::from_secs(10),
                 "took {took:?}"
             );
+        }
+    }
+
+    /// Serves every connection with `response` after reading the request
+    /// head, counting connections.
+    fn serve(listener: TcpListener, response: String, hits: Arc<AtomicUsize>) {
+        use std::io::{Read as _, Write as _};
+        std::thread::spawn(move || {
+            for c in listener.incoming() {
+                let Ok(mut c) = c else { continue };
+                hits.fetch_add(1, Ordering::SeqCst);
+                let mut buf = Vec::new();
+                let mut b = [0u8; 1024];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match c.read(&mut b) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                let _ = c.write_all(response.as_bytes());
+            }
+        });
+    }
+
+    /// I4: a destination that answers with a redirect (here to a second
+    /// local server standing in for 169.254.169.254) is not followed: the
+    /// call fails and the redirect target sees no request. The error text
+    /// is redacted like any other (no query string of the `Location`).
+    #[test]
+    fn redirects_are_not_followed() {
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_port = target.local_addr().unwrap().port();
+        let target_hits = Arc::new(AtomicUsize::new(0));
+        serve(
+            target,
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+            target_hits.clone(),
+        );
+        let marker = format!("redirect-body-{}", "m".repeat(8));
+        let sig = format!("X-Amz-Signature={}", "f".repeat(16));
+        let redirect = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = redirect.local_addr().unwrap().port();
+        serve(
+            redirect,
+            format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{target_port}/latest/meta-data/?{sig}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{marker}",
+                marker.len()
+            ),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let opts = HttpOptions {
+            connect_timeout: Duration::from_secs(2),
+            timeout: Duration::from_secs(5),
+            retries: 0,
+        };
+        for cfg in [
+            DestinationConfig::WebDav {
+                endpoint: format!("http://127.0.0.1:{port}/").parse().unwrap(),
+                root: "/r".into(),
+                user: "u".into(),
+                password: SecretString::from("p".repeat(3)),
+            },
+            DestinationConfig::S3 {
+                endpoint: format!("http://127.0.0.1:{port}").parse().unwrap(),
+                region: "us-east-1".into(),
+                bucket: "b".into(),
+                prefix: String::new(),
+                access_key: SecretString::from("a".repeat(3)),
+                secret_key: SecretString::from("s".repeat(3)),
+            },
+        ] {
+            let be = backend(operator_with(&cfg, tmp.path(), &opts).unwrap()).unwrap();
+            let r = be.list_with_size(FileType::Snapshot);
+            assert_eq!(
+                target_hits.load(Ordering::SeqCst),
+                0,
+                "the redirect was followed"
+            );
+            let text = EngineError::from_rustic(&r.unwrap_err()).to_string();
+            assert!(!text.contains(&sig), "redirect query in {text}");
         }
     }
 
