@@ -129,13 +129,15 @@ uninstall_m3() { :; }
 # --remove-managed: local repositories it owns stay under /var/backups/aio-ops.
 # Safe to run again; under the caller's ERR trap every command must succeed.
 uninstall_m4() {
-	rm -f "$UNIT_DIR/aio-ops-agent.service.d/40-m4-backup.conf" "$UNIT_DIR/aio-ops-server.service.d/40-m4-backup.conf"
+	# The user first: userdel fails while a worker still runs, and then
+	# nothing has been removed yet.
 	if [ "$REMOVE_MANAGED" -eq 1 ] && getent passwd aio-ops-backup >/dev/null 2>&1; then
 		userdel aio-ops-backup
 	fi
 	if [ "$REMOVE_MANAGED" -eq 1 ] && getent group aio-ops-backup >/dev/null 2>&1; then
 		groupdel aio-ops-backup
 	fi
+	rm -f "$UNIT_DIR/aio-ops-agent.service.d/40-m4-backup.conf" "$UNIT_DIR/aio-ops-server.service.d/40-m4-backup.conf"
 }
 # <<< M4 uninstall
 

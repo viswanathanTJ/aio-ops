@@ -564,7 +564,7 @@ sudo aio-ops backup snapshots                   # snapshots the server knows of
 **Recovery.** You need the recovery kit file: it names the repositories and
 holds the repository password.
 `sudo aio-ops backup recover --kit kit.txt --to /root/restore` restores the
-latest snapshot. It needs neither the server nor the agent, and it asks for the
+latest snapshot into an empty or new directory. It needs neither the server nor the agent, and it asks for the
 destination's credentials on the terminal. It then prints how to put
 `aio-ops.db` back. Plain restic (0.17 or later) works too, with the kit's
 password:
@@ -574,7 +574,7 @@ restic -r /var/backups/aio-ops/aio-ops snapshots
 restic -r /var/backups/aio-ops/aio-ops restore latest --target /root/restore
 ```
 
-`--target` must be an empty directory. The database comes back under
+The database comes back under
 `var/lib/aio-ops/self-copy/<job>/aio-ops.db`. Stop the server, copy it to
 `/var/lib/aio-ops/aio-ops.db` (owner `aio-ops`) and start the server
 again.

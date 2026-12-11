@@ -358,6 +358,7 @@ async fn job(a: JobArgs) -> Res<ExitCode> {
     let _ = writeln!(r, "done {done}");
     let _ = writeln!(r, "captured {captured}");
     let _ = writeln!(r, "cmdline_hits {hits}");
+    let _ = writeln!(r, "worker_pid {}", pid.unwrap_or(0));
     let _ = writeln!(r, "elapsed_ms {}", elapsed.as_millis());
     for (id, o) in &results {
         let o = match o {

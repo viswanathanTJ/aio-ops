@@ -70,7 +70,7 @@ cleanup() {
   set +e
   if [[ -z ${M4_KEEP:-} ]]; then
     # Files the container made belong to its users: remove them from inside.
-    "$CT" exec "$NAME" rm -rf /srv/fixture/* /var/backups/aio-ops/* >/dev/null 2>&1
+    "$CT" exec "$NAME" sh -c 'rm -rf /srv/fixture/* /var/backups/aio-ops/*' >/dev/null 2>&1
     "$CT" rm -f "$NAME" >/dev/null 2>&1
     rm_tree "$DATA"
     rm_tree "$CTX"
