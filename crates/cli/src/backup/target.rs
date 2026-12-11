@@ -4,16 +4,18 @@
 //! may own, swap or rename it:
 //! - `--to` is new (created with a non-recursive `mkdir`), or an existing
 //!   real directory (never a symlink) owned by us and empty;
-//! - its parent is owned by us or root and not writable by group or other,
+//! - its parent exists, and it and every ancestor up to `/` (checked with
+//!   `lstat`, the path taken as given, no `..`) is a real directory, never
+//!   a symlink, owned by us or root and not writable by group or other
 //!   unless it is sticky (as `/tmp`), so nobody else can rename or replace
-//!   `--to` once checked;
+//!   `--to` or any directory above it once checked;
 //! - it is opened `O_DIRECTORY|O_NOFOLLOW` and made 0700 through that fd,
 //!   and the engine opens it `O_NOFOLLOW` again.
 
-use std::fs::{self, DirBuilder};
+use std::fs;
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
@@ -75,20 +77,44 @@ fn io_failed(what: &str, p: &Path, e: &dyn std::fmt::Display) -> RecoverError {
     RecoverError::Failed(format!("cannot {what} {}: {e}", p.display()))
 }
 
-/// The parent dir of `to` (`.` for a bare name).
-fn parent_of(to: &Path) -> PathBuf {
-    match to.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-        _ => PathBuf::from("."),
+/// Checks every directory above `to`, from `/` down to its parent, with
+/// `lstat` (a relative `to` is taken from the current dir, which the kernel
+/// reports without symlinks). Nothing is resolved first: a symlink anywhere
+/// in the chain is refused, as is a `..` component.
+fn check_ancestors(to: &Path) -> Result<(), RecoverError> {
+    if to.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(refuse(to, "has a `..` component"));
     }
-}
-
-fn check_parent(to: &Path, parent: &Path) -> Result<(), RecoverError> {
-    let m = fs::metadata(parent).map_err(|e| io_failed("inspect", parent, &e))?;
-    if !m.is_dir() {
+    let abs = if to.is_absolute() {
+        to.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| io_failed("find", Path::new("."), &e))?
+            .join(to)
+    };
+    let Some(parent) = abs.parent() else {
         return Err(refuse(to, "is not inside a directory"));
+    };
+    let euid = euid();
+    let mut cur = PathBuf::new();
+    for c in parent.components() {
+        cur.push(c);
+        let m = match fs::symlink_metadata(&cur) {
+            Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(refuse(to, "is in a directory that does not exist"));
+            }
+            Err(e) => return Err(io_failed("inspect", &cur, &e)),
+        };
+        if m.file_type().is_symlink() {
+            return Err(refuse(to, "is below a symbolic link"));
+        }
+        if !m.is_dir() {
+            return Err(refuse(to, "is not inside a directory"));
+        }
+        parent_verdict(m.uid(), m.permissions().mode(), euid).map_err(|why| refuse(to, why))?;
     }
-    parent_verdict(m.uid(), m.permissions().mode(), euid()).map_err(|why| refuse(to, why))
+    Ok(())
 }
 
 fn check_existing(to: &Path, m: &fs::Metadata) -> Result<(), RecoverError> {
@@ -107,23 +133,12 @@ fn check_existing(to: &Path, m: &fs::Metadata) -> Result<(), RecoverError> {
     existing_verdict(&e, euid()).map_err(|why| refuse(to, why))
 }
 
-/// Checks `--to` without changing anything. A missing parent is checked at
-/// its nearest existing ancestor.
+/// Checks `--to` without changing anything.
 ///
 /// # Errors
 /// `Usage` when `--to` is refused.
 pub fn check(to: &Path) -> Result<(), RecoverError> {
-    let mut parent = parent_of(to);
-    while !parent.exists() {
-        match parent.parent() {
-            Some(p) if !p.as_os_str().is_empty() => parent = p.to_path_buf(),
-            _ => {
-                parent = PathBuf::from(".");
-                break;
-            }
-        }
-    }
-    check_parent(to, &parent)?;
+    check_ancestors(to)?;
     match fs::symlink_metadata(to) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(io_failed("inspect", to, &e)),
@@ -137,15 +152,6 @@ pub fn check(to: &Path) -> Result<(), RecoverError> {
 /// `Usage` when `--to` is refused; `Failed` on I/O errors.
 pub fn prepare(to: &Path) -> Result<(), RecoverError> {
     check(to)?;
-    let parent = parent_of(to);
-    if !parent.exists() {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&parent)
-            .map_err(|e| io_failed("create", &parent, &e))?;
-    }
-    check_parent(to, &parent)?;
     match rustix::fs::mkdir(to, Mode::from_raw_mode(0o700)) {
         Ok(()) => {}
         Err(Errno::EXIST) => {
@@ -220,6 +226,7 @@ mod tests {
     #[test]
     fn prepare_creates_or_claims_and_refuses_symlinks() {
         let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join("a")).unwrap();
         let new = tmp.path().join("a").join("b");
         prepare(&new).unwrap();
         assert_eq!(
@@ -246,6 +253,48 @@ mod tests {
             fs::metadata(&outside).unwrap().permissions().mode() & 0o777,
             0o755,
             "chmod went through the symlink"
+        );
+    }
+
+    /// M6: the whole chain above `--to` is checked with `lstat`: a missing
+    /// parent, a symlinked ancestor, an ancestor others can write (not
+    /// sticky) and a `..` component are refused, and nothing is created.
+    #[test]
+    fn every_ancestor_is_checked() {
+        let usage = |r: Result<(), RecoverError>| matches!(r, Err(RecoverError::Usage(_)));
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+
+        let missing = root.join("nope").join("to");
+        assert!(usage(check(&missing)), "missing parent");
+        assert!(usage(prepare(&missing)), "missing parent");
+        assert!(!root.join("nope").exists(), "the parent was created");
+
+        let real = root.join("real");
+        fs::create_dir(&real).unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&real, root.join("link")).unwrap();
+        let via_link = root.join("link").join("to");
+        assert!(usage(prepare(&via_link)), "symlinked parent");
+        fs::create_dir(real.join("deep")).unwrap();
+        let deep_link = root.join("link").join("deep").join("to");
+        assert!(usage(prepare(&deep_link)), "symlinked ancestor");
+        assert!(!real.join("to").exists() && !real.join("deep").join("to").exists());
+
+        let open = root.join("open");
+        fs::create_dir_all(open.join("inner")).unwrap();
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+        fs::set_permissions(open.join("inner"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            usage(prepare(&open.join("inner").join("to"))),
+            "writable grandparent"
+        );
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o1777)).unwrap();
+        prepare(&open.join("inner").join("to")).unwrap();
+
+        assert!(
+            usage(check(&real.join("..").join("real").join("x"))),
+            "`..`"
         );
     }
 }
