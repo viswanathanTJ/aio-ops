@@ -110,10 +110,17 @@ fn validate_start(start: &WorkerStart) -> Result<(), AgentError> {
     if start.nonce.expose().len() != 32 {
         return Err(AgentError::BadRequest("nonce must be 32 bytes".to_owned()));
     }
-    let self_data = start
-        .sources
-        .iter()
-        .any(|s| matches!(s, Source::SelfData { .. }));
+    let mut self_data = false;
+    for s in &start.sources {
+        if let Source::SelfData { job_id } = s {
+            if *job_id != start.job_id {
+                return Err(AgentError::BadRequest(
+                    "a SelfData source must name the job itself".to_owned(),
+                ));
+            }
+            self_data = true;
+        }
+    }
     if start.include_local_key && !self_data {
         return Err(AgentError::BadRequest(
             "include_local_key needs a SelfData source".to_owned(),
@@ -300,6 +307,13 @@ mod tests {
                 w.include_local_key = true;
             }),
             "include_local_key needs a SelfData source",
+        );
+        bad(
+            with(&|w| {
+                w.kind = WorkerKind::Backup;
+                w.sources = vec![self_data("JX")];
+            }),
+            "a SelfData source must name the job itself",
         );
         // Validation comes before Busy, as in the agent.
         let BackupOp::WorkerStart(mut w) = start("JW") else {
