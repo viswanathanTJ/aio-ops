@@ -61,6 +61,8 @@ struct Recorder {
     down: std::sync::atomic::AtomicBool,
     /// When set, `WorkerStart` gets a reply of the wrong kind.
     odd_start: std::sync::atomic::AtomicBool,
+    /// When set, this destination is deleted as `WorkerStart` arrives.
+    delete_on_start: Mutex<Option<(SqlitePool, String)>>,
     /// How many `StagingRemove` calls still get `job_running` (the real
     /// agent frees a job's slot only on its next watch tick).
     staging_busy: AtomicUsize,
@@ -127,6 +129,11 @@ impl AgentPort for Recorder {
                     let _ = std::fs::remove_dir_all(dir);
                 }
                 BackupOp::WorkerStart(_) => {
+                    let gone = self.delete_on_start.lock().unwrap().take();
+                    if let Some((db, id)) = gone {
+                        let mut c = db.acquire().await.unwrap();
+                        destinations::delete(&mut c, &id).await.unwrap();
+                    }
                     if self.odd_start.load(Ordering::SeqCst) {
                         return Ok(BackupResult::Done);
                     }
@@ -249,6 +256,7 @@ async fn setup() -> T {
         refuse_start: Mutex::new(None),
         down: std::sync::atomic::AtomicBool::new(false),
         odd_start: std::sync::atomic::AtomicBool::new(false),
+        delete_on_start: Mutex::new(None),
         staging_busy: AtomicUsize::new(0),
     });
     let mut ctx = RunCtx::new(
@@ -1498,4 +1506,23 @@ async fn a_destination_deleted_mid_run_is_skipped() {
     let s = snaps(&t).await;
     assert!(s.iter().any(|s| s.restic_id == keep_a));
     assert!(s.iter().all(|s| s.destination_id != b));
+}
+
+/// M9 on the fail path: a run that fails after a destination was deleted
+/// mid-run fails cleanly with its own error, not a foreign-key error.
+#[tokio::test]
+async fn a_failing_run_skips_a_deleted_destination() {
+    let t = setup().await;
+    let a = add_local(&t.st.db, "aio-ops", "local-default").await;
+    let b = add_local(&t.st.db, "extra", "Second disk").await;
+    *t.rec.delete_on_start.lock().unwrap() = Some((t.st.db.clone(), b.clone()));
+    t.rec.odd_start.store(true, Ordering::SeqCst);
+    let run_id = queue(&t, RunTrigger::Manual).await;
+    assert_eq!(run::execute(&t.ctx, &run_id).await, RunState::Failed);
+    let run = get_run(&t, &run_id).await;
+    let err = run.error.unwrap_or_default();
+    assert!(err.contains("unexpected reply"), "{err}");
+    let d = run_dests(&t, &run_id).await;
+    assert_eq!(d[&a].state, DestState::Failed);
+    assert!(!d.contains_key(&b));
 }
