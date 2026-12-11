@@ -12,9 +12,9 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use aio_ops_proto::backup::{Source, WorkerKind, WorkerStart};
+use aio_ops_proto::backup::{WorkerKind, WorkerStart};
 
-use super::dirs::Bases;
+use super::dirs::SelfBind;
 
 /// The worker's system user and group.
 pub const WORKER_USER: &str = "aio-ops-backup";
@@ -22,9 +22,10 @@ pub const WORKER_USER: &str = "aio-ops-backup";
 pub const CACHE_DIR: &str = "/var/cache/aio-ops/backup";
 /// The server's worker socket, the only socket bound in.
 pub const SERVER_SOCKET: &str = "/run/aio-ops-server/backup.sock";
-/// The config file a `SelfData` source binds.
+/// Where the worker sees the config of a `SelfData` source.
 pub const CONFIG_TOML: &str = "/etc/aio-ops/config.toml";
-/// The local key, bound only with `include_local_key`.
+/// Where the worker sees the local key (a copy the agent made in the sealed
+/// job dir), bound only with `include_local_key`.
 pub const LOCAL_KEY: &str = "/var/lib/aio-ops/local.key";
 /// The server-made database copy inside `self-copy/<job>/`.
 pub const SELF_COPY_DB: &str = "aio-ops.db";
@@ -151,6 +152,9 @@ pub struct Resolved {
     pub deny_candidates: Vec<PathBuf>,
     /// CPUs the worker may use (at most [`MAX_CPUS`]).
     pub cpus: Vec<u32>,
+    /// The read-only binds of a `SelfData` source, as checked by
+    /// [`super::dirs::seal_self_copy`]: (host path, worker path).
+    pub self_binds: Vec<SelfBind>,
 }
 
 /// `aio-ops-backup-<job_id lowercase>.service`.
@@ -170,36 +174,6 @@ fn path_str(p: &Path) -> String {
 fn bind(p: &Path, ignore_missing: bool) -> BindMount {
     let p = path_str(p);
     (p.clone(), p, ignore_missing, MS_REC)
-}
-
-/// The `SelfData` job ids of the request, deduplicated, in order.
-fn self_data_jobs(start: &WorkerStart) -> Vec<&str> {
-    let mut seen = BTreeSet::new();
-    start
-        .sources
-        .iter()
-        .filter_map(|s| match s {
-            Source::SelfData { job_id } => Some(job_id.as_str()),
-            Source::Path(_) => None,
-        })
-        .filter(|j| seen.insert(*j))
-        .collect()
-}
-
-/// The read-only binds of the `SelfData` sources.
-fn self_data_binds(start: &WorkerStart, bases: &Bases) -> Vec<PathBuf> {
-    let jobs = self_data_jobs(start);
-    let mut out: Vec<PathBuf> = jobs
-        .iter()
-        .map(|j| bases.self_copy.join(j).join(SELF_COPY_DB))
-        .collect();
-    if !jobs.is_empty() {
-        out.push(PathBuf::from(CONFIG_TOML));
-        if start.include_local_key {
-            out.push(PathBuf::from(LOCAL_KEY));
-        }
-    }
-    out
 }
 
 /// Deny paths strictly beneath a bound source, sorted and deduplicated.
@@ -224,8 +198,8 @@ fn masks(resolved: &Resolved) -> Vec<PathBuf> {
 /// systemd cannot create a mount point inside an inaccessible path, so such
 /// a request is refused up front.
 #[must_use]
-pub fn masks_cover_fixed_binds(start: &WorkerStart, resolved: &Resolved, bases: &Bases) -> bool {
-    let mut fixed = self_data_binds(start, bases);
+pub fn masks_cover_fixed_binds(resolved: &Resolved) -> bool {
+    let mut fixed: Vec<PathBuf> = resolved.self_binds.iter().map(|b| b.1.clone()).collect();
     fixed.push(PathBuf::from(SERVER_SOCKET));
     fixed.push(PathBuf::from(CACHE_DIR));
     fixed.extend(REEXPOSED.iter().map(PathBuf::from));
@@ -280,12 +254,7 @@ pub fn parse_cpu_list(list: &str) -> Vec<u32> {
 /// for `/etc/ssl/private` and for deny-listed paths beneath a source,
 /// `AllowedCPUs=` (ruling R-CPU) and
 /// `/etc/ld.so.cache` among the re-exposed files.
-pub(crate) fn unit_spec(
-    start: &WorkerStart,
-    resolved: &Resolved,
-    exe: &Path,
-    bases: &Bases,
-) -> UnitSpec {
+pub(crate) fn unit_spec(start: &WorkerStart, resolved: &Resolved, exe: &Path) -> UnitSpec {
     let name = unit_name(&start.job_id);
     let (caps, runtime_secs) = match start.kind {
         WorkerKind::Backup => (CAP_DAC_READ_SEARCH, BACKUP_RUNTIME_MAX_SECS),
@@ -295,7 +264,12 @@ pub(crate) fn unit_spec(
 
     let mut ro: Vec<BindMount> = REEXPOSED.iter().map(|p| bind(Path::new(p), true)).collect();
     ro.extend(resolved.sources.iter().map(|p| bind(p, false)));
-    ro.extend(self_data_binds(start, bases).iter().map(|p| bind(p, false)));
+    ro.extend(
+        resolved
+            .self_binds
+            .iter()
+            .map(|(src, dst)| (path_str(src), path_str(dst), false, MS_REC)),
+    );
 
     let mut rw = vec![bind(Path::new(CACHE_DIR), false)];
     rw.extend(resolved.repos.iter().map(|p| bind(p, false)));
@@ -442,6 +416,7 @@ fn lines<T: std::fmt::Debug>(
 mod tests {
     use super::*;
     use aio_ops_proto::backup::LocalRepo;
+    use aio_ops_proto::backup::Source;
     use aio_ops_proto::rooted::RootedPath;
     use aio_ops_proto::secret::SecretBytes;
     use base64::Engine as _;
@@ -497,15 +472,39 @@ mod tests {
             .map(PathBuf::from)
             .collect(),
             cpus: vec![0, 1, 2, 3],
+            self_binds: Vec::new(),
         }
     }
 
-    fn bases() -> Bases {
-        Bases::default()
+    /// The binds `dirs::seal_self_copy` returns for the fixture's job.
+    fn self_binds(key: bool) -> Vec<SelfBind> {
+        let job = PathBuf::from(format!("/var/lib/aio-ops/self-copy/{JOB}"));
+        let mut b = vec![
+            (job.join(SELF_COPY_DB), job.join(SELF_COPY_DB)),
+            (CONFIG_TOML.into(), CONFIG_TOML.into()),
+        ];
+        if key {
+            b.push((job.join("local.key"), LOCAL_KEY.into()));
+        }
+        b
+    }
+
+    fn resolved_self(key: bool) -> Resolved {
+        Resolved {
+            self_binds: self_binds(key),
+            ..resolved()
+        }
     }
 
     fn spec(kind: WorkerKind, key: bool) -> UnitSpec {
-        unit_spec(&fixture(kind, key), &resolved(), Path::new(EXE), &bases())
+        unit_spec(&fixture(kind, key), &resolved_self(key), Path::new(EXE))
+    }
+
+    fn dests(spec: &UnitSpec, prop: &str) -> Vec<String> {
+        match spec.get(prop) {
+            Some(PropValue::Binds(b)) => b.iter().map(|b| b.1.clone()).collect(),
+            other => panic!("{prop}: {other:?}"),
+        }
     }
 
     fn binds(spec: &UnitSpec, prop: &str) -> Vec<String> {
@@ -539,12 +538,18 @@ mod tests {
     #[test]
     fn local_key_bound_only_when_requested() {
         let key = LOCAL_KEY.to_owned();
-        assert!(!binds(&spec(WorkerKind::Backup, false), "BindReadOnlyPaths").contains(&key));
-        assert!(binds(&spec(WorkerKind::Backup, true), "BindReadOnlyPaths").contains(&key));
+        assert!(!dests(&spec(WorkerKind::Backup, false), "BindReadOnlyPaths").contains(&key));
+        // The worker sees the key at its usual path, but the host side is
+        // the agent's copy in the sealed job dir, never the live key.
+        let with_key = spec(WorkerKind::Backup, true);
+        assert!(dests(&with_key, "BindReadOnlyPaths").contains(&key));
+        let src = binds(&with_key, "BindReadOnlyPaths");
+        assert!(!src.contains(&key));
+        assert!(src.contains(&format!("/var/lib/aio-ops/self-copy/{JOB}/local.key")));
         // Without a SelfData source neither the config nor the key is bound.
         let mut start = fixture(WorkerKind::Backup, true);
         start.sources.retain(|s| matches!(s, Source::Path(_)));
-        let u = unit_spec(&start, &resolved(), Path::new(EXE), &bases());
+        let u = unit_spec(&start, &resolved(), Path::new(EXE));
         let ro = binds(&u, "BindReadOnlyPaths");
         assert!(!ro.contains(&key));
         assert!(!ro.contains(&CONFIG_TOML.to_owned()));
@@ -623,7 +628,7 @@ mod tests {
         r.sources = vec!["/var/lib".into()];
         let mut start = fixture(WorkerKind::Backup, false);
         start.sources.retain(|s| matches!(s, Source::Path(_)));
-        let u = unit_spec(&start, &r, Path::new(EXE), &bases());
+        let u = unit_spec(&start, &r, Path::new(EXE));
         assert_eq!(
             u.get("InaccessiblePaths"),
             Some(&PropValue::Strs(vec![
@@ -634,7 +639,7 @@ mod tests {
         );
         // No deny path beneath any source: only the TLS private-key dir.
         r.sources = vec!["/srv/app".into()];
-        let u = unit_spec(&start, &r, Path::new(EXE), &bases());
+        let u = unit_spec(&start, &r, Path::new(EXE));
         assert_eq!(
             u.get("InaccessiblePaths"),
             Some(&PropValue::Strs(vec!["-/etc/ssl/private".into()]))
@@ -643,18 +648,17 @@ mod tests {
 
     #[test]
     fn masks_over_fixed_binds_are_detected() {
-        let with_self = fixture(WorkerKind::Backup, false);
-        let mut paths_only = with_self.clone();
-        paths_only.sources.retain(|s| matches!(s, Source::Path(_)));
-        let mut r = resolved();
-        assert!(!masks_cover_fixed_binds(&with_self, &r, &bases()));
+        let mut with_self = resolved_self(false);
+        let mut paths_only = resolved();
+        assert!(!masks_cover_fixed_binds(&with_self));
         // `/var` holds `/var/lib/aio-ops`, which holds the self copy.
-        r.sources = vec!["/var".into()];
-        assert!(masks_cover_fixed_binds(&with_self, &r, &bases()));
-        assert!(!masks_cover_fixed_binds(&paths_only, &r, &bases()));
+        with_self.sources = vec!["/var".into()];
+        paths_only.sources = vec!["/var".into()];
+        assert!(masks_cover_fixed_binds(&with_self));
+        assert!(!masks_cover_fixed_binds(&paths_only));
         // `/` holds `/run`, which holds the server socket.
-        r.sources = vec!["/".into()];
-        assert!(masks_cover_fixed_binds(&paths_only, &r, &bases()));
+        paths_only.sources = vec!["/".into()];
+        assert!(masks_cover_fixed_binds(&paths_only));
     }
 
     #[test]
