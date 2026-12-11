@@ -172,6 +172,10 @@ pub async fn handle(
             Ok(BackupResult::Done)
         }
         BackupOp::SelfCopyPrepare { job_id } => {
+            check_job_id(&job_id)?;
+            if st.jobs.kind(&job_id).is_some() || st.jobs.outcome(&job_id).is_some() {
+                return Err(dirs::self_copy_exists());
+            }
             dirs::prepare_self_copy(&st.bases, &job_id)?;
             Ok(BackupResult::Done)
         }
@@ -331,6 +335,13 @@ fn validate(ctx: &AgentCtx, start: &WorkerStart) -> Result<(), AgentError> {
     for src in &start.sources {
         if let Source::SelfData { job_id } = src {
             check_job_id(job_id)?;
+            // The copy is sealed for this job: one id, so a running job's
+            // dir cannot be named by another.
+            if *job_id != start.job_id {
+                return Err(AgentError::BadRequest(
+                    "a SelfData source must name the job itself".to_owned(),
+                ));
+            }
             self_data = true;
         }
     }
@@ -362,7 +373,9 @@ fn resolve_sources(roots: &AgentRoots, sources: &[Source]) -> Result<Vec<PathBuf
 
 /// The filesystem part of `WorkerStart`, run off the runtime: resolve the
 /// sources, create the local repo dirs, expand the deny paths, then resolve
-/// the sources again.
+/// the sources again. A `SelfData` source seals the server's job dir and
+/// checks its files ([`dirs::seal_self_copy`]); the unit binds only what
+/// that returns.
 ///
 /// `BindReadOnlyPaths=` follows symlinks when systemd mounts, so the unit
 /// binds the canonical paths of this last resolution (made with
@@ -374,10 +387,10 @@ fn resolve_sources(roots: &AgentRoots, sources: &[Source]) -> Result<Vec<PathBuf
 fn prepare(
     roots: &AgentRoots,
     bases: &dirs::Bases,
-    sources: &[Source],
-    repos: &[LocalRepo],
+    start: &PrepareInput,
     cpus: Vec<u32>,
 ) -> Result<Resolved, AgentError> {
+    let (sources, repos) = (&start.sources, &start.local_repos);
     let first = resolve_sources(roots, sources)?;
     let mut repo_dirs = Vec::with_capacity(repos.len());
     for r in repos {
@@ -388,16 +401,31 @@ fn prepare(
         repo_dirs.push(dirs::prepare_repo_dir(bases, root, &r.name)?);
     }
     let deny_candidates = paths::deny_candidates(Path::new("/"));
-    let sources = resolve_sources(roots, sources)?;
-    if sources != first {
+    let sources_now = resolve_sources(roots, sources)?;
+    if sources_now != first {
         return Err(paths::path_denied("changed"));
     }
+    let self_binds = if sources.iter().any(|s| matches!(s, Source::SelfData { .. })) {
+        dirs::seal_self_copy(bases, &start.job_id, start.include_local_key)?
+    } else {
+        Vec::new()
+    };
     Ok(Resolved {
-        sources,
+        sources: sources_now,
         repos: repo_dirs,
         deny_candidates,
         cpus,
+        self_binds,
     })
+}
+
+/// The parts of a `WorkerStart` the filesystem step needs (no nonce).
+#[derive(Debug, Clone)]
+struct PrepareInput {
+    job_id: String,
+    sources: Vec<Source>,
+    local_repos: Vec<LocalRepo>,
+    include_local_key: bool,
 }
 
 /// A pipe holding `hex(nonce)` and a newline, write end closed; returns the
@@ -432,15 +460,19 @@ async fn worker_start(ctx: &AgentCtx, start: WorkerStart) -> Result<BackupResult
     }
 
     let (roots, bases, cpus) = (ctx.roots.clone(), st.bases.clone(), st.cpus.clone());
-    let (sources, repos) = (start.sources.clone(), start.local_repos.clone());
-    let resolved =
-        tokio::task::spawn_blocking(move || prepare(&roots, &bases, &sources, &repos, cpus))
-            .await
-            .map_err(|e| AgentError::Internal(format!("worker prepare: {e}")))??;
-    if unit_spec::masks_cover_fixed_binds(&start, &resolved, &st.bases) {
+    let input = PrepareInput {
+        job_id: start.job_id.clone(),
+        sources: start.sources.clone(),
+        local_repos: start.local_repos.clone(),
+        include_local_key: start.include_local_key,
+    };
+    let resolved = tokio::task::spawn_blocking(move || prepare(&roots, &bases, &input, cpus))
+        .await
+        .map_err(|e| AgentError::Internal(format!("worker prepare: {e}")))??;
+    if unit_spec::masks_cover_fixed_binds(&resolved) {
         return Err(paths::path_denied("overlaps_sandbox"));
     }
-    let spec = unit_spec(&start, &resolved, &exe, &st.bases);
+    let spec = unit_spec(&start, &resolved, &exe);
     let stdin = nonce_pipe(start.nonce.expose())?;
     let job_id = start.job_id.clone();
     drop(start);
