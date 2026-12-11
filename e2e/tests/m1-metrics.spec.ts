@@ -58,7 +58,11 @@ test('metrics_page_charts_and_disks', async ({ page, server, agent }) => {
   const owner = await ensureOwner(page, server);
   await agent.start();
   await signIn(page, owner);
-  await waitForDisks(page, (d) => hasRootDisk(d) && d.some((x) => x.mount === '/mnt/data'));
+  // `/` must be the default scenario's (not a cached disk_full answer, which is over 90 % used).
+  await waitForDisks(
+    page,
+    (d) => hasRootDisk(d) && d.some((x) => x.mount === '/mnt/data') && d.some((x) => x.mount === '/' && x.used_pct < 90)
+  );
   await openMetrics(page);
 
   for (const title of CHART_TITLES) {
