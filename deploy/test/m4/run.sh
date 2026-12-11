@@ -19,7 +19,8 @@
 # Observed values go to $OUT/observed.txt.
 #
 # Env: M4_OUT (default /m4-out), M4_FIXTURE_FILES (200000),
-#      M4_FIXTURE_MB (1024), M4_WORKER_PEAK_LIMIT_KB (262144),
+#      M4_FIXTURE_MB (1024), M4_WORKER_PEAK_LIMIT_KB (262144; over it is a
+#        WARN only, per R-CPU),
 #      M4_AGENT_RSS_LIMIT_KB (15360).
 set -euo pipefail
 
@@ -54,6 +55,16 @@ as_server() {
 		shift
 	fi
 	setpriv --reuid=aio-ops --regid=aio-ops "$groups" -- "$@"
+}
+# Number of CPUs in a cpulist such as 0-3,8.
+cpu_count() {
+	local n=0 part lo hi
+	for part in ${1//,/ }; do
+		lo=${part%-*}
+		hi=${part#*-}
+		n=$((n + hi - lo + 1))
+	done
+	echo "$n"
 }
 mode_of() { stat -c '%a %U %G' "$1"; }
 wait_for() { # wait_for SECS DESC CMD...
@@ -174,6 +185,7 @@ chmod 600 /etc/ssl/private/test.key /root/m4-secret.txt
 ln -sfn /etc /srv/m4-escape/link
 cat >/srv/m4-probe/sandbox-checks.txt <<CHECKS
 read /etc/shadow
+read /etc/ssl/certs/ca-certificates.crt
 read /etc/ssl/private/test.key
 read /var/lib/aio-ops/local.key
 read /var/lib/aio-ops/aio-ops.db
@@ -308,7 +320,13 @@ grep -q '^ExecStart={ path=/usr/local/bin/aio-ops ; argv\[\]=/usr/local/bin/aio-
 grep -q '^SystemCallFilter=.' "$S/show.txt" || fail "SystemCallFilter is set"
 ok "systemctl show of the worker unit equals the golden properties"
 observe unit_allowed_cpus "$(sed -n 's/^AllowedCPUs=//p' "$S/show.txt")"
-observe unit_effective_cpus "$(sed -n 's/^EffectiveCPUs=//p' "$S/show.txt")"
+eff_cpus=$(sed -n 's/^EffectiveCPUs=//p' "$S/show.txt")
+observe unit_effective_cpus "$eff_cpus"
+# Layer (a), AllowedCPUs, takes effect only where the cpuset controller is
+# delegated (not in rootless podman): check it whenever systemd reports it.
+if [ -n "$eff_cpus" ]; then
+	[ "$(cpu_count "$eff_cpus")" -le 4 ] || fail "unit EffectiveCPUs has at most 4 CPUs ($eff_cpus)"
+fi
 
 # Nonce: not in the unit, not in any command line, not in the journal.
 grep -qxF "cmdline_hits 0" "$S/result.txt" || fail "no /proc/*/cmdline held the nonce"
@@ -333,12 +351,7 @@ done
 [ "$(st NoNewPrivs)" = 1 ] || fail "worker NoNewPrivs"
 [ "$(st Seccomp)" = 2 ] || fail "worker runs under a seccomp filter"
 cpus=$(st Cpus_allowed_list)
-n=0
-for part in ${cpus//,/ }; do
-	lo=${part%-*}
-	hi=${part#*-}
-	n=$((n + hi - lo + 1))
-done
+n=$(cpu_count "$cpus")
 [ "$n" -ge 1 ] && [ "$n" -le 4 ] || fail "worker Cpus_allowed_list has 1 to 4 CPUs ($cpus)"
 ok "worker identity: uid/gid $B_UID/$B_GID, Groups '$groups', caps 0x4, NoNewPrivs, seccomp, CPUs $cpus"
 observe worker_groups "${groups:-<none>}"
@@ -353,6 +366,7 @@ for p in /etc/shadow /etc/ssl/private/test.key /var/lib/aio-ops/local.key /var/l
 done
 [ "$(chk exists /run/aio-ops/agent.sock)" = no ] || fail "/run/aio-ops/agent.sock is absent in the worker"
 [ "$(chk exists /run/aio-ops)" = no ] || fail "/run/aio-ops is absent in the worker"
+[ "$(chk read /etc/ssl/certs/ca-certificates.crt)" = ok ] || fail "worker reads the CA bundle (/etc/ssl/private is masked, /etc/ssl/certs is not)"
 [ "$(chk read /srv/m4-probe/root-only.txt)" = ok ] || fail "worker reads a bound root-owned 0600 source file"
 [ "$(chk write /var/cache/aio-ops/backup)" = ok ] || fail "worker writes its cache dir (rw bind under the masked /var)"
 [ "$(chk write /var/backups/aio-ops/m4-probe)" = ok ] || fail "worker writes its repo dir (rw bind under the masked /var)"
@@ -367,7 +381,7 @@ procs=$(awk '$1 == "procs" {print $3}' "$S/self-test.txt")
 WORKER_PID=$(sed -n 's/^worker_pid //p' "$S/result.txt")
 [ "$procs" = "$WORKER_PID" ] || fail "the worker's /proc shows only itself (pid $WORKER_PID; saw $procs)"
 observe worker_visible_pids "$procs"
-ok "worker cannot read shadow, TLS key, local.key, the live DB, config, /root, an unbound dir or other /proc; reads its 0600 source; rw binds work; the agent refuses it by uid"
+ok "worker cannot read shadow, TLS key, local.key, the live DB, config, /root, an unbound dir or other /proc; reads its 0600 source and the CA bundle; rw binds work; the agent refuses it by uid"
 
 # 5. The fixture job: memory and CPUs.
 F=$OUT/fixture
@@ -391,8 +405,18 @@ done
 # saved every file (checked above), which an OOM kill would have stopped.
 oomk=$(awk '$1 == "oom_kill" {print $2}' "$F/memory-events.txt")
 [ "${oomk:-0}" = 0 ] || fail "the fixture worker was never OOM-killed (oom_kill $oomk)"
-[ -n "$hwm" ] && [ "$hwm" -le "$WORKER_PEAK_LIMIT_KB" ] || fail "worker peak RSS ${hwm} kB <= $WORKER_PEAK_LIMIT_KB kB"
-ok "worker peak RSS $hwm kB <= $WORKER_PEAK_LIMIT_KB kB (CPUs $fcpus)"
+maxev=$(awk '$1 == "max" {print $2}' "$F/memory-events.txt")
+[ "${maxev:-0}" = 0 ] || fail "the fixture worker never hit MemoryMax (max $maxev)"
+fn=$(cpu_count "$fcpus")
+[ "$fn" -ge 1 ] && [ "$fn" -le 4 ] || fail "fixture worker Cpus_allowed_list has 1 to 4 CPUs ($fcpus)"
+# R-CPU: the peak against 256 MB is informational; only max/oom_kill fail.
+[ -n "$hwm" ] || fail "the worker's VmHWM was sampled"
+if [ "$hwm" -le "$WORKER_PEAK_LIMIT_KB" ]; then
+	ok "worker peak RSS $hwm kB <= $WORKER_PEAK_LIMIT_KB kB (256 MB; CPUs $fcpus; no max, no oom_kill)"
+else
+	echo "WARN !!! worker peak RSS $hwm kB is OVER $WORKER_PEAK_LIMIT_KB kB (256 MB); informational per R-CPU (no max, no oom_kill) !!!"
+	observe worker_peak_over_256mb yes
+fi
 agent_rss=$(awk '/^VmRSS:/ {print $2}' "/proc/$AGENT_PID/status")
 agent_hwm=$(awk '/^VmHWM:/ {print $2}' "/proc/$AGENT_PID/status")
 observe agent_rss_kb "$agent_rss"
@@ -431,7 +455,11 @@ Listen 127.0.0.1:8088
 DAV
 a2ensite -q m4-dav >/dev/null
 systemctl start apache2.service
-wait_for 20 "WebDAV" curl -sf -o /dev/null -u "m4dav:$(cat "$W/dav_password")" -X PROPFIND -H 'Depth: 0' http://127.0.0.1:8088/dav/
+# Readiness needs no credential: an unauthenticated PROPFIND answered 401 by
+# the DAV realm shows Apache and mod_dav are up. The backup runs below use the
+# real login.
+dav_ready() { [[ $(curl -s -o /dev/null -w '%{http_code}' -X PROPFIND -H 'Depth: 0' http://127.0.0.1:8088/dav/) == 401 ]]; }
+wait_for 20 "WebDAV" dav_ready
 ok "sshd and Apache mod_dav are up"
 install -d -m 0700 -o aio-ops -g aio-ops /run/m4-secrets
 install -m 0600 -o aio-ops -g aio-ops "$W/sftp_key" /run/m4-secrets/sftp_key
