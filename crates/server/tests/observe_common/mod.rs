@@ -79,7 +79,19 @@ pub struct ApiEnv {
 }
 
 pub async fn api_env() -> ApiEnv {
+    api_env_with(|_| {}).await
+}
+
+/// Like [`api_env`], but `metrics.db` is a directory, so startup soft-fails
+/// and the metrics store never opens.
+pub async fn api_env_without_metrics_db() -> ApiEnv {
+    api_env_with(|dir| std::fs::create_dir(dir.join("metrics.db")).unwrap()).await
+}
+
+/// [`api_env`] with `prepare` run on the data dir before startup.
+async fn api_env_with(prepare: impl FnOnce(&Path)) -> ApiEnv {
     let dir = tempfile::tempdir().unwrap();
+    prepare(dir.path());
     let clock = FakeClock::new();
     let cfg = common::config(dir.path(), URL);
     let agent = FakeAgent::start(&cfg.agent_socket);

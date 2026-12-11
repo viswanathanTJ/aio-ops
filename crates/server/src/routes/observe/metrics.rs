@@ -124,18 +124,32 @@ pub struct MetricsSummary {
     pub guard_active: bool,
 }
 
-/// Fresh latest values: older than 3 host intervals means no value.
+/// Fresh latest values: older than 3 host intervals means no value, and so
+/// does a sample more than one interval in the future (taken before the
+/// clock stepped back).
 struct Fresh<'a> {
     m: &'a MetricsHandle,
     now: i64,
     max_age: i64,
+    max_ahead: i64,
     newest: Option<i64>,
 }
 
-impl Fresh<'_> {
+impl<'a> Fresh<'a> {
+    fn new(m: &'a MetricsHandle, now: i64) -> Self {
+        let interval = m.host_interval_s();
+        Self {
+            m,
+            now,
+            max_age: FRESH_INTERVALS * interval,
+            max_ahead: interval,
+            newest: None,
+        }
+    }
+
     async fn get(&mut self, key: &str) -> Option<f32> {
         let (ts, v) = self.m.latest(key).await?;
-        if self.now - ts > self.max_age {
+        if self.now - ts > self.max_age || ts - self.now > self.max_ahead {
             return None;
         }
         self.newest = Some(self.newest.map_or(ts, |n| n.max(ts)));
@@ -282,6 +296,7 @@ async fn month_total(store: &MetricsStore, keys: &[String], now: i64) -> Result<
     responses(
         (status = 200, description = "The tiles", body = MetricsSummary),
         (status = 401, description = "Not signed in", body = ErrorBody),
+        (status = 503, description = "`metrics_unavailable`: metrics.db is not open", body = ErrorBody),
     )
 )]
 pub(crate) async fn summary(
@@ -291,12 +306,7 @@ pub(crate) async fn summary(
     let m = &state.observe.metrics;
     let store = m.store()?;
     let now = now(&state);
-    let mut f = Fresh {
-        m,
-        now,
-        max_age: FRESH_INTERVALS * m.host_interval_s(),
-        newest: None,
-    };
+    let mut f = Fresh::new(m, now);
     let cpu = CpuTile {
         total_pct: f.get("host.cpu.total").await,
         load: [
@@ -509,6 +519,7 @@ fn bucket(slots: usize, max_points: usize) -> usize {
         (status = 200, description = "The series", body = SeriesResponse),
         (status = 400, description = "Bad keys, range or step", body = ErrorBody),
         (status = 401, description = "Not signed in", body = ErrorBody),
+        (status = 503, description = "`metrics_unavailable`: metrics.db is not open", body = ErrorBody),
     )
 )]
 pub(crate) async fn series(
@@ -602,6 +613,7 @@ pub struct TopResponse {
         (status = 200, description = "Top containers and units", body = TopResponse),
         (status = 400, description = "A bad `by`", body = ErrorBody),
         (status = 401, description = "Not signed in", body = ErrorBody),
+        (status = 503, description = "`metrics_unavailable`: metrics.db is not open", body = ErrorBody),
     )
 )]
 pub(crate) async fn top(
@@ -634,12 +646,7 @@ pub(crate) async fn top(
             }
         }
     }
-    let mut f = Fresh {
-        m,
-        now,
-        max_age: FRESH_INTERVALS * m.host_interval_s(),
-        newest: None,
-    };
+    let mut f = Fresh::new(m, now);
     let mut ranked: Vec<(String, f32, Vec<SeriesRow>)> = Vec::new();
     for (entity, rows) in entities {
         let keys: Vec<String> = rows.iter().map(|r| r.key.clone()).collect();
@@ -731,6 +738,7 @@ pub struct DiskView {
     responses(
         (status = 200, description = "The mounts", body = Vec<DiskView>),
         (status = 401, description = "Not signed in", body = ErrorBody),
+        (status = 503, description = "`metrics_unavailable`: metrics.db is not open", body = ErrorBody),
     )
 )]
 pub(crate) async fn disks(

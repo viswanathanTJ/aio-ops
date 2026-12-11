@@ -19,9 +19,18 @@ use serde_json::json;
 use super::ticks::AgentDownWatch;
 use crate::{ApiError, AppState};
 
+/// The 503 for a request that needs `metrics.db` while it is not open.
+pub fn metrics_unavailable() -> ApiError {
+    ApiError::new(
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        "metrics_unavailable",
+        "metrics are not available: metrics.db is not open",
+    )
+}
+
 /// Metrics state for one process. Empty until `tasks::observe::startup`
 /// opens `metrics.db`; until then the ticks do nothing and [`store`](Self::store)
-/// is an internal error.
+/// is a quiet 503 `metrics_unavailable`.
 pub struct MetricsHandle {
     store: OnceLock<MetricsStore>,
     sampler: tokio::sync::Mutex<Option<Sampler>>,
@@ -30,6 +39,8 @@ pub struct MetricsHandle {
     /// The last successful `DiskUsage` answer.
     disks: RwLock<Vec<DiskMount>>,
     guard_active: AtomicBool,
+    /// [`store`](Self::store) already logged that `metrics.db` is not open.
+    warned_unavailable: AtomicBool,
     /// The last `DiskUsage` failed on a reachable agent (warn only on the
     /// success to failure transition).
     pub(super) disk_failing: AtomicBool,
@@ -59,6 +70,7 @@ impl MetricsHandle {
             facts: RwLock::new(None),
             disks: RwLock::new(Vec::new()),
             guard_active: AtomicBool::new(false),
+            warned_unavailable: AtomicBool::new(false),
             disk_failing: AtomicBool::new(false),
             collector: Mutex::new(HostCollector::new(root.clone())),
             root,
@@ -77,11 +89,18 @@ impl MetricsHandle {
         }
     }
 
-    /// The open `metrics.db`; an internal error before startup.
+    /// The open `metrics.db`. Before startup, or after it could not open
+    /// the file, a 503 `metrics_unavailable`: an expected state (startup
+    /// already logged the cause at error), so it warns once, not per call.
     pub fn store(&self) -> Result<&MetricsStore, ApiError> {
-        self.store
-            .get()
-            .ok_or_else(|| crate::util::internal("metrics.db is not open", "metrics store"))
+        self.store.get().ok_or_else(|| {
+            if !self.warned_unavailable.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    "metrics.db is not open; metrics routes answer 503 metrics_unavailable"
+                );
+            }
+            metrics_unavailable()
+        })
     }
 
     pub(super) fn store_opt(&self) -> Option<&MetricsStore> {

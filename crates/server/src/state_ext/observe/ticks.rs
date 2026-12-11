@@ -141,13 +141,26 @@ pub async fn flush_tick(state: &AppState) {
                     "metrics.series_limit",
                     "metrics",
                     Severity::Warning,
-                    json!({ "rejected": report.series_rejected, "max_series": MAX_SERIES }),
+                    series_limit_data(&report.series_rejected),
                 )
                 .await;
         }
         Ok(_) => {}
         Err(e) => tracing::warn!(error = %e, "metrics flush failed; retrying next minute"),
     }
+}
+
+/// Rejected keys kept in a `metrics.series_limit` event.
+pub const SERIES_LIMIT_KEYS: usize = 20;
+
+/// The `metrics.series_limit` event data: the first
+/// [`SERIES_LIMIT_KEYS`] rejected keys and how many there were in all.
+pub fn series_limit_data(rejected: &[String]) -> serde_json::Value {
+    json!({
+        "rejected": &rejected[..rejected.len().min(SERIES_LIMIT_KEYS)],
+        "rejected_count": rejected.len(),
+        "max_series": MAX_SERIES,
+    })
 }
 
 /// The hour starts to roll up when the previous hour is `prev_hour` and
@@ -282,6 +295,28 @@ mod tests {
         assert_eq!(w.down_since(), None);
         assert!(!w.observe(false, 140));
         assert!(w.observe(false, 200), "re-armed");
+    }
+
+    #[test]
+    fn series_limit_data_keeps_the_first_20_keys_and_the_count() {
+        let keys = |n: usize| {
+            (0..n)
+                .map(|i| format!("test.cap.{i:02}"))
+                .collect::<Vec<_>>()
+        };
+        let d = series_limit_data(&keys(20));
+        assert_eq!(d["rejected"].as_array().unwrap().len(), 20);
+        assert_eq!(d["rejected_count"], 20);
+        let d = series_limit_data(&keys(21));
+        let kept = d["rejected"].as_array().unwrap();
+        assert_eq!(kept.len(), 20);
+        assert_eq!(
+            (kept[0].as_str(), kept[19].as_str()),
+            (Some("test.cap.00"), Some("test.cap.19"))
+        );
+        assert_eq!(d["rejected_count"], 21);
+        assert_eq!(d["max_series"], MAX_SERIES);
+        assert_eq!(series_limit_data(&[])["rejected_count"], 0);
     }
 
     #[test]

@@ -12,7 +12,7 @@ use aio_ops_metrics::{Kind, SeriesKey};
 use aio_ops_server::state_ext::observe::ticks;
 use axum::http::{Method, StatusCode};
 use common::acct::{self, Login};
-use observe_common::{ApiEnv, api_env};
+use observe_common::{ApiEnv, api_env, api_env_without_metrics_db};
 use serde_json::{Value, json};
 
 const HOUR: i64 = 3600;
@@ -147,6 +147,55 @@ async fn summary_has_tiles_and_facts() {
     assert_eq!(b["cpu"]["load"], json!([null, null, null]));
     assert_eq!(b["net"]["rx_bps"], Value::Null);
     assert_eq!(b["mem"]["used"], Value::Null);
+}
+
+#[tokio::test]
+async fn summary_drops_samples_from_the_future() {
+    let env = api_env().await;
+    let (_o, who) = owner(&env).await;
+    let m = &env.e.st.observe.metrics;
+    let now = env.e.now();
+    let interval = m.host_interval_s();
+    // Taken before the clock stepped back: one interval ahead is still
+    // fresh, anything further is not.
+    m.record(
+        now + interval,
+        vec![sample("host.cpu.total", UNIT_PCT, 7.0)],
+    )
+    .await;
+    m.record(
+        now + interval + 1,
+        vec![sample("host.load.1", UNIT_LOAD, 0.5)],
+    )
+    .await;
+    let (st, b) = get(&env, &who, "/api/metrics/summary").await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(b["cpu"]["total_pct"], 7.0, "{b}");
+    assert_eq!(b["cpu"]["load"][0], Value::Null, "{b}");
+    assert_eq!(b["sampled_at"], now + interval);
+}
+
+#[tokio::test]
+async fn metrics_routes_are_503_when_metrics_db_did_not_open() {
+    let env = api_env_without_metrics_db().await;
+    let (_o, who) = owner(&env).await;
+    assert!(env.e.st.observe.metrics.store().is_err(), "soft-failed");
+    for uri in [
+        "/api/metrics/summary",
+        "/api/metrics/series?keys=host.cpu.total&range=1h",
+        "/api/metrics/top?by=cpu",
+        "/api/metrics/disks",
+    ] {
+        // Twice: every call answers the same quiet 503.
+        for _ in 0..2 {
+            let (st, b) = get(&env, &who, uri).await;
+            assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {b}");
+            assert_eq!(b["error"], "metrics_unavailable", "{uri}: {b}");
+        }
+    }
+    // Settings do not need metrics.db.
+    let (st, b) = get(&env, &who, "/api/settings/metrics").await;
+    assert_eq!(st, StatusCode::OK, "{b}");
 }
 
 #[tokio::test]
