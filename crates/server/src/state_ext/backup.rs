@@ -106,8 +106,8 @@ impl BackupExt {
         self.worker_available.store(true, Ordering::Release);
     }
 
-    /// Whether a worker can reach the server. When false, runs fail with
-    /// `worker_unavailable`.
+    /// Whether a worker can reach the server. When false, runs stay queued
+    /// (backing off) and fail with `agent_unavailable` after a day.
     #[must_use]
     pub fn worker_available(&self) -> bool {
         self.worker_available.load(Ordering::Acquire)
