@@ -377,6 +377,28 @@ async fn restore_recreates_symlinks() {
     );
 }
 
+/// The restore root itself is never followed when it is a symlink.
+#[tokio::test]
+async fn restore_refuses_a_symlink_as_the_target() {
+    let env = Env::new();
+    let pw = password();
+    let h = env.open(&pw).await.unwrap();
+    let info = saved(&env, &h, &["plan:a"]).await;
+    let outside = env.tmp.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let target = env.tmp.path().join("restore");
+    symlink(&outside, &target).unwrap();
+    let res = RusticEngine
+        .restore(&h, &info.restic_id, &target, &P::default())
+        .await;
+    assert!(matches!(res, Err(EngineError::Io(_))), "{res:?}");
+    assert_eq!(
+        fs::read_dir(&outside).unwrap().count(),
+        0,
+        "restored through a symlinked target"
+    );
+}
+
 #[tokio::test]
 async fn restore_does_not_follow_preexisting_dir_symlink_in_target() {
     let env = Env::new();

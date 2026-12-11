@@ -44,8 +44,9 @@ aio-ops-backup-engine = { path = "../backup-engine" }
 aio-ops-backup-worker = { path = "../backup-worker" }
 # Hidden prompts for `backup recover` credentials (never argv).
 rpassword = "7.5.5"
-# statvfs for the backup free-space doctor check.
-rustix = { version = "1.1.6", features = ["fs"] }
+# statvfs for the backup free-space doctor check; O_NOFOLLOW/fchmod and
+# geteuid for the `recover` target.
+rustix = { version = "1.1.6", features = ["fs", "process"] }
 url.workspace = true
 zeroize.workspace = true
 # <<< M4 deps

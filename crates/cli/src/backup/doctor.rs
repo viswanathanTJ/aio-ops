@@ -192,8 +192,10 @@ fn first_local_root(ctx: &DoctorCtx) -> PathBuf {
 
 /// `backup.dirs_modes` on the real paths.
 pub fn dirs_modes(ctx: &DoctorCtx) -> CheckResult {
+    // The agent's bases are fixed under /var/lib/aio-ops, whatever
+    // `data_dir` says (`backup.data_dir` reports that mismatch).
     dirs_modes_at(&DirBases {
-        data_dir: ctx.config.data_dir.clone(),
+        data_dir: PathBuf::from(AGENT_DATA_DIR),
         cache: PathBuf::from(CACHE_DIR),
         local_root: first_local_root(ctx),
         check_owner: true,

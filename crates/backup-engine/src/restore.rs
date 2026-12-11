@@ -83,9 +83,10 @@ pub(crate) fn restore_with(
     let repo = repo.to_indexed().map_err(rerr)?;
     let root_node = repo.node_from_snapshot_and_path(snap, "").map_err(rerr)?;
     std::fs::create_dir_all(dest).map_err(|e| ioerr("creating the restore target", dest, e))?;
+    // The root itself is never followed: a symlinked target is refused.
     let root = rustix::fs::open(
         dest,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )
     .map_err(|e| ioerr("opening the restore target", dest, e.into()))?;

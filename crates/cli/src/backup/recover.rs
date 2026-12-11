@@ -19,6 +19,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use aio_ops_backup::SELF_PLAN_ID;
 use aio_ops_backup_engine::{
@@ -118,29 +119,10 @@ pub fn needs_ssh_env(provider: &str, ssh_env_set: bool) -> bool {
 
 // ---------------------------------------------------------------- inputs
 
-/// Refuses a `--to` that exists and is not an empty directory (a symlink
-/// included).
+/// Refuses a `--to` that is not new or our own empty directory, or whose
+/// parent others could change ([`super::target`]).
 fn check_target(to: &Path) -> Result<(), RecoverError> {
-    match fs::symlink_metadata(to) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(failed(format!("cannot inspect {}: {e}", to.display()))),
-        Ok(m) if !m.is_dir() => Err(usage(format!(
-            "{} is not empty: it exists and is not a directory. Choose an empty or new directory.",
-            to.display()
-        ))),
-        Ok(_) => {
-            let mut entries = fs::read_dir(to)
-                .map_err(|e| failed(format!("cannot read {}: {e}", to.display())))?;
-            if entries.next().is_some() {
-                Err(usage(format!(
-                    "{} is not empty. Choose an empty or new directory.",
-                    to.display()
-                )))
-            } else {
-                Ok(())
-            }
-        }
-    }
+    super::target::check(to)
 }
 
 fn check_snapshot_arg(s: &str) -> Result<(), RecoverError> {
@@ -364,17 +346,6 @@ fn pick(snaps: &[SnapshotInfo], wanted: &str, label: &str) -> Result<SnapshotInf
     }
 }
 
-/// Creates `to` (and missing parents) 0700, or makes the existing empty
-/// directory 0700: the restored database holds account data.
-fn make_target(to: &Path) -> Result<(), RecoverError> {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(to)
-        .and_then(|()| fs::set_permissions(to, fs::Permissions::from_mode(0o700)))
-        .map_err(|e| failed(format!("cannot create {}: {e}", to.display())))
-}
-
 fn find(root: &Path, name: &str) -> Option<PathBuf> {
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -493,9 +464,9 @@ pub async fn recover(
         .await
         .map_err(|e| engine_failure(label, &e))?;
     let snap = pick(&snaps, &args.snapshot, label)?;
-    // `--to` may have been filled meanwhile.
-    check_target(&args.to)?;
-    make_target(&args.to)?;
+    // Checked again, created or claimed, and made 0700 without following
+    // a symlink; the engine opens it O_NOFOLLOW as well.
+    super::target::prepare(&args.to)?;
     let progress = Quiet::default();
     RusticEngine
         .restore(&repo, &snap.restic_id, &args.to, &progress)
@@ -511,11 +482,55 @@ pub async fn recover(
 
 // ----------------------------------------------------------- the process
 
-/// A fresh work dir under the temp dir, created exclusively 0700. Short:
+/// Root's work base: on the root-only tmpfs, never an inherited `TMPDIR`.
+const ROOT_WORK_BASE: &str = "/run/aio-ops-rc";
+
+/// Where work dirs live: [`ROOT_WORK_BASE`] for root, else the temp dir.
+fn work_base() -> PathBuf {
+    if nix::unistd::geteuid().is_root() {
+        PathBuf::from(ROOT_WORK_BASE)
+    } else {
+        std::env::temp_dir()
+    }
+}
+
+/// Creates root's base (0700) when missing, then refuses a base that is a
+/// symlink, not ours or root's, or writable by others without the sticky
+/// bit.
+fn ensure_work_base(base: &Path) -> Result<(), RecoverError> {
+    let me = nix::unistd::geteuid().as_raw();
+    if me == 0 {
+        match DirBuilder::new().mode(0o700).create(base) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(failed(format!("cannot create {}: {e}", base.display()))),
+        }
+    }
+    let m = fs::symlink_metadata(base)
+        .map_err(|e| failed(format!("cannot inspect {}: {e}", base.display())))?;
+    let mode = m.permissions().mode();
+    let ok = m.is_dir()
+        && (m.uid() == me || m.uid() == 0)
+        && (mode & 0o022 == 0 || mode & 0o1000 != 0)
+        && (me != 0 || (m.uid() == 0 && mode & 0o077 == 0));
+    if ok {
+        Ok(())
+    } else {
+        Err(failed(format!(
+            "{} is not a safe place for the work dir (it must be a real directory \
+             that only you or root can change)",
+            base.display()
+        )))
+    }
+}
+
+/// A fresh work dir under [`work_base`], created exclusively 0700. Short:
 /// ssh control sockets live below it.
 fn new_work_dir() -> Result<PathBuf, RecoverError> {
+    let base = work_base();
+    ensure_work_base(&base)?;
     let id = aio_ops_backup::ids::new_id().to_ascii_lowercase();
-    let dir = std::env::temp_dir().join(format!("{WORK_DIR_PREFIX}{}", &id[id.len() - 10..]));
+    let dir = base.join(format!("{WORK_DIR_PREFIX}{}", &id[id.len() - 10..]));
     DirBuilder::new()
         .mode(0o700)
         .create(&dir)
@@ -527,7 +542,7 @@ fn new_work_dir() -> Result<PathBuf, RecoverError> {
 const WORK_DIR_PREFIX: &str = "aio-rc-";
 
 /// The work dir a re-exec was given must be one [`new_work_dir`] just made
-/// under `temp_base`: named `aio-rc-…`, a real directory (no symlink), ours
+/// under the work base: named `aio-rc-…`, a real directory (no symlink), ours
 /// (same euid), 0700 and still empty. Anything else is refused, so the
 /// hidden flag can never point the final `remove_dir_all` at another dir.
 fn check_work_dir(dir: &Path, temp_base: &Path) -> Result<(), RecoverError> {
@@ -577,6 +592,23 @@ fn re_exec_with_ssh_env(work: &Path) -> RecoverError {
     failed(format!("cannot re-exec for ssh: {err}"))
 }
 
+/// Resolves on SIGINT or SIGTERM; never when the handlers cannot be set.
+async fn interrupted() {
+    use tokio::signal::unix::{SignalKind, signal};
+    match (
+        signal(SignalKind::interrupt()),
+        signal(SignalKind::terminate()),
+    ) {
+        (Ok(mut int), Ok(mut term)) => {
+            tokio::select! {
+                _ = int.recv() => {}
+                _ = term.recv() => {}
+            }
+        }
+        _ => std::future::pending().await,
+    }
+}
+
 /// The `aio-ops backup recover` process: checks, the SFTP re-exec, the
 /// recovery on a fresh runtime, then removal of the work dir.
 pub fn run(args: RecoverArgs, ssh_work_dir: Option<PathBuf>) -> ExitCode {
@@ -597,7 +629,7 @@ pub fn run(args: RecoverArgs, ssh_work_dir: Option<PathBuf>) -> ExitCode {
             if provider != "sftp" {
                 return fail(usage("the ssh work dir is only for SFTP destinations"));
             }
-            if let Err(e) = check_work_dir(&dir, &std::env::temp_dir()) {
+            if let Err(e) = check_work_dir(&dir, &work_base()) {
                 return fail(e);
             }
             dir
@@ -620,7 +652,27 @@ pub fn run(args: RecoverArgs, ssh_work_dir: Option<PathBuf>) -> ExitCode {
         .enable_all()
         .build()
         .map_err(|e| failed(format!("cannot start the runtime: {e}")))
-        .and_then(|rt| rt.block_on(recover(&args, &mut TtyPrompter, &work)));
+        .and_then(|rt| {
+            let mut prompter = TtyPrompter;
+            let r = rt.block_on(async {
+                // `biased`: the recovery is polled first, so its prompts run
+                // before the signal handlers exist and Ctrl-C at a prompt
+                // still ends the process the default way (nothing written
+                // yet). Once it waits on the engine, SIGINT/SIGTERM end it
+                // here and the work dir (with any ssh key copy) is removed
+                // below.
+                tokio::select! {
+                    biased;
+                    r = recover(&args, &mut prompter, &work) => r,
+                    () = interrupted() => Err(failed(format!(
+                        "interrupted; {} may hold a partial restore: delete it",
+                        args.to.display()
+                    ))),
+                }
+            });
+            rt.shutdown_timeout(Duration::from_secs(2));
+            r
+        });
     if provider == "sftp" {
         let _ = aio_ops_backup_engine::ssh_cleanup(&work);
     }
