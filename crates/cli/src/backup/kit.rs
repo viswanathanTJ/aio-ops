@@ -126,6 +126,23 @@ fn at(line: usize, what: &str) -> KitError {
 /// endpoint with a query).
 pub fn render(kit: &Kit) -> Result<Zeroizing<String>, KitError> {
     validate(kit)?;
+    let out = render_text(kit);
+    // The final word is `parse` itself: what it refuses, or reads back as a
+    // different kit, is not written.
+    let back =
+        parse(&out).map_err(|_| KitError("cannot write the kit: it would not read back".into()))?;
+    if back.instance != kit.instance
+        || back.password.expose() != kit.password.expose()
+        || back.destinations != kit.destinations
+    {
+        return Err(KitError(
+            "cannot write the kit: it would read back differently".into(),
+        ));
+    }
+    Ok(out)
+}
+
+fn render_text(kit: &Kit) -> Zeroizing<String> {
     let mut out = Zeroizing::new(String::new());
     out.push_str(&format!("{VERSION_KEY}: {KIT_VERSION}\n"));
     out.push_str(&format!("instance: {}\n", kit.instance));
@@ -140,7 +157,7 @@ pub fn render(kit: &Kit) -> Result<Zeroizing<String>, KitError> {
             render_location(&d.location)
         ));
     }
-    Ok(out)
+    out
 }
 
 fn plain(s: &str) -> bool {
@@ -545,5 +562,54 @@ mod tests {
         let ok_dest = "destination: l|local|/var/backups/aio-ops/aio-ops\n";
         assert!(parse(&format!("{head}{bad_pw}{ok_dest}")).is_err());
         assert!(parse(&format!("{head}{pw}{ok_dest}")).is_ok());
+    }
+
+    fn kit_with(instance: &str, location: Location) -> Kit {
+        Kit {
+            instance: instance.into(),
+            password: SecretString::from("a".repeat(16)),
+            destinations: vec![KitDestination {
+                label: "Offsite".into(),
+                location,
+            }],
+        }
+    }
+
+    /// M14: what `parse` refuses, or reads back differently, `render`
+    /// refuses: every rendered kit parses back to the same kit.
+    #[test]
+    fn render_refuses_what_parse_refuses() {
+        let s3 = |bucket: &str, region: &str| Location::S3 {
+            endpoint: "https://s3.example.com".into(),
+            region: region.into(),
+            bucket: bucket.into(),
+            prefix: String::new(),
+        };
+        let sftp = |port: u16| Location::Sftp {
+            host: "sftp.example.com".into(),
+            port,
+            user: "u1".into(),
+            root: String::new(),
+        };
+        for (what, kit) in [
+            (
+                "empty bucket",
+                kit_with("ops.example.com", s3("", "us-east-1")),
+            ),
+            ("empty region", kit_with("ops.example.com", s3("b", ""))),
+            ("port 0", kit_with("ops.example.com", sftp(0))),
+            (
+                "padded instance",
+                kit_with(" ops.example.com ", s3("b", "r")),
+            ),
+        ] {
+            assert!(render(&kit).is_err(), "{what} rendered");
+        }
+        let ok = kit_with("ops.example.com", s3("b", "r"));
+        let text = render(&ok).unwrap();
+        let back = parse(&text).unwrap();
+        assert_eq!(back.instance, ok.instance);
+        assert_eq!(back.destinations, ok.destinations);
+        assert!(render(&kit_with("ops.example.com", sftp(22))).is_ok());
     }
 }
