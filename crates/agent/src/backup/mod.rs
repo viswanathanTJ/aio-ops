@@ -74,12 +74,37 @@ pub struct State {
     jobs: JobTable,
     limits: JobLimits,
     bases: dirs::Bases,
-    /// The agent's own binary (`ExecStart` of the worker), resolved at
-    /// start; `None` refuses `WorkerStart` with `systemd_unavailable`.
-    exe: Option<PathBuf>,
+    /// Where the worker's `ExecStart` binary comes from.
+    exe: WorkerExe,
     /// CPUs a worker may use: the first four the agent may run on.
     cpus: Vec<u32>,
     units: Arc<dyn UnitBackend>,
+}
+
+/// The worker unit's `ExecStart` binary.
+#[derive(Debug, Clone)]
+enum WorkerExe {
+    /// The agent's own path, resolved again at every `WorkerStart` (an
+    /// upgrade renames a new binary over it; systemd needs a real path,
+    /// never `/proc/self/exe`, which would name systemd itself).
+    Current,
+    /// A fixed path (tests); `None` refuses like a missing binary.
+    Fixed(Option<PathBuf>),
+}
+
+impl WorkerExe {
+    fn resolve(&self) -> Option<PathBuf> {
+        match self {
+            Self::Current => usable_exe(std::env::current_exe().ok()?),
+            Self::Fixed(p) => p.clone(),
+        }
+    }
+}
+
+/// `p`, unless the kernel reports the binary as unlinked (`… (deleted)`),
+/// which systemd could not start.
+fn usable_exe(p: PathBuf) -> Option<PathBuf> {
+    (!p.as_os_str().as_encoded_bytes().ends_with(b" (deleted)")).then_some(p)
 }
 
 /// The first [`unit_spec::MAX_CPUS`] CPUs this process may run on, from
@@ -109,12 +134,9 @@ impl State {
 
     /// State with the given directory bases and the system bus.
     pub fn with_bases(roots: &AgentRoots, bases: dirs::Bases) -> Self {
-        Self::with_parts(
-            roots,
-            bases,
-            std::env::current_exe().ok(),
-            Arc::new(SystemdUnits::new()),
-        )
+        let mut st = Self::with_parts(roots, bases, None, Arc::new(SystemdUnits::new()));
+        st.exe = WorkerExe::Current;
+        st
     }
 
     /// State with every part given: the bases, the worker binary and the
@@ -129,7 +151,7 @@ impl State {
             jobs: JobTable::new(),
             limits: JobLimits::default(),
             bases,
-            exe,
+            exe: WorkerExe::Fixed(exe),
             cpus: worker_cpus(),
             units,
         }
@@ -457,7 +479,7 @@ fn nonce_pipe(nonce: &[u8]) -> Result<OwnedFd, AgentError> {
 async fn worker_start(ctx: &AgentCtx, start: WorkerStart) -> Result<BackupResult, AgentError> {
     let st = &ctx.backup;
     validate(ctx, &start)?;
-    let exe = st.exe.clone().ok_or_else(systemd_unavailable)?;
+    let exe = st.exe.resolve().ok_or_else(systemd_unavailable)?;
     let guard = st.jobs.try_start(&start.job_id, JobKind::Worker)?;
     if !st.limits.worker_start.try_take("Backup.WorkerStart") {
         return Err(refused("rate_limited"));
@@ -515,6 +537,18 @@ mod tests {
         r.read_to_string(&mut got).unwrap();
         let want: String = n.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(got, format!("{want}\n"));
+    }
+
+    #[test]
+    fn a_deleted_binary_is_not_used() {
+        let p = PathBuf::from("/usr/local/bin/aio-ops");
+        assert_eq!(usable_exe(p.clone()), Some(p));
+        assert_eq!(
+            usable_exe(PathBuf::from("/usr/local/bin/aio-ops (deleted)")),
+            None
+        );
+        assert!(WorkerExe::Current.resolve().is_some());
+        assert_eq!(WorkerExe::Fixed(None).resolve(), None);
     }
 
     #[test]

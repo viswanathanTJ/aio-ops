@@ -1,8 +1,10 @@
 //! Worker entry before any thread exists (ruling R-CPU (b), and R-SFTP's
 //! process environment).
 //!
-//! The first entry always re-execs the current executable with the same
-//! argv plus the hidden [`AFFINITY_SET_FLAG`]:
+//! The first entry always re-execs its own image ([`SELF_EXE`], so an
+//! upgrade that renames a new binary over the path, or deletes it, cannot
+//! change what runs) with the same argv plus the hidden
+//! [`AFFINITY_SET_FLAG`]:
 //! - when more than [`MAX_CPUS`] CPUs are allowed, the process is first
 //!   pinned to the first 4 allowed ones, so every thread of the new image
 //!   (rustic_core's included) inherits the mask;
@@ -28,6 +30,26 @@ pub const MAX_CPUS: usize = 4;
 
 /// The hidden flag the re-exec adds, so it happens once.
 pub const AFFINITY_SET_FLAG: &str = "--affinity-set";
+
+/// This process's own image. Re-executing it runs the same binary even
+/// after the path was renamed over or unlinked (`current_exe()` would name
+/// the new binary, or `… (deleted)`).
+pub const SELF_EXE: &str = "/proc/self/exe";
+
+/// A command that re-executes this process's image with `argv` (as from
+/// `args_os`): `argv[0]` is kept as the new process's arg0, the rest are
+/// its arguments.
+#[must_use]
+pub fn self_command(mut argv: Vec<OsString>) -> Command {
+    let arg0 = if argv.is_empty() {
+        OsString::from(SELF_EXE)
+    } else {
+        argv.remove(0)
+    };
+    let mut cmd = Command::new(SELF_EXE);
+    cmd.arg0(arg0).args(argv);
+    cmd
+}
 
 /// What the entry does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,15 +98,8 @@ pub fn entry(affinity_set: bool, cache_dir: &Path) -> Result<(), &'static str> {
         }
         sched_setaffinity(Pid::from_raw(0), &set).map_err(|_| "cannot set the CPU affinity")?;
     }
-    let exe = std::env::current_exe().map_err(|_| "cannot find the worker executable")?;
-    let mut args: Vec<OsString> = std::env::args_os().collect();
-    let arg0 = if args.is_empty() {
-        exe.clone().into_os_string()
-    } else {
-        args.remove(0)
-    };
-    let mut cmd = Command::new(&exe);
-    cmd.arg0(arg0).args(args).arg(AFFINITY_SET_FLAG);
+    let mut cmd = self_command(std::env::args_os().collect());
+    cmd.arg(AFFINITY_SET_FLAG);
     match aio_ops_backup_engine::ssh_env(cache_dir) {
         Ok(env) => {
             cmd.envs(env.vars);
@@ -100,6 +115,16 @@ pub fn entry(affinity_set: bool, cache_dir: &Path) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn re_exec_runs_proc_self_exe_and_keeps_arg0() {
+        let argv = ["/usr/local/bin/aio-ops", "backup-worker"].map(OsString::from);
+        let cmd = self_command(argv.to_vec());
+        assert_eq!(cmd.get_program(), SELF_EXE);
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, ["backup-worker"]);
+        assert_eq!(self_command(Vec::new()).get_program(), SELF_EXE);
+    }
 
     #[test]
     fn more_than_four_cpus_pins_the_first_four_allowed() {
