@@ -349,13 +349,31 @@ async fn agent_call(ctx: &RunCtx, op: BackupOp) -> Result<BackupResult, AgentFai
     }
 }
 
-/// Best effort: deletes the job's self-copy dir.
+/// How often, and how many times, `StagingRemove` is asked again while the
+/// agent still holds the job: the worker's `Done` can arrive before the
+/// agent's watch (every 2 s) has seen the unit end.
+const STAGING_RETRY: Duration = Duration::from_millis(500);
+const STAGING_TRIES: u32 = 20;
+
+/// Best effort: deletes the job's self-copy dir, waiting (up to
+/// `STAGING_TRIES` × `STAGING_RETRY`) while the agent answers `job_running`.
 async fn staging_remove(ctx: &RunCtx, job_id: &str) {
-    let op = BackupOp::StagingRemove {
-        job_id: job_id.to_owned(),
-    };
-    if let Err(e) = agent_call(ctx, op).await {
-        warn!(job_id, error = %e, "StagingRemove failed; the self copy may remain");
+    for attempt in 1..=STAGING_TRIES {
+        let op = BackupOp::StagingRemove {
+            job_id: job_id.to_owned(),
+        };
+        match agent_call(ctx, op).await {
+            Ok(_) => return,
+            Err(AgentFailure::Agent(AgentError::Refused(r)))
+                if r.reason == "job_running" && attempt < STAGING_TRIES =>
+            {
+                tokio::time::sleep(STAGING_RETRY).await;
+            }
+            Err(e) => {
+                warn!(job_id, error = %e, "StagingRemove failed; the self copy may remain");
+                return;
+            }
+        }
     }
 }
 

@@ -59,6 +59,9 @@ struct Recorder {
     refuse_start: Mutex<Option<String>>,
     /// When set, every op fails as if the agent socket were down.
     down: std::sync::atomic::AtomicBool,
+    /// How many `StagingRemove` calls still get `job_running` (the real
+    /// agent frees a job's slot only on its next watch tick).
+    staging_busy: AtomicUsize,
 }
 
 impl Recorder {
@@ -103,6 +106,18 @@ impl AgentPort for Recorder {
                     std::fs::create_dir_all(self.data_dir.join("self-copy").join(job_id)).unwrap();
                 }
                 BackupOp::StagingRemove { job_id } => {
+                    if self
+                        .staging_busy
+                        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                        .is_ok()
+                    {
+                        return Err(AgentFailure::Agent(aio_ops_proto::AgentError::Refused(
+                            aio_ops_proto::Refusal {
+                                reason: "job_running".to_owned(),
+                                detail: String::new(),
+                            },
+                        )));
+                    }
                     let dir = self.data_dir.join("self-copy").join(job_id);
                     if dir.join("aio-ops.db").is_file() {
                         self.copies_seen.fetch_add(1, Ordering::SeqCst);
@@ -228,6 +243,7 @@ async fn setup() -> T {
         copies_seen: AtomicUsize::new(0),
         refuse_start: Mutex::new(None),
         down: std::sync::atomic::AtomicBool::new(false),
+        staging_busy: AtomicUsize::new(0),
     });
     let mut ctx = RunCtx::new(
         st.db.clone(),
@@ -644,6 +660,27 @@ async fn self_copy_removed_on_failure() {
     assert_eq!(t.rec.copies_seen.load(Ordering::SeqCst), 2);
     assert!(!self_copy_db(t.ctx.data_dir.as_path(), &job).exists());
     assert_eq!(run_dests(&t, &r2).await[&local].state, DestState::Failed);
+}
+
+/// The worker's `Done` can reach the server before the agent's watch tick
+/// has freed the job, so the agent answers `StagingRemove` with
+/// `job_running` for a moment (seen in the container test): the self copy
+/// must still go.
+#[tokio::test]
+async fn self_copy_removed_once_the_agent_frees_the_job() {
+    let t = setup().await;
+    add_local(&t.st.db, "aio-ops", "local-default").await;
+    t.rec.staging_busy.store(2, Ordering::SeqCst);
+    let run_id = queue(&t, RunTrigger::Manual).await;
+    let (state, _worker) = execute_with(&t, &run_id, vec![saved(vec![]).1]).await;
+    assert_eq!(state, RunState::Succeeded);
+    let job = get_run(&t, &run_id).await.agent_job_id.unwrap();
+    assert_eq!(
+        t.rec.staging_removed(),
+        vec![job.clone(), job.clone(), job.clone()]
+    );
+    assert_eq!(t.rec.copies_seen.load(Ordering::SeqCst), 1);
+    assert!(!self_copy_db(t.ctx.data_dir.as_path(), &job).exists());
 }
 
 #[tokio::test]
