@@ -2783,10 +2783,12 @@ dependencies = [
  "jiff-core 1.1.0",
  "jiff-static 1.1.0",
  "jiff-tzdb-platform 1.0.0",
+ "js-sys",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "wasm-bindgen",
  "windows-link 0.2.1",
 ]
 
@@ -3287,7 +3289,7 @@ version = "0.59.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "46081824c74bac9f68f0bc4408077f77b0e315c006514719c97af1c2227ac2d2"
 dependencies = [
- "opendal-core",
+ "opendal-core 0.59.5",
  "opendal-layer-retry",
  "opendal-service-fs",
  "opendal-service-s3",
@@ -3322,17 +3324,41 @@ dependencies = [
 ]
 
 [[package]]
-name = "opendal-http-transport-reqwest"
-version = "0.59.5"
+name = "opendal-core"
+version = "0.60.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc025e163c43993e30cf1829a30b791934e5b0f7cd4d7e03acc902a9efb7e8f5"
+checksum = "34aa77e03b5e3a4cfdf822f4faec0b64cc52ec4e1c8d3cac578509e79417a0ef"
 dependencies = [
+ "anyhow",
+ "asyncband 0.8.1",
+ "base64 0.23.1",
  "bytes",
  "futures",
  "http",
- "http-body",
- "opendal-core",
+ "jiff 1.1.0",
+ "log",
+ "md-5",
+ "percent-encoding",
+ "quick-xml",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+ "uuid",
+ "web-time",
+]
+
+[[package]]
+name = "opendal-http-transport-reqwest"
+version = "0.60.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "18a2586961edd78cb6bdb65c8ca0b5f66997168524b3fc7bd5a9b2f5e097f2ad"
+dependencies = [
+ "futures",
+ "http",
+ "opendal-core 0.60.0",
  "reqwest",
+ "serde",
 ]
 
 [[package]]
@@ -3343,7 +3369,7 @@ checksum = "2a02c59479b047878f4a0f269f23c847f24d67d1ff19f2b20fdd5a3bceefd451"
 dependencies = [
  "backon",
  "log",
- "opendal-core",
+ "opendal-core 0.59.5",
 ]
 
 [[package]]
@@ -3354,7 +3380,7 @@ checksum = "70768b8f5af6996a494e784a1dc2a76b5cf890c422aff31ad094319bde98feb7"
 dependencies = [
  "bytes",
  "log",
- "opendal-core",
+ "opendal-core 0.59.5",
  "serde",
  "tokio",
  "xattr",
@@ -3372,7 +3398,7 @@ dependencies = [
  "http",
  "log",
  "md-5",
- "opendal-core",
+ "opendal-core 0.59.5",
  "quick-xml",
  "reqsign-aws-v4",
  "reqsign-core",
@@ -3391,7 +3417,7 @@ dependencies = [
  "bytes",
  "futures",
  "log",
- "opendal-core",
+ "opendal-core 0.59.5",
  "openssh",
  "openssh-sftp-client",
  "serde",
@@ -3408,7 +3434,7 @@ dependencies = [
  "bytes",
  "http",
  "log",
- "opendal-core",
+ "opendal-core 0.59.5",
  "quick-xml",
  "serde",
 ]
