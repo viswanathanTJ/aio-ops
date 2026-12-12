@@ -18,7 +18,7 @@ workspace = true
 
 [dependencies]
 rustic_core = "=0.14.0"
-opendal = { version = "=0.59.5", default-features = false, features = [
+opendal = { version = "=0.60.0", default-features = false, features = [
   "services-fs",
   "services-s3",
   "services-sftp",
@@ -51,4 +51,4 @@ zeroize.workspace = true
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread"] }
 # In-memory service for the backend tests only; never in the normal graph.
-opendal = { version = "=0.59.5", default-features = false, features = ["services-memory"] }
+opendal = { version = "=0.60.0", default-features = false, features = ["services-memory"] }
